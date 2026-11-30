@@ -1,3 +1,4 @@
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { Duration, RemovalPolicy } from 'aws-cdk-lib';
 import type { ICertificate } from 'aws-cdk-lib/aws-certificatemanager';
@@ -30,6 +31,55 @@ export interface StaticSiteProps {
   /** Custom domain(s) + us-east-1 ACM certificate. Omit to use *.cloudfront.net. */
   domainNames?: string[];
   certificate?: ICertificate;
+  /**
+   * Where `/` permanently redirects (e.g. `/about`, mirroring the client router's index redirect).
+   * Only applied when that route is prerendered; otherwise `/` serves the SPA shell.
+   */
+  homePath?: string;
+}
+
+/**
+ * URL paths of prerendered pages: every directory in the build (outside `static/`) that holds an
+ * `index.html`, e.g. `dist/about/index.html` -> `/about`.
+ */
+export function findPrerenderedRoutes(distPath: string): string[] {
+  const routes: string[] = [];
+  const walk = (dir: string, prefix: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || (prefix === '' && entry.name === 'static')) continue;
+      const route = `${prefix}/${entry.name}`;
+      if (existsSync(join(dir, entry.name, 'index.html'))) routes.push(route);
+      walk(join(dir, entry.name), route);
+    }
+  };
+  walk(distPath, '');
+  return routes.toSorted();
+}
+
+/**
+ * Viewer-request function (cloudfront-js-2.0) for the S3 default behavior:
+ * - `/` -> 301 to `homePath` (when given)
+ * - prerendered routes, with or without a trailing slash -> `/<route>/index.html`
+ * - any other extension-less path (client-side routes, unknown pages) -> `/index.html` (SPA shell)
+ * - paths with a file extension pass through unchanged
+ */
+export function spaRewriteCode(routes: string[], homePath?: string): string {
+  const table = Object.fromEntries(routes.map((route) => [route, 1]));
+  const home = homePath && routes.includes(homePath) ? homePath : '';
+  return `var ROUTES = ${JSON.stringify(table)};
+var HOME = ${JSON.stringify(home)};
+function handler(event) {
+  var request = event.request;
+  var uri = request.uri;
+  if (uri === '/' && HOME) {
+    return { statusCode: 301, statusDescription: 'Moved Permanently', headers: { location: { value: HOME } } };
+  }
+  if (uri.split('/').pop().indexOf('.') !== -1) return request;
+  var path = uri;
+  while (path.length > 1 && path.charAt(path.length - 1) === '/') path = path.slice(0, -1);
+  request.uri = ROUTES[path] === 1 ? path + '/index.html' : '/index.html';
+  return request;
+}`;
 }
 
 /**
@@ -37,6 +87,7 @@ export interface StaticSiteProps {
  * - private S3 bucket (Block Public Access, SSL-only, versioned) readable only via CloudFront OAC
  * - CloudFront with HTTP->HTTPS redirect, TLS 1.2+, managed security headers
  * - bucket layout:  /index.html, /favicon.svg ...  (site shell, no-cache)
+ *                   /<route>/index.html, /sitemap.xml (prerendered pages, no-cache)
  *                   /static/*   (hashed Vite bundles, immutable)
  *                   /assets/*   (media synced by `pnpm assets:sync`, never touched by deploys)
  */
@@ -58,21 +109,16 @@ export class StaticSite extends Construct {
       lifecycleRules: [{ noncurrentVersionExpiration: Duration.days(30) }],
     });
 
-    // Client-side routes (/experience, /projects ...) have no file in S3: serve the SPA shell.
-    // Done in a viewer-request function rather than distribution-wide 403/404 error responses,
-    // which would also rewrite genuine errors from /api/* and /assets/*.
+    // Prerendered pages (frontend/scripts/prerender.mjs) are served as /<route>/index.html; other
+    // extension-less paths have no file in S3 and get the SPA shell. Done in a viewer-request
+    // function rather than distribution-wide 403/404 error responses, which would also rewrite
+    // genuine errors from /api/* and /assets/*. The route list is read from the build at synth.
     const spaRewrite = new CfFunction(this, 'SpaRewrite', {
       runtime: FunctionRuntime.JS_2_0,
-      comment: 'Rewrite extension-less paths to /index.html',
-      code: FunctionCode.fromInline(`
-function handler(event) {
-  var request = event.request;
-  var last = request.uri.split('/').pop();
-  if (last.indexOf('.') === -1) {
-    request.uri = '/index.html';
-  }
-  return request;
-}`),
+      comment: 'Serve prerendered routes; rewrite other extension-less paths to /index.html',
+      code: FunctionCode.fromInline(
+        spaRewriteCode(findPrerenderedRoutes(props.siteDistPath), props.homePath),
+      ),
     });
 
     const s3Origin = S3BucketOrigin.withOriginAccessControl(this.bucket);
@@ -127,7 +173,8 @@ function handler(event) {
       cacheControl: [CacheControl.fromString('public, max-age=31536000, immutable')],
     });
 
-    // 2) Site shell (index.html, favicon, robots): always revalidate. Never prunes, so /assets/*
+    // 2) Site shell and prerendered pages (index.html, <route>/index.html, favicon, robots,
+    //    sitemap): always revalidate. Never prunes, so /assets/*
     //    media is untouched. Runs after (1) so index.html never references missing bundles.
     const shellDeployment = new BucketDeployment(this, 'DeployShell', {
       sources: [Source.asset(props.siteDistPath, { exclude: ['static', 'static/**'] })],

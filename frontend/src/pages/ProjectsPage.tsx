@@ -1,14 +1,15 @@
+import { PageMeta } from '../components/seo/PageMeta';
+import { pageSeo } from '../content/seo';
 import { SectionContainer } from '../components/layout/SectionContainer';
 import { Card } from '../components/ui/Card';
 import { Carousel } from '../components/ui/Carousel';
 import { TagList } from '../components/ui/TagList';
 import { projects } from '../content/projects';
-import { site } from '../content/site';
 
 export function ProjectsPage() {
   return (
     <>
-      <title>{`Projects | ${site.name}`}</title>
+      <PageMeta path="/projects" {...pageSeo['/projects']} />
       <h1 className="mb-8 text-3xl font-semibold tracking-tight sm:text-4xl">Personal Projects</h1>
 
       {projects.map((project) => (

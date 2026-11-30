@@ -65,6 +65,8 @@ export class PortfolioStack extends Stack {
       apiOriginDomainName: api.originDomainName,
       domainNames,
       certificate,
+      // Mirrors the client router's index redirect (frontend/src/router.tsx).
+      homePath: '/about',
     });
 
     if (zone && domainNames) {

@@ -1,3 +1,6 @@
+import { PageMeta } from '../components/seo/PageMeta';
+import { PersonJsonLd } from '../components/seo/PersonJsonLd';
+import { pageSeo } from '../content/seo';
 import { SectionContainer } from '../components/layout/SectionContainer';
 import { Card } from '../components/ui/Card';
 import { ImageContainer } from '../components/ui/ImageContainer';
@@ -10,7 +13,8 @@ import { formatDateRange } from '../lib/format';
 export function AboutPage() {
   return (
     <>
-      <title>{`About | ${site.name}`}</title>
+      <PageMeta path="/about" type="profile" {...pageSeo['/about']} />
+      <PersonJsonLd />
       <h1 className="sr-only">About {site.name}</h1>
 
       <SectionContainer id="summary" title="Summary">

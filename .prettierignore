@@ -1,5 +1,6 @@
 pnpm-lock.yaml
 **/dist
+**/dist-ssr
 **/cdk.out
 **/coverage
 prompt.md
