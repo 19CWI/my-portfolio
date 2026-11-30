@@ -114,7 +114,10 @@ aws s3 cp s3://<MessagesBucketName>/messages/ ./messages --recursive
 
 - **React Router 8:** the package formerly called `react-router-dom` is now just `react-router`;
   the DOM-specific `RouterProvider` comes from `react-router/dom`.
-- **TypeScript 6.0:** pinned (`~6.0`) because the Nest CLI 12 requires `typescript ~6.0`.
+- **TypeScript 7 + 6 side by side:** `@typescript/native` (an alias for `typescript@7`) provides the `tsc`
+  binary used by every `typecheck`/`build` script. The `typescript` name is aliased to
+  `@typescript/typescript6`, so tools that load the TypeScript JS API via `require("typescript")`
+  (Nest CLI, ts-loader, fork-ts-checker) keep working. TS 7 ships no JS API yet. Drop the alias once they support TS 7.
 - **NestJS 12** packages are ESM-only. The backend stays CommonJS, and webpack bundles everything into one
   file per Lambda. Tests use Vitest + SWC (Nest's recommended setup), because Nest DI needs decorator
   metadata, which esbuild/oxc don't emit. That's also why CDK's `NodejsFunction` isn't used.
