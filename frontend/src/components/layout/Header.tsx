@@ -15,7 +15,16 @@ export function Header() {
           >
             {site.name}
           </Link>
-          <p className="text-sm text-fg-muted">{site.headline}</p>
+          <p className="text-sm text-fg-muted">
+            {site.headline}
+            {site.location && (
+              <>
+                <span aria-hidden="true"> · </span>
+                <span className="sr-only">, </span>
+                {site.location}
+              </>
+            )}
+          </p>
         </div>
         <div className="flex items-center gap-3">
           <ThemeToggle />
