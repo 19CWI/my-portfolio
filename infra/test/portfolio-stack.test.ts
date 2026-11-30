@@ -6,6 +6,7 @@ import { Match, Template } from 'aws-cdk-lib/assertions';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { PortfolioConfig } from '../lib/config';
 import { GithubOidcStack } from '../lib/github-oidc-stack';
+import { findPrerenderedRoutes, spaRewriteCode } from '../lib/constructs/static-site';
 import { PortfolioStack } from '../lib/portfolio-stack';
 
 const config: PortfolioConfig = {
@@ -27,6 +28,13 @@ function fakeBuilds() {
   mkdirSync(join(siteDistPath, 'static'), { recursive: true });
   writeFileSync(join(siteDistPath, 'index.html'), '<!doctype html>');
   writeFileSync(join(siteDistPath, 'static', 'index-abc.js'), '');
+  // Prerendered routes; static/ never counts, and directories without index.html are skipped.
+  for (const route of ['about', 'experience', 'static/nested', 'empty']) {
+    mkdirSync(join(siteDistPath, route), { recursive: true });
+  }
+  writeFileSync(join(siteDistPath, 'about', 'index.html'), '<!doctype html>');
+  writeFileSync(join(siteDistPath, 'experience', 'index.html'), '<!doctype html>');
+  writeFileSync(join(siteDistPath, 'static', 'nested', 'index.html'), '');
   const contactCodePath = join(root, 'contact');
   mkdirSync(contactCodePath);
   writeFileSync(join(contactCodePath, 'main.js'), 'exports.handler = async () => ({});');
@@ -35,15 +43,32 @@ function fakeBuilds() {
 
 describe('PortfolioStack', () => {
   let template: Template;
+  let builds: ReturnType<typeof fakeBuilds>;
 
   beforeAll(() => {
     const app = new App();
+    builds = fakeBuilds();
     const stack = new PortfolioStack(app, 'TestStack', {
       env: { account: config.account, region: config.region },
       config,
-      ...fakeBuilds(),
+      ...builds,
     });
     template = Template.fromStack(stack);
+  });
+
+  it('finds prerendered routes in the site build', () => {
+    expect(findPrerenderedRoutes(builds.siteDistPath)).toEqual(['/about', '/experience']);
+  });
+
+  it('serves prerendered routes from the viewer-request function derived from the build', () => {
+    const [fn] = Object.values(template.findResources('AWS::CloudFront::Function'));
+    expect(fn.Properties.FunctionConfig.Runtime).toBe('cloudfront-js-2.0');
+    const code: string = fn.Properties.FunctionCode;
+    expect(code).toContain('"/about":1');
+    expect(code).toContain('"/experience":1');
+    expect(code).toContain('var HOME = "/about"');
+    expect(code).not.toContain('static');
+    expect(code.length).toBeLessThan(10_240); // CloudFront Functions size limit
   });
 
   it('keeps every bucket private, encrypted, versioned and SSL-only', () => {
@@ -156,6 +181,42 @@ describe('PortfolioStack', () => {
     template.hasResourceProperties('AWS::SES::EmailIdentity', {
       EmailIdentity: 'owner@example.com',
     });
+  });
+});
+
+describe('spaRewriteCode', () => {
+  type Result = { uri?: string; statusCode?: number; headers?: Record<string, { value: string }> };
+  // Runs the generated function source as CloudFront would (no imports, plain `handler`).
+  // oxlint-disable-next-line no-new-func
+  const handler = new Function(
+    `${spaRewriteCode(['/about', '/blog/post'], '/about')}; return handler;`,
+  )() as (event: unknown) => Result;
+  const rewrite = (uri: string) => handler({ request: { uri } });
+
+  it.each([
+    ['/about', '/about/index.html'],
+    ['/about/', '/about/index.html'],
+    ['/blog/post', '/blog/post/index.html'],
+    ['/projects', '/index.html'],
+    ['/does/not/exist/', '/index.html'],
+    ['/aboutx', '/index.html'],
+    ['/static/index-abc.js', '/static/index-abc.js'],
+    ['/about/index.html', '/about/index.html'],
+    ['/robots.txt', '/robots.txt'],
+  ])('%s -> %s', (uri, expected) => {
+    expect(rewrite(uri).uri).toBe(expected);
+  });
+
+  it('redirects / to the home page only when it is prerendered', () => {
+    expect(rewrite('/')).toMatchObject({
+      statusCode: 301,
+      headers: { location: { value: '/about' } },
+    });
+    // oxlint-disable-next-line no-new-func
+    const noHome = new Function(`${spaRewriteCode([], '/about')}; return handler;`)() as (
+      event: unknown,
+    ) => Result;
+    expect(noHome({ request: { uri: '/' } }).uri).toBe('/index.html');
   });
 });
 
