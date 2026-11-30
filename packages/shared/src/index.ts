@@ -1,5 +1,5 @@
 // Single-file module on purpose: it is consumed as TS source by Vite (frontend),
-// webpack/ts-loader and Jest (backend), so it avoids relative imports and module-format quirks.
+// SWC + rolldown and Vitest (backend), so it avoids relative imports and module-format quirks.
 import { z } from 'zod';
 
 export const CONTACT_LIMITS = {

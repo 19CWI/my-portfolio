@@ -7,7 +7,7 @@ import { EmailIdentity, Identity } from 'aws-cdk-lib/aws-ses';
 import { Construct } from 'constructs';
 
 export interface ContactServiceProps {
-  /** Directory containing the webpack bundle (backend/dist/apps/contact). */
+  /** Directory containing the single-file bundle (backend/dist/apps/contact). */
   codePath: string;
   siteName: string;
   ownerEmail: string;

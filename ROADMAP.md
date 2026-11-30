@@ -32,7 +32,7 @@ The initial scaffold in this repository.
 - ✅ `apps/contact`: `POST /api/contact` → store JSON in S3 → SES email to owner → optional auto-reply
 - ✅ `libs/common`: Lambda bootstrap with cached Nest app (`@codegenie/serverless-express`),
   shared error shape, env helpers
-- ✅ Webpack single-file bundle per app; local dev server + `invoke:local` Lambda smoke test
+- ✅ Single-file bundle per app (SWC + rolldown); local dev server + `invoke:local` Lambda smoke test
 - ✅ Vitest + SWC tests (service, HTTP layer, S3 store)
 
 **Infrastructure** (AWS CDK)
@@ -85,7 +85,7 @@ The initial scaffold in this repository.
 - 💭 Private messages viewer: CLI script (`pnpm messages:list`) or authenticated admin endpoint
 - 💭 More Lambda services as needed (visitor counter, résumé download counter, newsletter)
 - 💭 Separate `dev` stage/environment with its own distribution
-- 💭 Migrate backend bundling from webpack to rspack (Nest CLI 12 deprecates the webpack builder)
+- ✅ Migrated backend build from webpack to SWC (+ rolldown bundling)
 - 💭 Minify Lambda bundles / measure cold start; consider provisioned concurrency only if needed
 - 💭 Blog or case-study pages (MDX)
 - 💭 Global state store (Redux Toolkit / Zustand) — only if cross-page state appears

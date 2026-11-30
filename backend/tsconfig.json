@@ -12,7 +12,8 @@
     "sourceMap": true,
     "outDir": "./dist",
     // Repo root: sources include ../packages/shared (consumed as TS source). Emit layout is
-    // irrelevant because webpack bundles each app, but TS 6 requires rootDir alongside outDir.
+    // irrelevant because tsc only type-checks (SWC + rolldown build the bundles), but TS 6
+    // requires rootDir alongside outDir.
     "rootDir": "..",
     "removeComments": true,
     "paths": {

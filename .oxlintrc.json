@@ -57,11 +57,11 @@
       }
     },
     {
-      "files": ["backend/**/*.{js,cjs}", "scripts/**/*.mjs", "**/*.config.{js,mjs,cjs,ts,mts}"],
+      "files": ["backend/**/*.{js,cjs,mjs}", "scripts/**/*.mjs", "**/*.config.{js,mjs,cjs,ts,mts}"],
       "env": { "node": true }
     },
     {
-      "files": ["**/*.cjs", "backend/webpack.config.js"],
+      "files": ["**/*.cjs"],
       "rules": {
         "typescript/no-require-imports": "off",
         "typescript/no-var-requires": "off"

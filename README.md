@@ -4,7 +4,7 @@ A professional portfolio SPA and its serverless backend and infrastructure, all 
 
 ```
 frontend/         React 19 + Vite + Tailwind v4 + React Router — static SPA on S3 + CloudFront
-backend/          NestJS 12 microservices (monorepo mode) — each app is bundled into its own Lambda
+backend/          NestJS 12 microservices — each app is compiled by SWC and bundled into its own Lambda
 infra/            AWS CDK — S3 (private) + CloudFront (OAC, HTTPS) + HTTP API + Lambda + SES
 packages/shared/  Schemas/types shared by frontend and backend (contact form)
 assets/           Local media (gitignored) synced to s3://<site-bucket>/assets/
@@ -84,10 +84,11 @@ Media paths are relative to `/assets/`.
 
 ### Adding a microservice
 
-1. Add `backend/apps/<name>/` (copy the `contact` layout), then register it in `backend/nest-cli.json`.
+1. Add `backend/apps/<name>/` (copy the `contact` layout). The build picks up every directory in
+   `backend/apps/` and emits `backend/dist/apps/<name>/main.js`.
 2. Export `handler = createLambdaHandler(<Name>Module)` from its `main.ts`.
 3. In `infra/`, add a construct for it and call `api.addLambdaRoute(...)` with an `/api/<name>` path.
-4. Add `nest build <name>` to the backend `build` script.
+4. Run it locally with `pnpm --filter @portfolio/backend exec node scripts/dev.mjs <name>`.
 
 ## First deploy
 
@@ -133,10 +134,14 @@ aws s3 cp s3://<MessagesBucketName>/messages/ ./messages --recursive
 - **TypeScript 7 + 6 side by side:** `@typescript/native` (an alias for `typescript@7`) provides the `tsc`
   binary used by every `typecheck`/`build` script. The `typescript` name is aliased to
   `@typescript/typescript6`, so tools that load the TypeScript JS API via `require("typescript")`
-  (Nest CLI, ts-loader, fork-ts-checker) keep working. TS 7 ships no JS API yet. Drop the alias once they support TS 7.
-- **NestJS 12** packages are ESM-only. The backend stays CommonJS, and webpack bundles everything into one
-  file per Lambda. Tests use Vitest + SWC (Nest's recommended setup), because Nest DI needs decorator
-  metadata, which esbuild/oxc don't emit. That's also why CDK's `NodejsFunction` isn't used.
+  keep working. TS 7 ships no JS API yet. Drop the alias once nothing needs it.
+- **NestJS 12** packages are ESM-only. The backend stays CommonJS: [SWC](https://swc.rs) compiles the
+  TypeScript and [rolldown](https://rolldown.rs) bundles each app with all its dependencies into one
+  CommonJS file per Lambda ([rolldown.config.mjs](backend/rolldown.config.mjs)). Nest DI needs decorator
+  metadata, which esbuild/oxc don't emit, so SWC does every transform. That's also why CDK's
+  `NodejsFunction` isn't used. Tests use Vitest with the same SWC options
+  ([swc.config.mjs](backend/swc.config.mjs)). The Nest CLI isn't installed, so use
+  `pnpm dlx @nestjs/cli generate …` for schematics.
 - **Linting:** [oxlint](https://oxc.rs) (`.oxlintrc.json`), with React hooks, jsx-a11y, Vitest and
   TypeScript rules. `consistent-type-imports` is off in `backend/` because Nest DI needs value imports
   of injected classes (decorator metadata); `no-new` is off in `infra/` (CDK idiom).
