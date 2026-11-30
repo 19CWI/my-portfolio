@@ -13,6 +13,7 @@ export interface ExternalLink {
 export interface SiteConfig {
   name: string;
   headline: string;
+  location?: string;
   /** Path relative to `/assets/`. */
   resumePath: string;
   socials: ExternalLink[];
@@ -37,6 +38,7 @@ export interface Profile {
   summary: string[];
   skills: SkillGroup[];
   education: EducationEntry[];
+  interests: string[];
 }
 
 export interface ExperienceEntry {

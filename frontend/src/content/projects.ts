@@ -1,6 +1,5 @@
 import type { Project } from './types';
 
-// TODO(content): replace placeholders with real details.
 export const projects: Project[] = [
   {
     id: 'portfolio',
@@ -13,8 +12,34 @@ export const projects: Project[] = [
       'Contact form backed by a NestJS service on AWS Lambda with SES notifications.',
       'Infrastructure defined in AWS CDK and deployed via GitHub Actions with OIDC.',
     ],
-    technologies: ['React', 'Tailwind CSS', 'NestJS', 'AWS CDK'],
-    links: [{ label: 'Source', href: 'https://github.com/' }],
+    technologies: ['React', 'Tailwind CSS', 'NestJS', 'AWS CDK', 'Turborepo'],
+    // TODO(content): add the source repository link once the repo is public.
+    links: [],
+    images: [],
+  },
+  {
+    id: 'poker-hand-classifier',
+    name: "Texas Hold'em Hand Classifier",
+    tagline: 'Attention-based deep learning model for poker hand ranks',
+    description:
+      "A Texas Hold'em hand-rank classifier built as the culminating project for Artificial Intelligence coursework at Queen's University.",
+    highlights: [
+      'Classifies hand ranks using an attention-based deep learning model.',
+      'Data preprocessing and model architecture developed in Python and TensorFlow.',
+    ],
+    technologies: ['Python', 'TensorFlow'],
+    links: [],
+    images: [],
+  },
+  {
+    id: 'trading-algorithm',
+    name: 'Algorithmic Trading Strategy',
+    tagline: 'Trading algorithm developed on QuantConnect',
+    description:
+      "A trading algorithm developed on QuantConnect as part of the Queen's Algorithmic Trading Club.",
+    highlights: ["Built with the Queen's Algorithmic Trading Club on the QuantConnect platform."],
+    technologies: ['QuantConnect'],
+    links: [],
     images: [],
   },
 ];

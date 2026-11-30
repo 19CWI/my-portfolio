@@ -1,12 +1,12 @@
 import type { SiteConfig } from './types';
 
-// TODO(content): replace placeholders with real details.
 export const site: SiteConfig = {
-  name: 'Your Name',
-  headline: 'Software Engineer',
+  name: 'Christopher Iwamoto',
+  headline: 'Full-Stack Developer',
+  location: 'Hamilton, ON',
   resumePath: 'resume.pdf',
   socials: [
-    { label: 'GitHub', href: 'https://github.com/' },
-    { label: 'LinkedIn', href: 'https://www.linkedin.com/' },
+    // TODO(content): add GitHub profile link
+    { label: 'LinkedIn', href: 'https://www.linkedin.com/in/christopher-iwamoto' },
   ],
 };

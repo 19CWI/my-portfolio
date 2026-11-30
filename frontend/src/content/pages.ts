@@ -14,6 +14,7 @@ export const pages: NavPage[] = [
       { id: 'summary', label: 'Summary' },
       { id: 'skills', label: 'Skills' },
       { id: 'education', label: 'Education' },
+      { id: 'interests', label: 'Interests' },
     ],
   },
   {

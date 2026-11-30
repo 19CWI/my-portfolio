@@ -61,6 +61,10 @@ export function AboutPage() {
           ))}
         </div>
       </SectionContainer>
+
+      <SectionContainer id="interests" title="Interests">
+        <TagList items={profile.interests} label="Interests" />
+      </SectionContainer>
     </>
   );
 }
