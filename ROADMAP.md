@@ -8,7 +8,7 @@ The initial scaffold in this repository.
 
 **Monorepo**
 
-- ✅ pnpm workspaces: `frontend/`, `backend/`, `infra/`, `packages/shared/`
+- ✅ pnpm workspaces + Turborepo (cached build/typecheck/test/synth): `frontend/`, `backend/`, `infra/`, `packages/shared/`
 - ✅ Shared TypeScript base config, oxlint + Prettier, Node 24 (`.nvmrc`)
 - ✅ `packages/shared`: contact-form zod schema + types, used by both the browser and the Lambda
 - ✅ GitHub Actions: CI (lint, format, typecheck, test, build, synth) and deploy-on-`main` via OIDC

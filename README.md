@@ -1,6 +1,6 @@
 # Portfolio
 
-A professional portfolio SPA and its serverless backend and infrastructure, all in one pnpm monorepo.
+A professional portfolio SPA and its serverless backend and infrastructure, all in one pnpm + [Turborepo](https://turborepo.dev) monorepo.
 
 ```
 frontend/         React 19 + Vite + Tailwind v4 + React Router — static SPA on S3 + CloudFront
@@ -43,22 +43,28 @@ See [ROADMAP.md](ROADMAP.md) for what is built and what's next.
 
 ```sh
 pnpm install
-pnpm dev          # Vite on :5173 + contact service on :3000 (Vite proxies /api)
+pnpm dev          # turbo: Vite on :5173 + contact service on :3000 (Vite proxies /api)
 ```
 
 When run locally, the contact service **logs** emails and messages instead of calling AWS.
 Set `MESSAGES_BUCKET` and `OWNER_EMAIL` to make it use real AWS instead.
 Put media in `assets/` (for example `assets/resume.pdf` or `assets/images/headshot.jpg`); in dev they're served at `/assets/...`.
 
-| Command                                         | What it does                                                    |
-| ----------------------------------------------- | --------------------------------------------------------------- |
-| `pnpm build`                                    | Builds `frontend/dist` and `backend/dist/apps/*/main.js`        |
-| `pnpm test`                                     | All tests (Vitest everywhere)                                   |
-| `pnpm lint` / `pnpm typecheck` / `pnpm format`  | Code quality                                                    |
-| `pnpm synth`                                    | `cdk synth` (requires `pnpm build` first)                       |
-| `pnpm run deploy`                               | Build + deploy `PortfolioStack` with your local AWS credentials |
-| `pnpm assets:sync`                              | Upload `assets/` to S3 `/assets/` and invalidate CloudFront     |
-| `pnpm --filter @portfolio/backend invoke:local` | Invoke the built Lambda bundle with a fake API Gateway event    |
+| Command                                         | What it does                                                             |
+| ----------------------------------------------- | ------------------------------------------------------------------------ |
+| `pnpm build`                                    | Builds `frontend/dist` and `backend/dist/apps/*/main.js` (Turbo, cached) |
+| `pnpm test` / `pnpm typecheck`                  | All tests (Vitest everywhere) / type checks with TS 7 (Turbo, cached)    |
+| `pnpm synth`                                    | Builds what's needed, then `cdk synth` (Turbo, cached)                   |
+| `pnpm check`                                    | Everything CI runs: lint, format check, typecheck, test, build, synth    |
+| `pnpm lint` / `pnpm format`                     | oxlint / Prettier across the repo                                        |
+| `pnpm run deploy`                               | Builds, then deploys `PortfolioStack` with your local AWS credentials    |
+| `pnpm deploy:oidc`                              | Builds, then deploys the GitHub OIDC deploy-role stack                   |
+| `pnpm assets:sync`                              | Upload `assets/` to S3 `/assets/` and invalidate CloudFront              |
+| `pnpm --filter @portfolio/backend invoke:local` | Invoke the built Lambda bundle with a fake API Gateway event             |
+
+Turbo caches task results in `.turbo/` (gitignored), so a repeat `pnpm check` with no changes finishes in
+well under a second. Turbo runs in strict environment mode: any environment variable a task needs must be
+listed in [turbo.json](turbo.json) (`env` if it affects the output, `passThroughEnv` otherwise).
 
 ### Editing content
 
@@ -86,7 +92,7 @@ Media paths are relative to `/assets/`.
    [SES production access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html).
 5. **Upload media:** `pnpm assets:sync`
 6. **CI/CD (optional):**
-   - Run `pnpm --filter @portfolio/infra deploy:oidc` and copy the `DeployRoleArn` output into the
+   - Run `pnpm deploy:oidc` and copy the `DeployRoleArn` output into the
      GitHub repo secret `AWS_DEPLOY_ROLE_ARN`.
    - Set the repo variable `OWNER_EMAIL`.
    - From then on, every push to `main` deploys.

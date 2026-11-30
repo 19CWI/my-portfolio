@@ -24,13 +24,7 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
-      - run: pnpm lint
-      - run: pnpm format:check
-      - run: pnpm typecheck
-      - run: pnpm test
-      - run: pnpm build
-
-      - name: CDK synth (no AWS credentials needed)
-        run: pnpm synth --quiet
+      - name: Lint, format, typecheck, test, build, CDK synth (Turborepo)
+        run: pnpm check
         env:
-          CDK_DEFAULT_ACCOUNT: '000000000000'
+          CDK_DEFAULT_ACCOUNT: '000000000000' # synth needs no AWS credentials

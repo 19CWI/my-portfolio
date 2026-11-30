@@ -34,9 +34,7 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
-      - run: pnpm typecheck
-      - run: pnpm test
-      - run: pnpm build
+      - run: pnpm exec turbo run typecheck test build
 
       - uses: aws-actions/configure-aws-credentials@v6
         with:
@@ -44,4 +42,4 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Deploy PortfolioStack
-        run: pnpm --filter @portfolio/infra run deploy
+        run: pnpm run deploy # turbo: builds frontend + backend, then cdk deploy

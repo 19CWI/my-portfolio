@@ -1,0 +1,60 @@
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "globalDependencies": ["tsconfig.base.json"],
+  "tasks": {
+    "transit": {
+      "dependsOn": ["^transit"]
+    },
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"],
+      "env": ["VITE_*"]
+    },
+    "typecheck": {
+      "dependsOn": ["transit"]
+    },
+    "test": {
+      "dependsOn": ["transit"],
+      "outputs": ["coverage/**"]
+    },
+    "dev": {
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": [
+        "PORT",
+        "MESSAGES_BUCKET",
+        "OWNER_EMAIL",
+        "SENDER_EMAIL",
+        "AUTO_REPLY_ENABLED",
+        "SITE_NAME",
+        "VITE_*",
+        "AWS_*"
+      ]
+    },
+    "@portfolio/infra#synth": {
+      "dependsOn": ["transit", "@portfolio/frontend#build", "@portfolio/backend#build"],
+      "outputs": ["cdk.out/**"],
+      "env": [
+        "CDK_DEFAULT_ACCOUNT",
+        "CDK_DEFAULT_REGION",
+        "OWNER_EMAIL",
+        "SENDER_EMAIL",
+        "AUTO_REPLY_ENABLED",
+        "GITHUB_REPOSITORY"
+      ]
+    },
+    "@portfolio/infra#deploy": {
+      "dependsOn": ["@portfolio/frontend#build", "@portfolio/backend#build"],
+      "cache": false,
+      "env": [
+        "CDK_DEFAULT_ACCOUNT",
+        "CDK_DEFAULT_REGION",
+        "OWNER_EMAIL",
+        "SENDER_EMAIL",
+        "AUTO_REPLY_ENABLED",
+        "GITHUB_REPOSITORY"
+      ],
+      "passThroughEnv": ["AWS_*"]
+    }
+  }
+}

@@ -3,3 +3,4 @@ pnpm-lock.yaml
 **/cdk.out
 **/coverage
 prompt.md
+**/.turbo

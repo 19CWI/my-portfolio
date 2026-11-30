@@ -8,22 +8,24 @@
     "node": ">=24"
   },
   "scripts": {
-    "dev": "concurrently -n web,api -c cyan,magenta \"pnpm --filter @portfolio/frontend dev\" \"pnpm --filter @portfolio/backend dev\"",
-    "build": "pnpm --filter @portfolio/frontend --filter @portfolio/backend build",
-    "test": "pnpm -r test",
-    "typecheck": "pnpm -r typecheck",
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "test": "turbo run test",
+    "typecheck": "turbo run typecheck",
+    "synth": "turbo run synth",
+    "check": "pnpm lint && pnpm format:check && turbo run typecheck test build synth",
     "lint": "oxlint --deny-warnings",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "synth": "pnpm --filter @portfolio/infra synth",
-    "deploy": "pnpm build && pnpm --filter @portfolio/infra run deploy",
+    "deploy": "turbo run deploy --filter=@portfolio/infra",
+    "deploy:oidc": "turbo run build && pnpm --filter @portfolio/infra run deploy:oidc",
     "assets:sync": "node scripts/assets-sync.mjs"
   },
   "devDependencies": {
     "@typescript/native": "npm:typescript@^7.0.2",
-    "concurrently": "^10.0.7",
     "oxlint": "^1.95.0",
     "prettier": "^3.10.1",
+    "turbo": "^2.11.13",
     "typescript": "npm:@typescript/typescript6@^6.0.2"
   }
 }
