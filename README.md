@@ -66,6 +66,16 @@ Turbo caches task results in `.turbo/` (gitignored), so a repeat `pnpm check` wi
 well under a second. Turbo runs in strict environment mode: any environment variable a task needs must be
 listed in [turbo.json](turbo.json) (`env` if it affects the output, `passThroughEnv` otherwise).
 
+### Prerendering & SEO
+
+`pnpm build` prerenders every content route to static HTML (`dist/about/index.html`, …) with a Vite SSR
+build of [entry-server.tsx](frontend/src/entry-server.tsx) and [scripts/prerender.mjs](frontend/scripts/prerender.mjs).
+The client then hydrates that HTML. In production, the CloudFront Function serves those files for their clean URLs,
+redirects `/` to `/about` (301), and sends other paths to the SPA shell. Its route list comes from `frontend/dist` when CDK synthesizes.
+
+Set `VITE_SITE_URL` (e.g. `https://example.com`) at build time to emit canonical links, absolute `og:url`,
+`sitemap.xml` and a `Sitemap:` line in robots.txt. Leave it unset until there is a domain.
+
 ### Editing content
 
 Everything shown on the site lives in typed files under [frontend/src/content/](frontend/src/content/).
