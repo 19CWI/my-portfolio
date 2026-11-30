@@ -15,3 +15,6 @@ assets/*
 # Local Claude settings
 .claude/settings.local.json
 .turbo/
+
+# Private reference copy of the résumé (contains contact details)
+tempResume.txt
