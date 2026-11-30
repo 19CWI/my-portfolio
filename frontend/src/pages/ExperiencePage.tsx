@@ -10,7 +10,7 @@ export function ExperiencePage() {
   return (
     <>
       <title>{`Experience | ${site.name}`}</title>
-      <h1 className="mb-6 text-3xl font-bold tracking-tight">Work Experience</h1>
+      <h1 className="mb-8 text-3xl font-semibold tracking-tight sm:text-4xl">Work Experience</h1>
 
       {experience.map((job) => (
         <SectionContainer
@@ -22,8 +22,8 @@ export function ExperiencePage() {
           <Card meta={formatDateRange(job.start, job.end)} title={job.role}>
             <div className={job.images.length > 0 ? 'grid gap-6 lg:grid-cols-2' : undefined}>
               <div className="space-y-4">
-                {job.summary && <p className="text-slate-700">{job.summary}</p>}
-                <ul className="list-disc space-y-2 pl-5 text-slate-700">
+                {job.summary && <p className="text-fg-soft">{job.summary}</p>}
+                <ul className="list-disc space-y-2 pl-5 text-fg-soft">
                   {job.contributions.map((c) => (
                     <li key={c}>{c}</li>
                   ))}

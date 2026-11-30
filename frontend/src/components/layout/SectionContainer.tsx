@@ -1,5 +1,6 @@
 import { useCallback, type ReactNode } from 'react';
 import { cn } from '../../lib/cn';
+import { revealOnScroll } from '../../lib/reveal';
 import { useNavigation } from '../navigation/NavigationProvider';
 
 interface SectionContainerProps {
@@ -13,7 +14,8 @@ interface SectionContainerProps {
 
 /**
  * A titled, anchor-addressable section of a page. Registers itself with the navigation
- * scroll-spy and offsets its scroll position for the sticky nav (`--nav-offset`).
+ * scroll-spy, offsets its scroll position for the sticky nav (`--nav-offset`) and fades in when
+ * scrolled into view (client-only, see `lib/reveal.ts`).
  */
 export function SectionContainer({
   id,
@@ -24,7 +26,15 @@ export function SectionContainer({
 }: SectionContainerProps) {
   const { registerSection } = useNavigation();
   const ref = useCallback(
-    (el: HTMLElement | null) => (el ? registerSection(id, el) : undefined),
+    (el: HTMLElement | null) => {
+      if (!el) return;
+      const unregister = registerSection(id, el);
+      const unreveal = revealOnScroll(el);
+      return () => {
+        unregister();
+        unreveal();
+      };
+    },
     [id, registerSection],
   );
   const headingId = `${id}-heading`;
@@ -34,13 +44,13 @@ export function SectionContainer({
       id={id}
       ref={ref}
       aria-labelledby={headingId}
-      className={cn('scroll-mt-(--nav-offset) py-8 first:pt-0', className)}
+      className={cn('scroll-mt-(--nav-offset) py-10 first:pt-0 md:py-12', className)}
     >
       <header className="mb-6">
-        <h2 id={headingId} className="text-2xl font-semibold tracking-tight">
+        <h2 id={headingId} className="text-2xl font-semibold tracking-tight text-fg">
           {title}
         </h2>
-        {subtitle && <div className="mt-1 text-slate-500">{subtitle}</div>}
+        {subtitle && <div className="mt-1.5 text-fg-muted">{subtitle}</div>}
       </header>
       {children}
     </section>

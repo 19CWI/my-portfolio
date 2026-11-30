@@ -12,11 +12,22 @@ interface TabContainerProps {
   /** Accessible name for the tab list. */
   label: string;
   defaultTabId?: string;
+  /**
+   * `automatic` (default): moving focus with the arrow keys also selects the tab.
+   * `manual`: arrow keys only move focus; Enter / Space (or a click) selects.
+   */
+  activation?: 'automatic' | 'manual';
   className?: string;
 }
 
-/** WAI-ARIA tabs: arrow keys / Home / End move between tabs (automatic activation). */
-export function TabContainer({ tabs, label, defaultTabId, className }: TabContainerProps) {
+/** WAI-ARIA tabs: arrow keys / Home / End move between tabs. */
+export function TabContainer({
+  tabs,
+  label,
+  defaultTabId,
+  activation = 'automatic',
+  className,
+}: TabContainerProps) {
   const baseId = useId();
   const [activeId, setActiveId] = useState(defaultTabId ?? tabs[0]?.id);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -27,23 +38,19 @@ export function TabContainer({ tabs, label, defaultTabId, className }: TabContai
     tabs.findIndex((t) => t.id === activeId),
   );
 
-  const focusTab = (index: number) => {
-    const next = (index + tabs.length) % tabs.length;
-    setActiveId(tabs[next].id);
-    tabRefs.current[next]?.focus();
-  };
-
-  const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
-    const keys: Record<string, () => void> = {
-      ArrowRight: () => focusTab(activeIndex + 1),
-      ArrowLeft: () => focusTab(activeIndex - 1),
-      Home: () => focusTab(0),
-      End: () => focusTab(tabs.length - 1),
+  // Enter / Space need no handler: they click the focused <button>, which selects it.
+  const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>, from: number) => {
+    const targets: Record<string, number> = {
+      ArrowRight: from + 1,
+      ArrowLeft: from - 1,
+      Home: 0,
+      End: tabs.length - 1,
     };
-    if (keys[e.key]) {
-      e.preventDefault();
-      keys[e.key]();
-    }
+    if (!(e.key in targets)) return;
+    e.preventDefault();
+    const next = (targets[e.key] + tabs.length) % tabs.length;
+    tabRefs.current[next]?.focus();
+    if (activation === 'automatic') setActiveId(tabs[next].id);
   };
 
   return (
@@ -51,7 +58,7 @@ export function TabContainer({ tabs, label, defaultTabId, className }: TabContai
       <div
         role="tablist"
         aria-label={label}
-        className="flex gap-1 overflow-x-auto border-b border-slate-200"
+        className="flex gap-1 overflow-x-auto border-b border-line"
       >
         {tabs.map((tab, i) => {
           const selected = i === activeIndex;
@@ -68,12 +75,12 @@ export function TabContainer({ tabs, label, defaultTabId, className }: TabContai
               aria-controls={`${baseId}-panel-${tab.id}`}
               tabIndex={selected ? 0 : -1}
               onClick={() => setActiveId(tab.id)}
-              onKeyDown={onKeyDown}
+              onKeyDown={(e) => onKeyDown(e, i)}
               className={cn(
-                '-mb-px border-b-2 px-4 py-2 text-sm font-medium whitespace-nowrap',
+                '-mb-px border-b-2 px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors',
                 selected
-                  ? 'border-slate-900 text-slate-900'
-                  : 'border-transparent text-slate-500 hover:text-slate-900',
+                  ? 'border-accent text-fg'
+                  : 'border-transparent text-fg-muted hover:border-line-strong hover:text-fg',
               )}
             >
               {tab.label}
@@ -89,7 +96,7 @@ export function TabContainer({ tabs, label, defaultTabId, className }: TabContai
           aria-labelledby={`${baseId}-tab-${tab.id}`}
           hidden={i !== activeIndex}
           tabIndex={0}
-          className="pt-4"
+          className="pt-5"
         >
           {tab.content}
         </div>

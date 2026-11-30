@@ -20,7 +20,7 @@ const EMPTY: Required<ContactRequestInput> = {
 };
 
 const inputClass =
-  'w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:ring-1 focus:ring-slate-900 focus:outline-none';
+  'w-full rounded-lg border border-line-strong bg-surface-raised px-3 py-2 text-sm text-fg transition-colors focus:border-accent focus:ring-1 focus:ring-accent focus:outline-none aria-invalid:border-red-600 dark:aria-invalid:border-red-400';
 
 export function ContactForm() {
   const [values, setValues] = useState(EMPTY);
@@ -66,7 +66,7 @@ export function ContactForm() {
 
   if (status === 'success') {
     return (
-      <div className="rounded-lg border border-green-200 bg-green-50 p-6 text-green-900">
+      <div className="rounded-xl border border-green-200 bg-green-50 p-6 text-green-900 dark:border-green-900 dark:bg-green-950 dark:text-green-100">
         {/* <output> is a native live region (implicit role="status"). */}
         <output className="block">
           <span className="block font-medium">Thanks for reaching out!</span>
@@ -74,7 +74,11 @@ export function ContactForm() {
             Your message was sent. I&apos;ll get back to you soon.
           </span>
         </output>
-        <button type="button" onClick={() => setStatus('idle')} className="mt-4 text-sm underline">
+        <button
+          type="button"
+          onClick={() => setStatus('idle')}
+          className="mt-4 text-sm font-medium underline underline-offset-4"
+        >
           Send another message
         </button>
       </div>
@@ -92,7 +96,7 @@ export function ContactForm() {
 
   const errorText = (name: keyof ContactRequestInput) =>
     errors[name] && (
-      <p id={`contact-${name}-error`} className="mt-1 text-sm text-red-600">
+      <p id={`contact-${name}-error`} className="mt-1 text-sm text-red-700 dark:text-red-400">
         {errors[name]![0]}
       </p>
     );
@@ -128,7 +132,7 @@ export function ContactForm() {
       </div>
       <div>
         <label htmlFor="contact-subject" className="mb-1 block text-sm font-medium">
-          Subject <span className="font-normal text-slate-400">(optional)</span>
+          Subject <span className="font-normal text-fg-muted">(optional)</span>
         </label>
         <input {...field('subject')} maxLength={CONTACT_LIMITS.subject} className={inputClass} />
         {errorText('subject')}
@@ -153,7 +157,7 @@ export function ContactForm() {
       </div>
 
       {status === 'error' && (
-        <p role="alert" className="text-sm text-red-600">
+        <p role="alert" className="text-sm text-red-700 dark:text-red-400">
           {serverMessage}
         </p>
       )}
@@ -162,7 +166,7 @@ export function ContactForm() {
         type="submit"
         disabled={status === 'submitting'}
         className={cn(
-          'justify-self-start rounded-md bg-slate-900 px-5 py-2 text-sm font-medium text-white hover:bg-slate-700',
+          'justify-self-start rounded-lg bg-accent px-5 py-2.5 text-sm font-medium text-on-accent shadow-sm transition-colors hover:bg-accent-hover',
           'disabled:cursor-not-allowed disabled:opacity-60',
         )}
       >

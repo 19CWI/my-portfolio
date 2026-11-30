@@ -4,8 +4,28 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="Professional portfolio" />
+    <meta name="color-scheme" content="light dark" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Portfolio</title>
+    <!--
+      Theme bootstrap: applies the stored/system theme before first paint so there is no flash.
+      Must stay inline and blocking in <head> (before the stylesheet). Mirrors src/lib/theme.ts (storage key
+      "portfolio-theme": "light" | "dark"; absent = follow system). A future CSP needs its hash.
+    -->
+    <script>
+      (function () {
+        var root = document.documentElement;
+        var dark = false;
+        try {
+          var stored = localStorage.getItem('portfolio-theme');
+          dark =
+            stored === 'dark' ||
+            (stored !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+        } catch (e) {}
+        if (dark) root.classList.add('dark');
+        root.style.colorScheme = dark ? 'dark' : 'light';
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

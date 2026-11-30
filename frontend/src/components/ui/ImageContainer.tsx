@@ -28,11 +28,11 @@ export function ImageContainer({
   const [failed, setFailed] = useState(false);
 
   return (
-    <figure className={cn('overflow-hidden rounded-lg bg-slate-100', className)}>
+    <figure className={cn('overflow-hidden rounded-xl bg-surface-muted', className)}>
       <div style={{ aspectRatio }} className="relative w-full">
         {failed ? (
           // Missing file: show the alt text itself (read by screen readers as plain text).
-          <div className="absolute inset-0 flex items-center justify-center p-4 text-center text-sm text-slate-400">
+          <div className="absolute inset-0 flex items-center justify-center p-4 text-center text-sm text-fg-muted">
             {alt}
           </div>
         ) : (
@@ -49,7 +49,7 @@ export function ImageContainer({
           />
         )}
       </div>
-      {caption && <figcaption className="px-3 py-2 text-sm text-slate-500">{caption}</figcaption>}
+      {caption && <figcaption className="px-3 py-2 text-sm text-fg-muted">{caption}</figcaption>}
     </figure>
   );
 }

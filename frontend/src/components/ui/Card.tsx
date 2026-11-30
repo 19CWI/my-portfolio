@@ -22,18 +22,25 @@ export function Card({
   children,
 }: CardProps) {
   return (
-    <Tag className={cn('rounded-xl border border-slate-200 bg-white p-6 shadow-sm', className)}>
+    <Tag
+      className={cn(
+        'rounded-2xl border border-line bg-surface-raised p-6 shadow-sm shadow-slate-900/[0.03] sm:p-8',
+        className,
+      )}
+    >
       {(title || meta) && (
         <div className="mb-4 flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between">
           <div>
-            {title && <h3 className="text-lg font-semibold">{title}</h3>}
-            {subtitle && <p className="text-slate-600">{subtitle}</p>}
+            {title && <h3 className="text-lg font-semibold tracking-tight text-fg">{title}</h3>}
+            {subtitle && <p className="text-fg-muted">{subtitle}</p>}
           </div>
-          {meta && <div className="text-sm whitespace-nowrap text-slate-500">{meta}</div>}
+          {meta && (
+            <div className="text-sm whitespace-nowrap text-fg-muted tabular-nums">{meta}</div>
+          )}
         </div>
       )}
       {children}
-      {footer && <div className="mt-4 border-t border-slate-100 pt-4">{footer}</div>}
+      {footer && <div className="mt-4 border-t border-line pt-4">{footer}</div>}
     </Tag>
   );
 }
