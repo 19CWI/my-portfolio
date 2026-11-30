@@ -1,15 +1,16 @@
+import { PageMeta } from '../components/seo/PageMeta';
+import { pageSeo } from '../content/seo';
 import { SectionContainer } from '../components/layout/SectionContainer';
 import { Card } from '../components/ui/Card';
 import { Carousel } from '../components/ui/Carousel';
 import { TagList } from '../components/ui/TagList';
 import { experience } from '../content/experience';
-import { site } from '../content/site';
 import { formatDateRange } from '../lib/format';
 
 export function ExperiencePage() {
   return (
     <>
-      <title>{`Experience | ${site.name}`}</title>
+      <PageMeta path="/experience" {...pageSeo['/experience']} />
       <h1 className="mb-8 text-3xl font-semibold tracking-tight sm:text-4xl">Work Experience</h1>
 
       {experience.map((job) => (

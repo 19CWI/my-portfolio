@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { useLocation } from 'react-router';
 import type { NavPage } from '../../content/types';
+import { useHydrated } from '../../lib/useHydrated';
 
 interface NavigationContextValue {
   pages: NavPage[];
@@ -34,11 +35,13 @@ export function NavigationProvider({ pages, children }: NavigationProviderProps)
   const { pathname, hash } = useLocation();
   const routeKey = pathname + hash;
   const hashId = hash ? decodeURIComponent(hash.slice(1)) : null;
+  // Prerendered HTML never knows the hash: only reflect it in render output after hydration.
+  const hydrated = useHydrated();
 
   // Scroll-spy result, tagged with the URL it was observed on. After navigation the hash target
   // is active until the spy reports something for the new URL (derived, so no setState in effects).
   const [spied, setSpied] = useState<{ routeKey: string; id: string } | null>(null);
-  const activeSectionId = spied?.routeKey === routeKey ? spied.id : hashId;
+  const activeSectionId = spied?.routeKey === routeKey ? spied.id : hydrated ? hashId : null;
   const routeKeyRef = useRef(routeKey);
   useEffect(() => {
     routeKeyRef.current = routeKey;

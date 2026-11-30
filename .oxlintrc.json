@@ -8,7 +8,13 @@
   "env": {
     "es2024": true
   },
-  "ignorePatterns": ["**/dist/**", "**/cdk.out/**", "**/coverage/**", "**/node_modules/**"],
+  "ignorePatterns": [
+    "**/dist/**",
+    "**/dist-ssr/**",
+    "**/cdk.out/**",
+    "**/coverage/**",
+    "**/node_modules/**"
+  ],
   "rules": {
     "eqeqeq": "error",
     "no-unused-vars": ["error", { "argsIgnorePattern": "^_", "varsIgnorePattern": "^_" }],
