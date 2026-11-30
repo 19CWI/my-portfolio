@@ -1,0 +1,36 @@
+@import 'tailwindcss';
+
+/*
+ * Root inheritable styles. Layout tokens are CSS variables so components can use them via
+ * Tailwind arbitrary values, e.g. `max-w-(--content-max)`, `px-(--gutter)`, `scroll-mt-(--nav-offset)`.
+ */
+@theme {
+  --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji';
+}
+
+:root {
+  --content-max: 72rem;
+  --gutter: 1.25rem;
+  /* Height of the sticky navigation; anchors scroll this far below the top. */
+  --nav-offset: 6.5rem;
+}
+
+@media (min-width: 768px) {
+  :root {
+    --gutter: 2rem;
+  }
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+body {
+  @apply bg-white font-sans text-slate-900 antialiased;
+}

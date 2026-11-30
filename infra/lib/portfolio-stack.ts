@@ -1,0 +1,89 @@
+import { Annotations, CfnOutput, Stack, type StackProps } from 'aws-cdk-lib';
+import { HttpMethod } from 'aws-cdk-lib/aws-apigatewayv2';
+import { Certificate, CertificateValidation } from 'aws-cdk-lib/aws-certificatemanager';
+import { AaaaRecord, ARecord, HostedZone, RecordTarget } from 'aws-cdk-lib/aws-route53';
+import { CloudFrontTarget } from 'aws-cdk-lib/aws-route53-targets';
+import type { Construct } from 'constructs';
+import type { PortfolioConfig } from './config';
+import { ContactService } from './constructs/contact-service';
+import { ServicesApi } from './constructs/services-api';
+import { StaticSite } from './constructs/static-site';
+
+export interface PortfolioStackProps extends StackProps {
+  config: PortfolioConfig;
+  /** frontend/dist */
+  siteDistPath: string;
+  /** backend/dist/apps/contact */
+  contactCodePath: string;
+}
+
+export class PortfolioStack extends Stack {
+  constructor(scope: Construct, id: string, props: PortfolioStackProps) {
+    super(scope, id, props);
+    const { config } = props;
+
+    if (!config.ownerEmail || config.ownerEmail.endsWith('@example.com')) {
+      Annotations.of(this).addWarning(
+        'ownerEmail is a placeholder. Set context.portfolio.ownerEmail in cdk.json or the OWNER_EMAIL env var before deploying.',
+      );
+    }
+
+    // --- Microservices --------------------------------------------------------------------
+    const api = new ServicesApi(this, 'Api', { throttle: config.apiThrottle });
+
+    const contact = new ContactService(this, 'Contact', {
+      codePath: props.contactCodePath,
+      siteName: config.siteName,
+      ownerEmail: config.ownerEmail,
+      senderEmail: config.senderEmail,
+      autoReplyEnabled: config.autoReplyEnabled,
+      reservedConcurrency: config.contactReservedConcurrency,
+    });
+    api.addLambdaRoute('Contact', '/api/contact', [HttpMethod.POST], contact.fn);
+
+    // --- Optional custom domain (Route 53 + ACM, DNS-validated) -----------------------------
+    let domainNames: string[] | undefined;
+    let certificate: Certificate | undefined;
+    let zone: ReturnType<typeof HostedZone.fromLookup> | undefined;
+    if (config.domain) {
+      if (this.region !== 'us-east-1') {
+        throw new Error('CloudFront certificates must be in us-east-1; deploy this stack there.');
+      }
+      const { domainName, hostedZoneName, includeWww } = config.domain;
+      zone = HostedZone.fromLookup(this, 'Zone', { domainName: hostedZoneName });
+      domainNames = includeWww ? [domainName, `www.${domainName}`] : [domainName];
+      certificate = new Certificate(this, 'Certificate', {
+        domainName,
+        subjectAlternativeNames: domainNames.slice(1),
+        validation: CertificateValidation.fromDns(zone),
+      });
+    }
+
+    // --- Static site ------------------------------------------------------------------------
+    const site = new StaticSite(this, 'Site', {
+      siteDistPath: props.siteDistPath,
+      apiOriginDomainName: api.originDomainName,
+      domainNames,
+      certificate,
+    });
+
+    if (zone && domainNames) {
+      const target = RecordTarget.fromAlias(new CloudFrontTarget(site.distribution));
+      domainNames.forEach((name, i) => {
+        new ARecord(this, `AliasA${i}`, { zone: zone!, recordName: name, target });
+        new AaaaRecord(this, `AliasAAAA${i}`, { zone: zone!, recordName: name, target });
+      });
+    }
+
+    // --- Outputs (used by scripts/assets-sync.mjs and CI) -------------------------------------
+    new CfnOutput(this, 'SiteUrl', {
+      value: domainNames
+        ? `https://${domainNames[0]}`
+        : `https://${site.distribution.distributionDomainName}`,
+    });
+    new CfnOutput(this, 'DistributionId', { value: site.distribution.distributionId });
+    new CfnOutput(this, 'SiteBucketName', { value: site.bucket.bucketName });
+    new CfnOutput(this, 'MessagesBucketName', { value: contact.messagesBucket.bucketName });
+    new CfnOutput(this, 'ApiEndpoint', { value: api.api.apiEndpoint });
+  }
+}

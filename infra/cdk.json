@@ -1,0 +1,25 @@
+{
+  "app": "npx tsx bin/app.ts",
+  "watch": {
+    "include": ["bin/**", "lib/**"],
+    "exclude": ["test/**", "cdk.out/**", "node_modules/**"]
+  },
+  "context": {
+    "portfolio": {
+      "region": "us-east-1",
+      "siteName": "Portfolio",
+      "ownerEmail": "you@example.com",
+      "senderEmail": "",
+      "autoReplyEnabled": false,
+      "githubRepo": "your-github-user/portfolio",
+      "existingGithubOidcProviderArn": "",
+      "apiThrottle": { "rateLimit": 1, "burstLimit": 5 },
+      "domain": null
+    },
+    "@aws-cdk/core:checkSecretUsage": true,
+    "@aws-cdk/aws-iam:minimizePolicies": true,
+    "@aws-cdk/aws-s3:createDefaultLoggingPolicy": true,
+    "@aws-cdk/aws-lambda:recognizeLayerVersion": true,
+    "@aws-cdk/aws-cloudfront:defaultSecurityPolicyTLSv1.2_2021": true
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "name": "portfolio",
+  "private": true,
+  "type": "module",
+  "description": "Professional portfolio monorepo: React SPA (S3 + CloudFront), NestJS Lambda services, AWS CDK infrastructure.",
+  "packageManager": "pnpm@11.23.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "concurrently -n web,api -c cyan,magenta \"pnpm --filter @portfolio/frontend dev\" \"pnpm --filter @portfolio/backend dev\"",
+    "build": "pnpm --filter @portfolio/frontend --filter @portfolio/backend build",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "oxlint --deny-warnings",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "synth": "pnpm --filter @portfolio/infra synth",
+    "deploy": "pnpm build && pnpm --filter @portfolio/infra run deploy",
+    "assets:sync": "node scripts/assets-sync.mjs"
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.7",
+    "oxlint": "^1.95.0",
+    "prettier": "^3.10.1",
+    "typescript": "~6.0.3"
+  }
+}

@@ -1,0 +1,16 @@
+node_modules/
+dist/
+coverage/
+cdk.out/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.DS_Store
+
+# Media lives in S3 (synced via `pnpm assets:sync`), not git
+assets/*
+!assets/README.md
+
+# Local Claude settings
+.claude/settings.local.json

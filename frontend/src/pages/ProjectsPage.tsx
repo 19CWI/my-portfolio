@@ -1,0 +1,58 @@
+import { SectionContainer } from '../components/layout/SectionContainer';
+import { Card } from '../components/ui/Card';
+import { Carousel } from '../components/ui/Carousel';
+import { TagList } from '../components/ui/TagList';
+import { projects } from '../content/projects';
+import { site } from '../content/site';
+
+export function ProjectsPage() {
+  return (
+    <>
+      <title>{`Projects | ${site.name}`}</title>
+      <h1 className="mb-6 text-3xl font-bold tracking-tight">Personal Projects</h1>
+
+      {projects.map((project) => (
+        <SectionContainer
+          key={project.id}
+          id={project.id}
+          title={project.name}
+          subtitle={project.tagline}
+        >
+          <Card
+            footer={
+              project.links.length > 0 && (
+                <ul className="flex gap-4 text-sm">
+                  {project.links.map((link) => (
+                    <li key={link.href}>
+                      <a
+                        href={link.href}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="font-medium underline"
+                      >
+                        {link.label}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              )
+            }
+          >
+            <div className={project.images.length > 0 ? 'grid gap-6 lg:grid-cols-2' : undefined}>
+              <div className="space-y-4">
+                <p className="text-slate-700">{project.description}</p>
+                <ul className="list-disc space-y-2 pl-5 text-slate-700">
+                  {project.highlights.map((h) => (
+                    <li key={h}>{h}</li>
+                  ))}
+                </ul>
+                <TagList items={project.technologies} label="Technologies" />
+              </div>
+              <Carousel images={project.images} label={`${project.name} images`} />
+            </div>
+          </Card>
+        </SectionContainer>
+      ))}
+    </>
+  );
+}

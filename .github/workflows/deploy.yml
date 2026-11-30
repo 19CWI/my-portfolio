@@ -1,0 +1,47 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # GitHub OIDC -> AWS (no long-lived keys)
+
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    # No `environment:` here on purpose: it would change the OIDC `sub` claim to
+    # repo:<owner>/<repo>:environment:<name>, which the deploy role does not trust.
+    env:
+      AWS_REGION: us-east-1
+      # Repository variables (Settings -> Secrets and variables -> Actions -> Variables)
+      OWNER_EMAIL: ${{ vars.OWNER_EMAIL }}
+      SENDER_EMAIL: ${{ vars.SENDER_EMAIL }}
+      AUTO_REPLY_ENABLED: ${{ vars.AUTO_REPLY_ENABLED }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy PortfolioStack
+        run: pnpm --filter @portfolio/infra run deploy

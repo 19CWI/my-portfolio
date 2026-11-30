@@ -1,0 +1,77 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc", "import"],
+  "categories": {
+    "correctness": "error",
+    "suspicious": "warn"
+  },
+  "env": {
+    "es2024": true
+  },
+  "ignorePatterns": ["**/dist/**", "**/cdk.out/**", "**/coverage/**", "**/node_modules/**"],
+  "rules": {
+    "eqeqeq": "error",
+    "no-unused-vars": ["error", { "argsIgnorePattern": "^_", "varsIgnorePattern": "^_" }],
+    "typescript/no-explicit-any": "warn",
+    "typescript/consistent-type-imports": "error",
+    "import/no-unassigned-import": [
+      "warn",
+      { "allow": ["**/*.css", "reflect-metadata", "@testing-library/jest-dom/vitest"] }
+    ]
+  },
+  "overrides": [
+    {
+      "files": ["frontend/**/*.{ts,tsx}"],
+      "plugins": ["react", "jsx-a11y"],
+      "env": { "browser": true },
+      "rules": {
+        "react/rules-of-hooks": "error",
+        "react/exhaustive-deps": "warn",
+        "react/jsx-key": "error",
+        "react/react-in-jsx-scope": "off"
+      }
+    },
+    {
+      "files": ["backend/**/*.ts"],
+      "env": { "node": true },
+      "rules": {
+        // Nest DI reads constructor parameter types via emitDecoratorMetadata; turning a class
+        // import into `import type` silently breaks injection, so this rule cannot be trusted here.
+        "typescript/consistent-type-imports": "off",
+        // Nest modules are empty decorated classes.
+        "typescript/no-extraneous-class": ["warn", { "allowWithDecorator": true }]
+      }
+    },
+    {
+      "files": ["infra/**/*.ts"],
+      "env": { "node": true },
+      "rules": {
+        // `new Construct(this, 'Id', ...)` for its side effect is the CDK idiom.
+        "no-new": "off"
+      }
+    },
+    {
+      "files": ["backend/**/*.{js,cjs}", "scripts/**/*.mjs", "**/*.config.{js,mjs,cjs,ts,mts}"],
+      "env": { "node": true }
+    },
+    {
+      "files": ["**/*.cjs", "backend/webpack.config.js"],
+      "rules": {
+        "typescript/no-require-imports": "off",
+        "typescript/no-var-requires": "off"
+      }
+    },
+    {
+      "files": ["**/*.{test,spec}.{ts,tsx}"],
+      "plugins": ["vitest"],
+      "rules": {
+        "vitest/require-mock-type-parameters": "off",
+        // CDK assertion helpers (template.hasResourceProperties, ...) throw on failure.
+        "vitest/expect-expect": [
+          "error",
+          { "assertFunctionNames": ["expect", "template.has*", "template.resourceCountIs"] }
+        ]
+      }
+    }
+  ]
+}

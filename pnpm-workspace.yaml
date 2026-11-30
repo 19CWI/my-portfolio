@@ -1,0 +1,12 @@
+packages:
+  - frontend
+  - backend
+  - infra
+  - packages/*
+
+# pnpm 11 blocks dependency build scripts by default. These ship prebuilt platform binaries
+# via optionalDependencies, so their install scripts are not needed.
+allowBuilds:
+  '@parcel/watcher': false
+  '@swc/core': false
+  esbuild: false
