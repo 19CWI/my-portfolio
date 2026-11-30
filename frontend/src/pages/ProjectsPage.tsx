@@ -9,7 +9,7 @@ export function ProjectsPage() {
   return (
     <>
       <title>{`Projects | ${site.name}`}</title>
-      <h1 className="mb-6 text-3xl font-bold tracking-tight">Personal Projects</h1>
+      <h1 className="mb-8 text-3xl font-semibold tracking-tight sm:text-4xl">Personal Projects</h1>
 
       {projects.map((project) => (
         <SectionContainer
@@ -28,7 +28,7 @@ export function ProjectsPage() {
                         href={link.href}
                         target="_blank"
                         rel="noreferrer"
-                        className="font-medium underline"
+                        className="font-medium text-accent underline underline-offset-4 hover:text-accent-hover"
                       >
                         {link.label}
                       </a>
@@ -40,8 +40,8 @@ export function ProjectsPage() {
           >
             <div className={project.images.length > 0 ? 'grid gap-6 lg:grid-cols-2' : undefined}>
               <div className="space-y-4">
-                <p className="text-slate-700">{project.description}</p>
-                <ul className="list-disc space-y-2 pl-5 text-slate-700">
+                <p className="text-fg-soft">{project.description}</p>
+                <ul className="list-disc space-y-2 pl-5 text-fg-soft">
                   {project.highlights.map((h) => (
                     <li key={h}>{h}</li>
                   ))}

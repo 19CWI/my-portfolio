@@ -1,22 +1,32 @@
 import { Link } from 'react-router';
 import { site } from '../../content/site';
 import { assetUrl } from '../../lib/assetUrl';
+import { ThemeToggle } from '../theme/ThemeToggle';
 
 export function Header() {
   return (
-    <header className="border-b border-slate-100">
-      <div className="mx-auto flex max-w-(--content-max) items-center justify-between gap-4 px-(--gutter) py-5">
-        <Link to="/about" className="group">
-          <p className="text-xl font-semibold tracking-tight group-hover:underline">{site.name}</p>
-          <p className="text-sm text-slate-500">{site.headline}</p>
-        </Link>
-        <a
-          href={assetUrl(site.resumePath)}
-          download
-          className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium hover:bg-slate-50"
-        >
-          Download résumé
-        </a>
+    <header className="border-b border-line">
+      <div className="mx-auto flex max-w-(--content-max) flex-wrap items-center justify-between gap-x-6 gap-y-4 px-(--gutter) py-6">
+        {/* Identity block: name plus short secondary lines (headline; room for e.g. a location). */}
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <Link
+            to="/about"
+            className="text-xl font-semibold tracking-tight text-fg transition-colors hover:text-accent"
+          >
+            {site.name}
+          </Link>
+          <p className="text-sm text-fg-muted">{site.headline}</p>
+        </div>
+        <div className="flex items-center gap-3">
+          <ThemeToggle />
+          <a
+            href={assetUrl(site.resumePath)}
+            download
+            className="rounded-lg border border-line-strong px-3.5 py-1.5 text-sm font-medium text-fg transition-colors hover:border-accent hover:text-accent"
+          >
+            Download résumé
+          </a>
+        </div>
       </div>
     </header>
   );

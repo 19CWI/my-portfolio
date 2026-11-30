@@ -22,7 +22,7 @@ export function AboutPage() {
             priority
             className="mx-auto w-48 rounded-full md:w-full"
           />
-          <div className="space-y-4 text-lg leading-relaxed text-slate-700">
+          <div className="space-y-4 text-lg leading-relaxed text-fg-soft">
             {profile.summary.map((p) => (
               <p key={p}>{p}</p>
             ))}
@@ -51,7 +51,7 @@ export function AboutPage() {
               meta={formatDateRange(edu.start, edu.end)}
             >
               {edu.details && (
-                <ul className="list-disc space-y-1 pl-5 text-slate-700">
+                <ul className="list-disc space-y-1 pl-5 text-fg-soft">
                   {edu.details.map((d) => (
                     <li key={d}>{d}</li>
                   ))}

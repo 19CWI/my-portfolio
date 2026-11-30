@@ -10,7 +10,7 @@ export function TagList({ items, label }: TagListProps) {
       {items.map((item) => (
         <li
           key={item}
-          className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700"
+          className="rounded-full border border-line bg-surface-muted px-3 py-1 text-xs font-medium text-fg-soft"
         >
           {item}
         </li>
