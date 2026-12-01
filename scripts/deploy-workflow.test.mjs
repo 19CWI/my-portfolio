@@ -22,10 +22,15 @@ test('manual releases are main-only, publish artifacts and have no AWS access', 
   );
 });
 
-test('CI runs on pushes and both workflows use full action commit SHAs', () => {
+test('CI runs only on pull requests targeting main and both workflows use full action commit SHAs', () => {
   const ci = workflow('ci');
-  assert.match(ci, /^  push:\s*$/m);
-  assert.doesNotMatch(ci, /branches-ignore:|secrets\.|id-token:/);
+  const triggers = ci.match(/^on:\r?\n([\s\S]*?)^permissions:/m)[1];
+  assert.deepEqual(
+    [...triggers.matchAll(/^  (\w+):/gm)].map((match) => match[1]),
+    ['pull_request'],
+  );
+  assert.match(triggers, /^    branches: \[main\]\s*$/m);
+  assert.doesNotMatch(ci, /branches-ignore:|pull_request_target|secrets\.|id-token:/);
   assert.match(ci, /run: pnpm check/);
   for (const source of [ci, workflow('deploy')]) {
     const actions = source.match(/uses: [^\s]+/g);
