@@ -8,7 +8,8 @@ backend/          NestJS 12 microservices — each app is compiled by SWC and bu
 infra/            AWS CDK — private S3 + CloudFront + WAF + Lambda + SES
 packages/shared/  Schemas/types shared by frontend and backend (contact form)
 assets/           Local media (gitignored) synced to s3://<site-bucket>/assets/
-scripts/          Repo scripts (assets sync)
+scripts/          Repo scripts (asset sync, release packaging and preparation)
+docs/             Security audits and implementation plans
 ```
 
 See [ROADMAP.md](ROADMAP.md) for what is built and what's next.
@@ -41,7 +42,9 @@ See [ROADMAP.md](ROADMAP.md) for what is built and what's next.
 ## Prerequisites
 
 - Node 24 (`nvm use`), pnpm 11 (`corepack enable`)
-- AWS CLI v2 with the appropriate operator credentials for AWS releases and `assets:sync`
+- AWS CLI v2. Releases use the two operator roles described in [AWS releases](#aws-releases).
+  Toolkit changes and `assets:sync` need an IAM administrator. Don't use the account root user: it
+  can't assume IAM roles.
 
 ## Development
 
@@ -113,77 +116,81 @@ Media paths are relative to `/assets/`.
 
 ## AWS releases
 
-Pull requests targeting `main` run CI. To build a release, dispatch **Build release artifact** from `main`.
-The workflow uses the `PORTFOLIO_AWS_ACCOUNT`, `HOSTED_ZONE_ID`, `PORTFOLIO_BOOTSTRAP_QUALIFIER`
-(optional, defaults to `portfolio`), and `VITE_SITE_URL` repository variables. It has read-only repository
-permissions and requires no AWS credentials. The artifact is named `portfolio-assembly-<commit SHA>`.
-Record the repository, run ID, commit, artifact ID and assembly SHA-256 from the run. Download that
-specific artifact for the AWS operator. [Release workflow](.github/workflows/deploy.yml)
+Production runs as `PortfolioStack` in `us-east-1`, deployed through the custom `PortfolioToolkit`
+bootstrap stack ([operator setup](infra/bootstrap/README.md)). GitHub never holds AWS credentials.
+It builds a fingerprinted release, and two separate AWS operator roles prepare and execute the
+change set. Pull requests targeting `main` run CI.
 
-For an isolated rehearsal, select the `validation` target and set
-`PORTFOLIO_VALIDATION_AWS_ACCOUNT` explicitly. The resulting assembly uses the `portval` qualifier
-and has no production DNS records.
-
-1. Bootstrap the account and configure separate AWS prepare and execute roles. Use the same qualifier
-   in the bootstrap and release assembly. Use `PortfolioSecurityValidationToolkit` and a separate
-   qualifier (default `portval`) and roles for isolated validation, with `PORTFOLIO_VALIDATION=true`.
-   [AWS operator setup](infra/bootstrap/README.md)
-2. In the prepare session, set `CDK_DEFAULT_ACCOUNT` or `PORTFOLIO_AWS_ACCOUNT`, and
-   `PORTFOLIO_REPOSITORY` if it differs from `19CWI/my-portfolio`. Set `PORTFOLIO_CDK_CLI` to the `bin/cdk`
-   entry point of the separately installed, pinned CDK CLI specified by the operator setup.
-3. Set both `OWNER_EMAIL` and `SENDER_EMAIL` in the operator session. Set
-   `CREATE_OWNER_SES_IDENTITY` and `CREATE_SENDER_SES_IDENTITY` explicitly to `true` or `false`.
-   Check for an existing SES identity covering each address, including a verified domain. Use `false`
-   for identities managed outside the stack. Preserve the flags for identities already owned by the
-   stack and review any change to those resources. Keep these address values in operator-controlled
-   settings and verify any new SES identities before testing contact delivery.
-4. Review the commit and dependency changes before preparing the downloaded release. From the repo root,
-   use the prepare role and provide the expected values recorded from the workflow.
+1. **Build.** Dispatch **Build release artifact** from `main` with `origin-stage=signed`. The workflow
+   uses the `PORTFOLIO_AWS_ACCOUNT`, `HOSTED_ZONE_ID` and `VITE_SITE_URL` repository variables
+   (`PORTFOLIO_BOOTSTRAP_QUALIFIER` is optional and defaults to `portfolio`). It has read-only
+   repository permissions and runs `pnpm check` first. Record the run ID, commit and the
+   `Assembly SHA-256` line from the run, then download that exact artifact.
+   [Release workflow](.github/workflows/deploy.yml)
 
    ```sh
-   pnpm release:prepare "$release_dir" "$expected_commit" "$expected_run_id" "$expected_assembly_sha256"
+   gh run download "$run_id" -n "portfolio-assembly-$commit" -D "$release_dir"
    ```
 
-5. Have the toolkit administrator freeze the asset bucket, then switch to the execute role and
-   inspect the change set by its full ARN. Verify the referenced asset bytes after freezing.
-   Approve any SES identity removal or replacement separately and verify the working identities.
-   If assets or parameters change, prepare and review a fresh change set. Execute the reviewed ARN
-   and record the resulting stack status and rollback point. [Freeze procedure](infra/bootstrap/README.md#prepare-freeze-and-execute)
+2. **Prepare** in a session of the prepare role (`portfolio-portfolio-prepare-us-east-1`). Set
+   `PORTFOLIO_AWS_ACCOUNT`, and `PORTFOLIO_CDK_CLI` to the `bin/cdk` entry point of the pinned,
+   integrity-checked standalone CDK CLI from the operator setup. Set `OWNER_EMAIL` and
+   `SENDER_EMAIL`. Set `CREATE_OWNER_SES_IDENTITY=false` and `CREATE_SENDER_SES_IDENTITY=false`,
+   because both SES identities are verified outside the stack. Review the commit and dependency
+   changes, then run:
 
    ```sh
-   aws cloudformation describe-change-set --change-set-name "$reviewed_arn" --region us-east-1
-   aws cloudformation execute-change-set --change-set-name "$reviewed_arn" --region us-east-1
+   pnpm release:prepare "$release_dir" "$commit" "$run_id" "$assembly_sha256"
    ```
 
-6. Verify a synthetic contact submission produces one owner notification. Publish media using the
-   approved-file manifest. [Media publishing](assets/README.md)
+   The script verifies the download, runs CDK against a verified temporary copy (the download stays
+   byte-identical for retries), publishes the assets, and prints the change-set ARN. It exits with
+   code 2 if the change set would remove or replace an SES identity.
 
-### Contact origin migration
+3. **Review and execute** in a session of the execute role. Before executing, check the change set
+   for `Remove` actions and `Replacement: True`. Optionally freeze the asset bucket first
+   ([freeze procedure](infra/bootstrap/README.md#prepare-freeze-and-execute)).
 
-Use the `origin-stage` input in sequence for the existing live deployment. Review and execute a
-separate change set for each stage, and rehearse the cutover and rollback in validation.
+   ```sh
+   aws cloudformation describe-change-set --change-set-name "$change_set_arn" --region us-east-1
+   aws cloudformation execute-change-set --change-set-name "$change_set_arn" --region us-east-1
+   aws cloudformation wait stack-update-complete --stack-name PortfolioStack --region us-east-1
+   ```
 
-1. **`legacy`** keeps the HTTP API and ships the hash-aware client. Verify the existing API accepts
-   the JSON POST with the new header. Allow cached HTML to refresh and account for older open tabs.
-2. **`cutover`** moves CloudFront to the IAM-authenticated Lambda function URL and enables WAF rate
-   limits. Verify real client delivery, unsigned origin rejection, and the per-IP and aggregate limits
-   in validation. Monitor submissions, error rates and Lambda invocations during cutover.
-3. **`signed`** removes the legacy API after the signed origin is healthy. Review the removal in
-   validation first. Verify the old endpoint can no longer reach the function. Keep reviewed release
-   artifacts and an effective rollback point for each stage.
+   If the update fails, CloudFormation rolls back to the previous release.
 
-An initial deployment can use `signed` after isolated or restricted prelaunch verification.
+4. **Verify.** The site loads. An unsigned request to the contact function URL returns 403. One test
+   submission produces exactly one owner email. A test submission must send the body's SHA-256 in
+   `x-amz-content-sha256`, as the site does. Publish media using the approved-file manifest.
+   [Media publishing](assets/README.md)
+
+Changes to the toolkit itself, such as execution policy permissions, are deployed separately by an
+IAM administrator. See the [operator setup](infra/bootstrap/README.md#update-the-toolkit).
+
+The `validation` target builds an isolated rehearsal assembly. It uses the `portval` qualifier and
+`PORTFOLIO_VALIDATION_AWS_ACCOUNT`, and has no production DNS records.
+
+### Contact origin
+
+CloudFront serves the contact API only through the IAM-signed Lambda function URL origin
+(`origin-stage=signed`), with the WAF rate limits in front. The `legacy` and `cutover` stages were
+written to migrate the original HTTP API stack in place. That stack was deleted and recreated at
+`signed` on 2026-12-01 instead, so always build with `signed`. The extra stages are scheduled for
+removal ([roadmap](ROADMAP.md)).
 
 ### Contact retention
 
-The release input `expire-messages` is on by default. Under `messages/`, the rules expire current
-objects after 180 days (about six months) and noncurrent versions after 7 days, and remove expired
-delete markers. Before the first release with these rules, review a metadata-only inventory and the
-change set.
-Older data can become eligible immediately. S3 processes expiration asynchronously, and deletion of
-older versions is irreversible. Record the owner's retention settings and cleanup procedure for
-notification copies in the mailbox, archive, trash, and any exports. Those copies have their own
-retention controls. [S3 lifecycle expiration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-expire-general-considerations.html)
+Under `messages/`, lifecycle rules expire current objects after 180 days (about six months) and
+noncurrent versions after 7 days, and remove expired delete markers. The `expire-messages` release
+input keeps them on by default. S3 expires objects asynchronously, and deleting older versions is
+irreversible. Notification copies in the owner's mailbox, archive, trash and any exports have their
+own retention controls, so apply the same period there.
+[S3 lifecycle expiration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-expire-general-considerations.html)
+
+### Security reviews
+
+Audit reports live in [docs/security-audits/](docs/security-audits/). The remediation plan for the
+2026-11-30 review is in [docs/superpowers/plans/](docs/superpowers/plans/2026-12-01-security-audit-remediation.md).
 
 ### Custom domain
 

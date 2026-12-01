@@ -4,7 +4,7 @@
 
 Close all eight findings in the November 30 audit while preserving normal contact submission, static site routing, and manual media publishing. GitHub will build the release artifact, and an AWS operator will prepare, review, and execute the change set. CloudFront will enforce contact request limits before forwarding to an IAM-authenticated Lambda function URL. The remaining tasks address contact privacy and developer tooling.
 
-**Baseline** is `99be10e` on `fix/security-audit`. The plan uses the existing React, NestJS, Vitest, AWS CDK, GitHub Actions, and Node 24/pnpm 11 toolchain. The 86 existing tests passed in this worktree. [Differential security review](../../../PORTFOLIO_DIFFERENTIAL_REVIEW_2026-11-30.md)
+**Baseline** is `99be10e` on `fix/security-audit`. The plan uses the existing React, NestJS, Vitest, AWS CDK, GitHub Actions, and Node 24/pnpm 11 toolchain. The 86 existing tests passed in this worktree. [Differential security review](../../security-audits/PORTFOLIO_DIFFERENTIAL_REVIEW_2026-11-30.md)
 
 **Implementation status.** The worktree contains the repository changes and operator tooling. A read-only preflight found an existing `PortfolioStack` in `us-east-1`. The deployed Lambda had auto-reply enabled and SES production access was disabled. Follow the existing-stack migration and verify each AWS step before closing deployment-dependent findings.
 
