@@ -4,8 +4,6 @@ import type { ContactRequest } from '@portfolio/shared';
 export interface StoredMessage extends Omit<ContactRequest, 'website'> {
   id: string;
   receivedAt: string;
-  sourceIp?: string;
-  userAgent?: string;
 }
 
 export const MESSAGE_STORE = Symbol('MESSAGE_STORE');

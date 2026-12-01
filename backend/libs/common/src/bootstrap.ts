@@ -7,7 +7,7 @@ import type { Callback, Context, Handler } from 'aws-lambda';
 import { ApiExceptionFilter } from './api-exception.filter';
 import { isLambda } from './env';
 
-/** All services are served under /api (CloudFront routes /api/* to API Gateway). */
+/** All services are served under /api. */
 export const API_PREFIX = 'api';
 
 /** Shared HTTP setup for every service, applied identically in Lambda, local dev and tests. */
@@ -47,6 +47,6 @@ export function createLambdaHandler(module: Type<unknown>): Handler {
 /** Runs a service as a plain HTTP server for local development. */
 export async function runLocally(module: Type<unknown>, port = Number(process.env.PORT || 3000)) {
   const app = await createApp(module);
-  await app.listen(port);
-  new Logger('Bootstrap').log(`Listening on http://localhost:${port}/${API_PREFIX}`);
+  await app.listen(port, '127.0.0.1');
+  new Logger('Bootstrap').log(`Listening on ${await app.getUrl()}/${API_PREFIX}`);
 }

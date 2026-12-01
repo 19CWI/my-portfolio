@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { App, Tags } from 'aws-cdk-lib';
+import { App, DefaultStackSynthesizer, PermissionsBoundary, Tags } from 'aws-cdk-lib';
 import { loadConfig } from '../lib/config';
-import { GithubOidcStack } from '../lib/github-oidc-stack';
 import { PortfolioStack } from '../lib/portfolio-stack';
 
 const repoRoot = resolve(__dirname, '../..');
@@ -13,8 +12,16 @@ const envFile = resolve(repoRoot, '.env');
 if (existsSync(envFile)) process.loadEnvFile(envFile);
 
 const app = new App();
-const config = loadConfig(app);
+const validation = process.env.PORTFOLIO_VALIDATION === 'true';
+const config = { ...loadConfig(app), ...(validation ? { domain: null } : {}) };
 const env = { account: config.account, region: config.region };
+const qualifier =
+  process.env.PORTFOLIO_BOOTSTRAP_QUALIFIER || (validation ? 'portval' : 'portfolio');
+if (!/^[a-z0-9]{1,10}$/.test(qualifier) || (validation && qualifier === 'portfolio')) {
+  throw new Error(
+    'Use an alphanumeric CDK qualifier of up to 10 characters, distinct for validation.',
+  );
+}
 
 const siteDistPath = resolve(repoRoot, 'frontend/dist');
 const contactCodePath = resolve(repoRoot, 'backend/dist/apps/contact');
@@ -30,21 +37,21 @@ for (const [name, path] of [
   }
 }
 
-new PortfolioStack(app, 'PortfolioStack', {
+new PortfolioStack(app, validation ? 'PortfolioSecurityValidationStack' : 'PortfolioStack', {
   env,
+  permissionsBoundary: PermissionsBoundary.fromName(
+    'portfolio-' + qualifier + '-workload-boundary',
+  ),
+  synthesizer: new DefaultStackSynthesizer({
+    qualifier,
+    deployRoleArn:
+      'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/portfolio-${Qualifier}-prepare-${AWS::Region}',
+    useLookupRoleForStackOperations: false,
+  }),
   description: 'Portfolio SPA (S3 + CloudFront OAC) and Lambda microservices',
   config,
   siteDistPath,
   contactCodePath,
 });
-
-if (config.githubRepo) {
-  new GithubOidcStack(app, 'PortfolioGithubOidcStack', {
-    env,
-    description: 'GitHub Actions OIDC deploy role for the portfolio',
-    githubRepo: config.githubRepo,
-    existingProviderArn: config.existingGithubOidcProviderArn,
-  });
-}
 
 Tags.of(app).add('project', 'portfolio');

@@ -1,6 +1,6 @@
-import { describe, expect, it, vi, type Mock } from 'vitest';
+import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { ContactRequest } from '@portfolio/shared';
-import type { ContactConfig } from './contact.config';
+import { loadContactConfig, type ContactConfig } from './contact.config';
 import { ContactService } from './contact.service';
 import type { Mailer, MessageStore, OutgoingEmail, StoredMessage } from './ports';
 
@@ -9,8 +9,6 @@ const config: ContactConfig = {
   messagesBucket: 'bucket',
   ownerEmail: 'owner@example.com',
   senderEmail: 'owner@example.com',
-  autoReplyEnabled: false,
-  siteName: 'Portfolio',
 };
 
 const request: ContactRequest = {
@@ -36,14 +34,16 @@ function setup(overrides: Partial<ContactConfig> = {}) {
 }
 
 describe('ContactService', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   it('stores the message and notifies the owner with reply-to set to the visitor', async () => {
     const { service, saved, sent } = setup();
 
-    const result = await service.submit(request, { sourceIp: '1.2.3.4', userAgent: 'jest' });
+    const result = await service.submit(request);
 
     expect(result.discarded).toBe(false);
     expect(saved).toHaveLength(1);
-    expect(saved[0]).toMatchObject({ id: result.id, name: 'Ada', sourceIp: '1.2.3.4' });
+    expect(saved[0]).toMatchObject({ id: result.id, name: 'Ada' });
     expect(saved[0]).not.toHaveProperty('website');
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ to: 'owner@example.com', replyTo: 'ada@example.com' });
@@ -59,16 +59,22 @@ describe('ContactService', () => {
     expect(mailer.send).not.toHaveBeenCalled();
   });
 
-  it('sends an auto-reply to the visitor when enabled', async () => {
-    const { service, sent } = setup({ autoReplyEnabled: true });
+  it('sends only the owner notification with a stale auto-reply setting', async () => {
+    vi.stubEnv('AWS_LAMBDA_FUNCTION_NAME', undefined);
+    vi.stubEnv('MESSAGES_BUCKET', undefined);
+    vi.stubEnv('OWNER_EMAIL', 'owner@example.com');
+    vi.stubEnv('AUTO_REPLY_ENABLED', 'true');
+    const { service, saved, sent } = setup(loadContactConfig());
 
     await service.submit(request);
 
-    expect(sent.map((e) => e.to)).toEqual(['owner@example.com', 'ada@example.com']);
+    expect(saved).toHaveLength(1);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ to: 'owner@example.com', replyTo: 'ada@example.com' });
   });
 
   it('still succeeds when email delivery fails, because the message is already stored', async () => {
-    const { service, mailer, saved } = setup({ autoReplyEnabled: true });
+    const { service, mailer, saved } = setup();
     (mailer.send as Mock).mockRejectedValue(new Error('SES down'));
 
     await expect(service.submit(request)).resolves.toMatchObject({ discarded: false });

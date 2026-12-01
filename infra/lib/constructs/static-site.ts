@@ -1,6 +1,6 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { Duration, RemovalPolicy } from 'aws-cdk-lib';
+import { Duration, RemovalPolicy, Stack } from 'aws-cdk-lib';
 import type { ICertificate } from 'aws-cdk-lib/aws-certificatemanager';
 import {
   AllowedMethods,
@@ -11,23 +11,25 @@ import {
   FunctionEventType,
   FunctionRuntime,
   HttpVersion,
-  OriginProtocolPolicy,
+  type IOrigin,
+  OriginRequestHeaderBehavior,
   OriginRequestPolicy,
   PriceClass,
   ResponseHeadersPolicy,
   SecurityPolicyProtocol,
   ViewerProtocolPolicy,
 } from 'aws-cdk-lib/aws-cloudfront';
-import { HttpOrigin, S3BucketOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
+import { S3BucketOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
 import { BlockPublicAccess, Bucket, BucketEncryption, ObjectOwnership } from 'aws-cdk-lib/aws-s3';
 import { BucketDeployment, CacheControl, Source } from 'aws-cdk-lib/aws-s3-deployment';
+import { CfnWebACL } from 'aws-cdk-lib/aws-wafv2';
 import { Construct } from 'constructs';
 
 export interface StaticSiteProps {
   /** Vite build output (frontend/dist). Hashed files live in dist/static/. */
   siteDistPath: string;
-  /** API Gateway host routed at /api/*. */
-  apiOriginDomainName: string;
+  contactOrigin: IOrigin;
+  signedOrigin: boolean;
   /** Custom domain(s) + us-east-1 ACM certificate. Omit to use *.cloudfront.net. */
   domainNames?: string[];
   certificate?: ICertificate;
@@ -82,6 +84,59 @@ function handler(event) {
 }`;
 }
 
+const contactViewerCode = `function handler(event) {
+  var request = event.request;
+  if (request.uri !== '/api/contact') return { statusCode: 404 };
+  if (request.method !== 'POST') return { statusCode: 405, headers: { allow: { value: 'POST' } } };
+  var hash = request.headers['x-amz-content-sha256'];
+  if (!hash || hash.multiValue || !/^[a-f0-9]{64}$/.test(hash.value)) return { statusCode: 400 };
+  return request;
+}`;
+
+const visibility = (metricName: string) => ({
+  metricName,
+  cloudWatchMetricsEnabled: true,
+  sampledRequestsEnabled: false,
+});
+
+function contactRateRule(aggregateKeyType: 'IP' | 'CONSTANT', priority: number, limit: number) {
+  return {
+    name: 'ContactRate' + aggregateKeyType,
+    priority,
+    action: { block: { customResponse: { responseCode: 429 } } },
+    visibilityConfig: visibility('ContactRate' + aggregateKeyType),
+    statement: {
+      rateBasedStatement: {
+        aggregateKeyType,
+        evaluationWindowSec: 60,
+        limit,
+        scopeDownStatement: {
+          byteMatchStatement: {
+            fieldToMatch: { uriPath: {} },
+            positionalConstraint: 'STARTS_WITH',
+            searchString: '/api/',
+            textTransformations: [
+              { priority: 0, type: 'URL_DECODE' },
+              { priority: 1, type: 'NORMALIZE_PATH' },
+            ],
+          },
+        },
+      },
+    },
+  };
+}
+
+function contactWebAcl(scope: Construct) {
+  return new CfnWebACL(scope, 'ContactWebAcl', {
+    // Named explicitly: the bootstrap execution policy only allows web ACLs named <stack>-*.
+    name: Stack.of(scope).stackName + '-contact',
+    scope: 'CLOUDFRONT',
+    defaultAction: { allow: {} },
+    visibilityConfig: visibility('ContactWebAcl'),
+    rules: [contactRateRule('IP', 0, 10), contactRateRule('CONSTANT', 1, 60)],
+  });
+}
+
 /**
  * SPA hosting per the project's security requirements:
  * - private S3 bucket (Block Public Access, SSL-only, versioned) readable only via CloudFront OAC
@@ -113,7 +168,11 @@ export class StaticSite extends Construct {
     // extension-less paths have no file in S3 and get the SPA shell. Done in a viewer-request
     // function rather than distribution-wide 403/404 error responses, which would also rewrite
     // genuine errors from /api/* and /assets/*. The route list is read from the build at synth.
+    // Function names are explicit because the bootstrap execution policy only allows functions
+    // named <stack>-*; CDK's generated names truncate long stack names and would not match.
+    const stackName = Stack.of(this).stackName;
     const spaRewrite = new CfFunction(this, 'SpaRewrite', {
+      functionName: stackName + '-spa-rewrite',
       runtime: FunctionRuntime.JS_2_0,
       comment: 'Serve prerendered routes; rewrite other extension-less paths to /index.html',
       code: FunctionCode.fromInline(
@@ -133,8 +192,25 @@ export class StaticSite extends Construct {
       compress: true,
     };
 
+    const contactGuard = props.signedOrigin
+      ? new CfFunction(this, 'ContactGuard', {
+          functionName: stackName + '-contact-guard',
+          runtime: FunctionRuntime.JS_2_0,
+          code: FunctionCode.fromInline(contactViewerCode),
+        })
+      : undefined;
+    const contactRequestPolicy = props.signedOrigin
+      ? new OriginRequestPolicy(this, 'ContactRequestPolicy', {
+          headerBehavior: OriginRequestHeaderBehavior.allowList(
+            'content-type',
+            'x-amz-content-sha256',
+          ),
+        })
+      : OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER;
+
     this.distribution = new Distribution(this, 'Distribution', {
       comment: 'Portfolio SPA',
+      webAclId: props.signedOrigin ? contactWebAcl(this).attrArn : undefined,
       defaultRootObject: 'index.html',
       httpVersion: HttpVersion.HTTP2_AND_3,
       priceClass: PriceClass.PRICE_CLASS_100,
@@ -152,13 +228,14 @@ export class StaticSite extends Construct {
         '/static/*': s3Behavior,
         '/assets/*': s3Behavior,
         '/api/*': {
-          origin: new HttpOrigin(props.apiOriginDomainName, {
-            protocolPolicy: OriginProtocolPolicy.HTTPS_ONLY,
-          }),
+          origin: props.contactOrigin,
+          functionAssociations: contactGuard
+            ? [{ function: contactGuard, eventType: FunctionEventType.VIEWER_REQUEST }]
+            : undefined,
           viewerProtocolPolicy: ViewerProtocolPolicy.HTTPS_ONLY,
           allowedMethods: AllowedMethods.ALLOW_ALL,
           cachePolicy: CachePolicy.CACHING_DISABLED,
-          originRequestPolicy: OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+          originRequestPolicy: contactRequestPolicy,
           responseHeadersPolicy: ResponseHeadersPolicy.SECURITY_HEADERS,
         },
       },

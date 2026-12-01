@@ -11,7 +11,7 @@ The initial scaffold in this repository.
 - ✅ pnpm workspaces + Turborepo (cached build/typecheck/test/synth): `frontend/`, `backend/`, `infra/`, `packages/shared/`
 - ✅ Shared TypeScript base config, oxlint + Prettier, Node 24 (`.nvmrc`)
 - ✅ `packages/shared`: contact-form zod schema + types, used by both the browser and the Lambda
-- ✅ GitHub Actions: CI (lint, format, typecheck, test, build, synth) and deploy-on-`main` via OIDC
+- ✅ GitHub Actions: CI and manual credential-free release builds from `main`
 
 **Frontend** (React 19, Vite, Tailwind v4, React Router)
 
@@ -29,7 +29,7 @@ The initial scaffold in this repository.
 
 **Backend** (NestJS 12, monorepo mode, one Lambda per app)
 
-- ✅ `apps/contact`: `POST /api/contact` → store JSON in S3 → SES email to owner → optional auto-reply
+- ✅ `apps/contact`: `POST /api/contact` → store JSON in S3 → SES email to owner
 - ✅ `libs/common`: Lambda bootstrap with cached Nest app (`@codegenie/serverless-express`),
   shared error shape, env helpers
 - ✅ Single-file bundle per app (SWC + rolldown); local dev server + `invoke:local` Lambda smoke test
@@ -40,17 +40,17 @@ The initial scaffold in this repository.
 - ✅ Private S3 site bucket (Block Public Access, SSL-only, SSE, versioning) + CloudFront with OAC
 - ✅ HTTP→HTTPS redirect, managed security headers, HTTP/2+3, caching via per-object Cache-Control
 - ✅ SPA deep-link fallback via a CloudFront Function (no distribution-wide error pages)
-- ✅ Two-phase site deploy: immutable `/static/*`, no-cache shell; `/assets/*` never pruned
-- ✅ HTTP API (stage throttling) behind CloudFront `/api/*`; contact Lambda (Node 24, arm64)
+- ✅ Site deploy: immutable `/static/*`, no-cache shell; media pruning is opt-in
+- ✅ Contact Lambda (Node 24, arm64) and staged migration to a signed CloudFront origin
 - ✅ Private, versioned messages bucket (Lambda is write-only); SES email identity
 - ✅ Optional custom domain (Route 53 + DNS-validated ACM + alias records), off by default
-- ✅ GitHub OIDC deploy role stack; CDK assertion tests
+- ✅ Separate AWS operator prepare and execute roles, with CDK assertion tests
 
 ## Phase 1 — Content & polish 🔜 (code complete; awaiting media + first deploy)
 
 - ✅ Real content from the résumé (`frontend/src/content/*`): summary, skills, 5 roles, education, 3 projects, interests
 - 🔜 Add headshot, résumé PDF and screenshots to `assets/`; run `pnpm assets:sync`; add GitHub link + repo link once public
-- 🔜 Set `ownerEmail` + `githubRepo`, bootstrap CDK, first deploy (see README → First deploy)
+- 🔜 Rehearse the security rollout and apply the reviewed AWS change sets (see README → AWS releases)
 - ✅ Visual design pass: clean minimal, slate + teal accent tokens, self-hosted Inter variable font
 - ✅ Responsive navigation: mobile menu disclosure (Escape, focus return, closes on navigation)
 - ✅ Carousel: swipe gestures, optional thumbnails, `<dialog>` lightbox, adjacent-image preloading
@@ -66,8 +66,7 @@ The initial scaffold in this repository.
 - 📋 SES production access + domain identity (DKIM/SPF/DMARC); send from `noreply@<domain>`
   → then enable `AUTO_REPLY_ENABLED` (sandbox can only email verified addresses, and Gmail
   sender addresses fail DMARC when sent through SES)
-- 📋 Per-IP rate limiting with AWS WAF rate-based rule on CloudFront (~$5+/month)
-- 📋 Lock API Gateway to CloudFront (secret origin header checked by the Lambda, or WAF)
+- 🔜 Validate per-IP and aggregate AWS WAF limits and retire the public HTTP API after the signed-origin cutover
 - 📋 Bot protection upgrade if spam appears (Cloudflare Turnstile)
 - 📋 CloudFront standard logs → S3 with lifecycle; privacy-friendly analytics (Plausible/Umami)
 - 📋 Alarms: Lambda errors, 5xx rate, SES bounces/complaints → SNS email

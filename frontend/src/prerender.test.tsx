@@ -1,4 +1,6 @@
 import { act } from 'react';
+import { within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import type { Root } from 'react-dom/client';
 import { createBrowserRouter, type DataRouter } from 'react-router';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -83,6 +85,55 @@ describe('prerendering', () => {
     const contact = await prerenderInto('/contact');
     expect(contact.container.querySelector('script[type="application/ld+json"]')).toBeNull();
   });
+
+  it('disables native contact submission in the prerendered page', async () => {
+    const { container } = await prerenderInto('/contact');
+    const form = container.querySelector('form')!;
+    const controls = [
+      ...form.querySelectorAll('input[name], textarea[name], button[type="submit"]'),
+    ];
+
+    expect(form).toHaveAttribute('method', 'post');
+    expect(controls).toHaveLength(6);
+    for (const control of controls) expect(control).toBeDisabled();
+    expect([...new FormData(form)]).toEqual([]);
+    expect(container.querySelector('noscript')).toHaveTextContent(/enable javascript/i);
+  });
+
+  it.each(['button', 'Enter'])(
+    'submits the hydrated form via %s without changing the URL',
+    async (trigger) => {
+      const { container } = await prerenderInto('/contact');
+      const fetchMock = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(Response.json({ ok: true, id: 'abc' }));
+      await hydrate('/contact', container);
+      const location = window.location.href;
+      const user = userEvent.setup();
+      const page = within(container);
+      const name = page.getByLabelText('Name');
+      const submit = page.getByRole('button', { name: 'Send message' });
+
+      expect(name).toBeEnabled();
+      expect(submit).toBeEnabled();
+      await user.type(name, 'Ada Lovelace');
+      await user.type(page.getByLabelText('Email'), 'ada@example.com');
+      await user.type(page.getByLabelText('Message'), 'Hello there, this is a test message.');
+      if (trigger === 'button') {
+        await user.click(submit);
+      } else {
+        await user.click(name);
+        await user.keyboard('{Enter}');
+      }
+
+      expect(await page.findByRole('status')).toHaveTextContent('Thanks for reaching out!');
+      expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+        '/api/contact',
+        expect.objectContaining({ method: 'POST', body: expect.any(String) }),
+      );
+      expect(window.location.href).toBe(location);
+    },
+  );
 
   it.each(prerenderPaths)('%s hydrates without errors or warnings', async (path) => {
     const { container } = await prerenderInto(path);

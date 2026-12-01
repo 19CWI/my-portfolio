@@ -4,22 +4,15 @@ import { join } from 'node:path';
 import { App } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { beforeAll, describe, expect, it } from 'vitest';
-import type { PortfolioConfig } from '../lib/config';
-import { GithubOidcStack } from '../lib/github-oidc-stack';
-import { sesIdentityCovers } from '../lib/constructs/contact-service';
+import { loadConfig, type PortfolioConfig } from '../lib/config';
 import { findPrerenderedRoutes, spaRewriteCode } from '../lib/constructs/static-site';
 import { PortfolioStack } from '../lib/portfolio-stack';
 
 const config: PortfolioConfig = {
   account: '123456789012',
   region: 'us-east-1',
-  siteName: 'Portfolio',
-  ownerEmail: 'owner@example.com',
-  senderEmail: 'owner@example.com',
-  existingSesIdentities: [],
-  autoReplyEnabled: false,
-  githubRepo: 'me/portfolio',
-  apiThrottle: { rateLimit: 1, burstLimit: 5 },
+  originStage: 'signed',
+  messageExpiration: true,
   domain: null,
 };
 
@@ -102,7 +95,7 @@ describe('PortfolioStack', () => {
   });
 
   it('serves the site only through CloudFront with Origin Access Control', () => {
-    template.resourceCountIs('AWS::CloudFront::OriginAccessControl', 1);
+    template.resourceCountIs('AWS::CloudFront::OriginAccessControl', 2);
     template.hasResourceProperties('AWS::S3::BucketPolicy', {
       PolicyDocument: {
         Statement: Match.arrayWith([
@@ -116,7 +109,7 @@ describe('PortfolioStack', () => {
     });
   });
 
-  it('redirects HTTP to HTTPS and routes /api/* to API Gateway uncached', () => {
+  it('redirects HTTP to HTTPS and routes /api/* to the contact origin uncached', () => {
     template.hasResourceProperties('AWS::CloudFront::Distribution', {
       DistributionConfig: Match.objectLike({
         DefaultRootObject: 'index.html',
@@ -152,8 +145,9 @@ describe('PortfolioStack', () => {
       Handler: 'main.handler',
       Environment: {
         Variables: Match.objectLike({
-          OWNER_EMAIL: 'owner@example.com',
-          AUTO_REPLY_ENABLED: 'false',
+          OWNER_EMAIL: { Ref: 'OwnerEmail' },
+          SENDER_EMAIL: { Ref: 'SenderEmail' },
+          AUTO_REPLY_ENABLED: Match.absent(),
         }),
       },
     });
@@ -171,58 +165,219 @@ describe('PortfolioStack', () => {
     expect(actions.some((a: string) => a.startsWith('s3:Get') || a === 's3:*')).toBe(false);
   });
 
-  it('throttles the API stage', () => {
-    template.hasResourceProperties('AWS::ApiGatewayV2::Stage', {
-      StageName: '$default',
-      DefaultRouteSettings: { ThrottlingRateLimit: 1, ThrottlingBurstLimit: 5 },
+  it('requires every recipient to match the owner and requires the recipient key', () => {
+    template.hasResourceProperties('AWS::IAM::Policy', {
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Action: 'ses:SendEmail',
+            Condition: {
+              StringEquals: { 'ses:FromAddress': { Ref: 'SenderEmail' } },
+              'ForAllValues:StringEquals': { 'ses:Recipients': { Ref: 'OwnerEmail' } },
+              Null: { 'ses:Recipients': 'false' },
+            },
+          }),
+        ]),
+      },
     });
-    template.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey: 'POST /api/contact' });
   });
 
-  it('verifies the owner email as an SES identity', () => {
-    template.hasResourceProperties('AWS::SES::EmailIdentity', {
-      EmailIdentity: 'owner@example.com',
+  it('defers management of the original SES identities to the operator parameters', () => {
+    for (const role of ['Owner', 'Sender']) {
+      template.hasParameter(role + 'Email', {
+        Type: 'String',
+        NoEcho: true,
+        Default: Match.absent(),
+      });
+      const flag = 'Create' + role + 'SesIdentity';
+      template.hasParameter(flag, { AllowedValues: ['true', 'false'], Default: Match.absent() });
+      const [[id, resource]] = Object.entries(
+        template.findResources('AWS::SES::EmailIdentity', {
+          Properties: { EmailIdentity: { Ref: role + 'Email' } },
+        }),
+      );
+      expect(id).toMatch(new RegExp('^Contact' + role + 'Identity'));
+      expect(template.toJSON().Conditions[resource.Condition]).toEqual({
+        'Fn::Equals': [{ Ref: flag }, 'true'],
+      });
+    }
+  });
+
+  it('expires messages, noncurrent versions, and empty delete markers under messages/ only', () => {
+    template.hasResourceProperties('AWS::S3::Bucket', {
+      LifecycleConfiguration: {
+        Rules: [
+          Match.objectLike({
+            Prefix: 'messages/',
+            Status: 'Enabled',
+            ExpirationInDays: 180,
+            NoncurrentVersionExpiration: { NoncurrentDays: 7 },
+          }),
+          Match.objectLike({
+            Prefix: 'messages/',
+            Status: 'Enabled',
+            ExpiredObjectDeleteMarker: true,
+            ExpirationInDays: Match.absent(),
+            ExpirationDate: Match.absent(),
+          }),
+        ],
+      },
+    });
+  });
+
+  it('attaches IP and aggregate API rate limits in that order', () => {
+    const [[id, acl]] = Object.entries(template.findResources('AWS::WAFv2::WebACL'));
+    template.hasResourceProperties('AWS::CloudFront::Distribution', {
+      DistributionConfig: { WebACLId: { 'Fn::GetAtt': [id, 'Arn'] } },
+    });
+    expect(acl.Properties.Scope).toBe('CLOUDFRONT');
+    const rules = acl.Properties.Rules.toSorted(
+      (a: { Priority: number }, b: { Priority: number }) => a.Priority - b.Priority,
+    );
+    expect(rules).toHaveLength(2);
+    expect(rules[0].Priority).toBeLessThan(rules[1].Priority);
+    for (const [index, rule] of rules.entries()) {
+      expect(rule.Action.Block.CustomResponse.ResponseCode).toBe(429);
+      expect(rule.Statement.RateBasedStatement).toMatchObject({
+        AggregateKeyType: index === 0 ? 'IP' : 'CONSTANT',
+        EvaluationWindowSec: 60,
+        Limit: index === 0 ? 10 : 60,
+        ScopeDownStatement: {
+          ByteMatchStatement: {
+            FieldToMatch: { UriPath: {} },
+            PositionalConstraint: 'STARTS_WITH',
+            SearchString: '/api/',
+          },
+        },
+      });
+    }
+  });
+
+  it('only admits canonical POST /api/contact with a body hash at the viewer', () => {
+    const [[distId, dist]] = Object.entries(
+      template.findResources('AWS::CloudFront::Distribution'),
+    );
+    const behavior = dist.Properties.DistributionConfig.CacheBehaviors.find(
+      (b: { PathPattern: string }) => b.PathPattern === '/api/*',
+    );
+    const fnId = behavior.FunctionAssociations[0].FunctionARN['Fn::GetAtt'][0];
+    const code = template.findResources('AWS::CloudFront::Function')[fnId].Properties.FunctionCode;
+    // oxlint-disable-next-line no-new-func
+    const handler = new Function(code + '; return handler;')();
+    const valid = {
+      method: 'POST',
+      uri: '/api/contact',
+      headers: { 'x-amz-content-sha256': { value: 'a'.repeat(64) } },
+    };
+    expect(handler({ request: valid })).toBe(valid);
+    for (const request of [
+      { ...valid, method: 'GET' },
+      { ...valid, uri: '/api/contact/' },
+      { ...valid, uri: '/foo/../api/contact' },
+      { ...valid, headers: {} },
+    ]) {
+      expect(handler({ request }).statusCode).toBeGreaterThanOrEqual(400);
+    }
+    const origin = dist.Properties.DistributionConfig.Origins.find(
+      (o: { Id: string }) => o.Id === behavior.TargetOriginId,
+    );
+    expect(
+      template.findResources('AWS::CloudFront::OriginAccessControl')[
+        origin.OriginAccessControlId['Fn::GetAtt'][0]
+      ].Properties.OriginAccessControlConfig,
+    ).toMatchObject({
+      OriginAccessControlOriginType: 'lambda',
+      SigningBehavior: 'always',
+      SigningProtocol: 'sigv4',
+    });
+    const originPolicy = template.findResources('AWS::CloudFront::OriginRequestPolicy')[
+      behavior.OriginRequestPolicyId.Ref
+    ];
+    expect(
+      originPolicy.Properties.OriginRequestPolicyConfig.HeadersConfig.Headers.toSorted(),
+    ).toEqual(['content-type', 'x-amz-content-sha256']);
+    template.hasResourceProperties('AWS::Lambda::Url', { AuthType: 'AWS_IAM' });
+    const permissions = Object.values(template.findResources('AWS::Lambda::Permission')).map(
+      (p) => p.Properties,
+    );
+    expect(permissions).toHaveLength(2);
+    for (const p of permissions) {
+      expect(p.Principal).toBe('cloudfront.amazonaws.com');
+      expect(JSON.stringify(p.SourceArn)).toContain(distId);
+    }
+    expect(permissions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ Action: 'lambda:InvokeFunctionUrl' }),
+        expect.objectContaining({ Action: 'lambda:InvokeFunction', InvokedViaFunctionUrl: true }),
+      ]),
+    );
+    template.resourceCountIs('AWS::ApiGatewayV2::Api', 0);
+  });
+
+  it('names CloudFront functions and the web ACL within the execution policy pattern', () => {
+    // The bootstrap execution policy allows only function/<stack>-* and webacl/<stack>-*.
+    const stackName = 'PortfolioSecurityValidationStack';
+    const named = Template.fromStack(
+      new PortfolioStack(new App(), stackName, {
+        env: { account: config.account, region: config.region },
+        config,
+        ...builds,
+      }),
+    );
+    const names = Object.values(named.findResources('AWS::CloudFront::Function')).map(
+      (fn) => fn.Properties.Name,
+    );
+    expect(names.toSorted()).toEqual([stackName + '-contact-guard', stackName + '-spa-rewrite']);
+    for (const name of names) expect(name.length).toBeLessThanOrEqual(64);
+    named.hasResourceProperties('AWS::WAFv2::WebACL', { Name: stackName + '-contact' });
+  });
+
+  it.each(['legacy', 'cutover'] as const)('preserves the original API during %s', (originStage) => {
+    const migrated = Template.fromStack(
+      new PortfolioStack(new App(), 'Migration', {
+        env: { account: config.account, region: config.region },
+        config: { ...config, originStage, messageExpiration: false },
+        ...builds,
+      }),
+    );
+    migrated.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey: 'POST /api/contact' });
+    migrated.hasResourceProperties('AWS::Lambda::Permission', {
+      Principal: 'apigateway.amazonaws.com',
+    });
+    migrated.hasResourceProperties('AWS::ApiGatewayV2::Stage', {
+      DefaultRouteSettings: { ThrottlingRateLimit: 1, ThrottlingBurstLimit: 5 },
+    });
+    migrated.resourceCountIs('AWS::Lambda::Url', originStage === 'legacy' ? 0 : 1);
+    migrated.resourceCountIs('AWS::WAFv2::WebACL', originStage === 'legacy' ? 0 : 1);
+    const [dist] = Object.values(migrated.findResources('AWS::CloudFront::Distribution'));
+    expect(JSON.stringify(dist.Properties.DistributionConfig.Origins).includes('execute-api')).toBe(
+      originStage === 'legacy',
+    );
+    migrated.hasResourceProperties('AWS::S3::Bucket', {
+      LifecycleConfiguration: {
+        Rules: [
+          Match.objectLike({
+            NoncurrentVersionExpiration: { NoncurrentDays: 90 },
+            ExpirationInDays: Match.absent(),
+          }),
+        ],
+      },
     });
   });
 });
 
-/** SES identities the stack creates for the given config overrides. */
-function sesIdentities(overrides: Partial<PortfolioConfig>): string[] {
-  const stack = new PortfolioStack(new App(), 'SesStack', {
-    env: { account: config.account, region: config.region },
-    config: { ...config, ...overrides },
-    ...fakeBuilds(),
-  });
-  const resources = Template.fromStack(stack).findResources('AWS::SES::EmailIdentity');
-  return Object.values(resources).map((r) => r.Properties.EmailIdentity);
-}
-
-describe('SES identities', () => {
-  const identities = sesIdentities;
-
-  it('creates identities for both owner and sender when none exist yet', () => {
-    expect(identities({ senderEmail: 'sender@example.com' }).toSorted()).toEqual([
-      'sender@example.com',
-      'owner@example.com',
-    ]);
-  });
-
-  it('skips addresses covered by an existing address or domain identity', () => {
-    expect(
-      identities({ senderEmail: 'sender@example.com', existingSesIdentities: ['owner@example.com'] }),
-    ).toEqual(['owner@example.com']);
-    expect(
-      identities({
-        senderEmail: 'sender@example.com',
-        existingSesIdentities: ['example.com', 'sender@example.com'],
-      }),
-    ).toEqual([]);
-  });
-
-  it('matches whole domains only', () => {
-    expect(sesIdentityCovers(['example.com'], 'a@Example.com')).toBe(true);
-    expect(sesIdentityCovers(['example.com'], 'a@mail.example.com')).toBe(false);
-    expect(sesIdentityCovers(['ample.com'], 'a@example.com')).toBe(false);
+describe('loadConfig', () => {
+  it('expires contact messages unless explicitly disabled', () => {
+    const previous = process.env.PORTFOLIO_MESSAGE_EXPIRATION;
+    try {
+      delete process.env.PORTFOLIO_MESSAGE_EXPIRATION;
+      expect(loadConfig(new App()).messageExpiration).toBe(true);
+      process.env.PORTFOLIO_MESSAGE_EXPIRATION = 'false';
+      expect(loadConfig(new App()).messageExpiration).toBe(false);
+    } finally {
+      if (previous === undefined) delete process.env.PORTFOLIO_MESSAGE_EXPIRATION;
+      else process.env.PORTFOLIO_MESSAGE_EXPIRATION = previous;
+    }
   });
 });
 
@@ -259,30 +414,5 @@ describe('spaRewriteCode', () => {
       event: unknown,
     ) => Result;
     expect(noHome({ request: { uri: '/' } }).uri).toBe('/index.html');
-  });
-});
-
-describe('GithubOidcStack', () => {
-  it('only trusts the configured repo on main', () => {
-    const app = new App();
-    const stack = new GithubOidcStack(app, 'Oidc', {
-      env: { account: config.account, region: config.region },
-      githubRepo: 'me/portfolio',
-    });
-    const template = Template.fromStack(stack);
-    template.hasResourceProperties('AWS::IAM::Role', {
-      AssumeRolePolicyDocument: {
-        Statement: [
-          Match.objectLike({
-            Condition: {
-              StringEquals: { 'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com' },
-              StringLike: {
-                'token.actions.githubusercontent.com:sub': 'repo:me/portfolio:ref:refs/heads/main',
-              },
-            },
-          }),
-        ],
-      },
-    });
   });
 });

@@ -1,4 +1,7 @@
-import { Annotations, CfnOutput, Stack, type StackProps } from 'aws-cdk-lib';
+import { CfnOutput, Stack, type StackProps } from 'aws-cdk-lib';
+import { HttpOrigin, FunctionUrlOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
+import { OriginProtocolPolicy } from 'aws-cdk-lib/aws-cloudfront';
+import { FunctionUrlAuthType } from 'aws-cdk-lib/aws-lambda';
 import { HttpMethod } from 'aws-cdk-lib/aws-apigatewayv2';
 import { Certificate, CertificateValidation } from 'aws-cdk-lib/aws-certificatemanager';
 import {
@@ -28,25 +31,25 @@ export class PortfolioStack extends Stack {
     super(scope, id, props);
     const { config } = props;
 
-    if (!config.ownerEmail || config.ownerEmail.endsWith('@example.com')) {
-      Annotations.of(this).addWarning(
-        'ownerEmail is a placeholder. Set context.portfolio.ownerEmail in cdk.json or the OWNER_EMAIL env var before deploying.',
-      );
-    }
-
-    // --- Microservices --------------------------------------------------------------------
-    const api = new ServicesApi(this, 'Api', { throttle: config.apiThrottle });
-
     const contact = new ContactService(this, 'Contact', {
       codePath: props.contactCodePath,
-      siteName: config.siteName,
-      ownerEmail: config.ownerEmail,
-      senderEmail: config.senderEmail,
-      existingSesIdentities: config.existingSesIdentities,
-      autoReplyEnabled: config.autoReplyEnabled,
+      messageExpiration: config.messageExpiration,
       reservedConcurrency: config.contactReservedConcurrency,
     });
-    api.addLambdaRoute('Contact', '/api/contact', [HttpMethod.POST], contact.fn);
+    const legacyApi = config.originStage === 'signed' ? undefined : new ServicesApi(this, 'Api');
+    legacyApi?.addLambdaRoute('Contact', '/api/contact', [HttpMethod.POST], contact.fn);
+    const signedOrigin = config.originStage !== 'legacy';
+    if (signedOrigin && this.region !== 'us-east-1') {
+      throw new Error('CloudFront WAF ACLs require us-east-1');
+    }
+    const contactOrigin =
+      legacyApi && !signedOrigin
+        ? new HttpOrigin(legacyApi.originDomainName, {
+            protocolPolicy: OriginProtocolPolicy.HTTPS_ONLY,
+          })
+        : FunctionUrlOrigin.withOriginAccessControl(
+            contact.fn.addFunctionUrl({ authType: FunctionUrlAuthType.AWS_IAM }),
+          );
 
     // --- Optional custom domain (Route 53 + ACM, DNS-validated) -----------------------------
     let domainNames: string[] | undefined;
@@ -77,7 +80,8 @@ export class PortfolioStack extends Stack {
     // --- Static site ------------------------------------------------------------------------
     const site = new StaticSite(this, 'Site', {
       siteDistPath: props.siteDistPath,
-      apiOriginDomainName: api.originDomainName,
+      contactOrigin,
+      signedOrigin,
       domainNames,
       certificate,
       // Mirrors the client router's index redirect (frontend/src/router.tsx).
@@ -101,6 +105,6 @@ export class PortfolioStack extends Stack {
     new CfnOutput(this, 'DistributionId', { value: site.distribution.distributionId });
     new CfnOutput(this, 'SiteBucketName', { value: site.bucket.bucketName });
     new CfnOutput(this, 'MessagesBucketName', { value: contact.messagesBucket.bucketName });
-    new CfnOutput(this, 'ApiEndpoint', { value: api.api.apiEndpoint });
+    if (legacyApi) new CfnOutput(this, 'ApiEndpoint', { value: legacyApi.api.apiEndpoint });
   }
 }

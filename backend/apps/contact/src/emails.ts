@@ -18,24 +18,3 @@ export function ownerNotification(message: StoredMessage, ownerEmail: string): O
     ].join('\n'),
   };
 }
-
-export function visitorAutoReply(message: StoredMessage, siteName: string): OutgoingEmail {
-  return {
-    to: message.email,
-    subject: `Thanks for reaching out — ${siteName}`,
-    text: [
-      `Hi ${message.name},`,
-      '',
-      "Thanks for your message! I've received it and will get back to you as soon as I can.",
-      '',
-      'For reference, here is what you sent:',
-      '',
-      message.message
-        .split('\n')
-        .map((line) => `> ${line}`)
-        .join('\n'),
-      '',
-      `— ${siteName}`,
-    ].join('\n'),
-  };
-}
