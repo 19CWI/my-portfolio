@@ -113,7 +113,7 @@ Media paths are relative to `/assets/`.
 
 ## AWS releases
 
-Pushes to `main` run CI. To build a release, dispatch **Build release artifact** from `main`.
+Pull requests targeting `main` run CI. To build a release, dispatch **Build release artifact** from `main`.
 The workflow uses the `PORTFOLIO_AWS_ACCOUNT`, `HOSTED_ZONE_ID`, `PORTFOLIO_BOOTSTRAP_QUALIFIER`
 (optional, defaults to `portfolio`), and `VITE_SITE_URL` repository variables. It has read-only repository
 permissions and requires no AWS credentials. The artifact is named `portfolio-assembly-<commit SHA>`.
