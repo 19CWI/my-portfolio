@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createRelease, verifyRelease } from './release-assembly.mjs';
-import { releaseParameters, inspectChangeSet, requirePrepareSession } from './prepare-release.mjs';
+import {
+  releaseParameters,
+  inspectChangeSet,
+  requirePrepareSession,
+  stageAssembly,
+} from './prepare-release.mjs';
 
 const identity = { repository: 'example/portfolio', commit: 'a'.repeat(40), run: '123' };
 const target = { stack: 'PortfolioStack', account: '123456789012', region: 'us-east-1' };
@@ -53,6 +58,23 @@ test('verifies run, commit, target and the whole assembly digest', (t) => {
   assert.throws(() => verifyRelease(release, { ...expected, account: '999999999999' }), /target/i);
   writeFileSync(join(release, 'assembly', 'asset.123'), 'changed');
   assert.throws(() => verifyRelease(release, expected), /digest/i);
+});
+
+test('CDK runs on a verified copy so the downloaded release stays verifiable', (t) => {
+  const { source, release } = fixture(t);
+  const metadata = createRelease(source, release, identity);
+  const expected = { ...identity, ...target, digest: metadata.digest };
+  const staged = stageAssembly(release, expected);
+  assert.notEqual(staged.path, join(release, 'assembly'));
+  // CDK zips directory assets into <assembly>/.cache while publishing.
+  mkdirSync(join(staged.path, '.cache'));
+  writeFileSync(join(staged.path, '.cache', 'asset.zip'), 'zipped');
+  staged.cleanup();
+  assert.equal(existsSync(staged.path), false);
+  assert.equal(verifyRelease(release, expected).metadata.digest, metadata.digest);
+
+  writeFileSync(join(release, 'assembly', 'asset.123'), 'tampered');
+  assert.throws(() => stageAssembly(release, expected), /digest/i);
 });
 
 test('validates the role and asset destination in a real CDK manifest format', (t) => {

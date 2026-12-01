@@ -293,9 +293,11 @@ describe('PortfolioStack', () => {
     const originPolicy = template.findResources('AWS::CloudFront::OriginRequestPolicy')[
       behavior.OriginRequestPolicyId.Ref
     ];
-    expect(
-      originPolicy.Properties.OriginRequestPolicyConfig.HeadersConfig.Headers.toSorted(),
-    ).toEqual(['content-type', 'x-amz-content-sha256']);
+    // CloudFront rejects x-amz-content-sha256 in an origin request policy. OAC takes the viewer's
+    // header into account when it signs the Lambda URL request.
+    expect(originPolicy.Properties.OriginRequestPolicyConfig.HeadersConfig.Headers).toEqual([
+      'content-type',
+    ]);
     template.hasResourceProperties('AWS::Lambda::Url', { AuthType: 'AWS_IAM' });
     const permissions = Object.values(template.findResources('AWS::Lambda::Permission')).map(
       (p) => p.Properties,

@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { verifyRelease } from './release-assembly.mjs';
 
@@ -47,6 +48,24 @@ export function inspectChangeSet(changeSet) {
     .map((change) => change.LogicalResourceId);
 }
 
+/**
+ * Verifies the downloaded release, then copies it to a temporary directory and verifies the copy.
+ * CDK writes into the assembly it deploys (for example, zipped assets under .cache), so it gets
+ * the copy. The download stays byte-identical for review and for later attempts.
+ */
+export function stageAssembly(directory, expected) {
+  verifyRelease(directory, expected);
+  const work = mkdtempSync(join(tmpdir(), 'portfolio-release-'));
+  try {
+    cpSync(directory, work, { recursive: true });
+    const { path } = verifyRelease(work, expected);
+    return { path, cleanup: () => rmSync(work, { recursive: true, force: true }) };
+  } catch (error) {
+    rmSync(work, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 export function requirePrepareSession(identity, target) {
   const role = 'portfolio-' + target.qualifier + '-prepare-' + target.region;
   const prefix = 'arn:aws:sts::' + target.account + ':assumed-role/' + role + '/';
@@ -86,7 +105,7 @@ function prepare(directory, commit, run, digest) {
     throw new Error('Set PORTFOLIO_AWS_ACCOUNT to the independently verified AWS account ID.');
   }
   const parameters = releaseParameters(env);
-  const { path: assembly } = verifyRelease(directory, target);
+  verifyRelease(directory, target);
 
   const cli = env.PORTFOLIO_CDK_CLI;
   if (!cli || !isAbsolute(cli))
@@ -102,10 +121,11 @@ function prepare(directory, commit, run, digest) {
   });
   requirePrepareSession(JSON.parse(session), target);
   const name = 'portfolio-' + commit.slice(0, 12) + '-' + run + '-' + randomUUID().slice(0, 8);
+  const staged = stageAssembly(directory, target);
   try {
     runCdk([
       '--app',
-      resolve(assembly),
+      resolve(staged.path),
       'deploy',
       target.stack,
       '--method',
@@ -129,6 +149,8 @@ function prepare(directory, commit, run, digest) {
     console.error('CDK did not prepare the release change set.');
     process.exitCode = 1;
     return;
+  } finally {
+    staged.cleanup();
   }
 
   const output = execFileSync(
