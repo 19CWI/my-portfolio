@@ -118,54 +118,163 @@ Media paths are relative to `/assets/`.
 
 Production runs as `PortfolioStack` in `us-east-1`, deployed through the custom `PortfolioToolkit`
 bootstrap stack ([operator setup](infra/bootstrap/README.md)). GitHub never holds AWS credentials.
-It builds a fingerprinted release, and two separate AWS operator roles prepare and execute the
-change set. Pull requests targeting `main` run CI.
+It builds a fingerprinted release from `main`. On your workstation, the **prepare** role publishes
+its assets and creates a CloudFormation change set. A separate **execute** role reviews and applies
+that change set. Pull requests targeting `main` run CI.
 
-1. **Build.** Dispatch **Build release artifact** from `main` with `origin-stage=signed`. The workflow
-   uses the `PORTFOLIO_AWS_ACCOUNT`, `HOSTED_ZONE_ID` and `VITE_SITE_URL` repository variables
-   (`PORTFOLIO_BOOTSTRAP_QUALIFIER` is optional and defaults to `portfolio`). It has read-only
-   repository permissions and runs `pnpm check` first. Record the run ID, commit and the
-   `Assembly SHA-256` line from the run, then download that exact artifact.
-   [Release workflow](.github/workflows/deploy.yml)
+### One-time workstation setup
+
+1. **Administrator profile.** Sign in as an IAM administrator, not the account root user, which
+   can't assume IAM roles: `aws login --profile admin`. Check it with
+   `aws sts get-caller-identity --profile admin`. The ARN must end in `:user/<name>` or an
+   assumed role.
+2. **Operator profiles.** Add these to `~/.aws/config`. They chain from `admin` through the operator
+   roles that `PortfolioToolkit` trusts. Add `mfa_serial = <device ARN>` to the first two if the
+   operator roles require MFA.
+
+   ```ini
+   [profile portfolio-preparer]
+   role_arn = arn:aws:iam::<account-id>:role/portfolio-preparer
+   source_profile = admin
+   region = us-east-1
+
+   [profile portfolio-executor]
+   role_arn = arn:aws:iam::<account-id>:role/portfolio-executor
+   source_profile = admin
+   region = us-east-1
+
+   [profile portfolio-prepare]
+   role_arn = arn:aws:iam::<account-id>:role/portfolio-portfolio-prepare-us-east-1
+   source_profile = portfolio-preparer
+   region = us-east-1
+
+   [profile portfolio-execute]
+   role_arn = arn:aws:iam::<account-id>:role/portfolio-portfolio-execute-us-east-1
+   source_profile = portfolio-executor
+   region = us-east-1
+   ```
+
+   Check both with `aws sts get-caller-identity --profile portfolio-prepare` (and
+   `portfolio-execute`).
+
+3. **Pinned CDK CLI.** Preparation refuses any CLI other than the version pinned in
+   `infra/package.json`. Install it outside the workspace without running install scripts, and check
+   its integrity against `pnpm-lock.yaml`:
 
    ```sh
+   mkdir -p ~/portfolio-cdk-cli && cd ~/portfolio-cdk-cli
+   npm pack aws-cdk@2.1149.0 --ignore-scripts --json   # "integrity" must equal the lockfile entry
+   grep -A1 '^  aws-cdk@2.1149.0:' "$OLDPWD/pnpm-lock.yaml"
+   tar -xzf aws-cdk-2.1149.0.tgz && node package/bin/cdk --version
+   ```
+
+4. **Root `.env`.** `pnpm release:prepare` and `pnpm assets:sync` read it. Shell values take
+   precedence. Keep AWS credentials out of it.
+
+   | Variable                                                  | Value                                                                       |
+   | --------------------------------------------------------- | --------------------------------------------------------------------------- |
+   | `PORTFOLIO_AWS_ACCOUNT`                                   | `aws sts get-caller-identity --profile admin --query Account --output text` |
+   | `PORTFOLIO_CDK_CLI`                                       | Absolute path to `package/bin/cdk` from step 3                              |
+   | `OWNER_EMAIL`, `SENDER_EMAIL`                             | Must match the toolkit's `OwnerEmail` and `SenderEmail` parameters          |
+   | `CREATE_OWNER_SES_IDENTITY`, `CREATE_SENDER_SES_IDENTITY` | `false`: both SES identities are verified outside the stack                 |
+   | `PORTFOLIO_VALIDATION`                                    | `false` (`true` targets the validation stack)                               |
+   | `MESSAGES_BUCKET`                                         | Leave empty, or `pnpm dev` sends real email using `OWNER_EMAIL`             |
+
+The repository variables `PORTFOLIO_AWS_ACCOUNT`, `HOSTED_ZONE_ID` and `VITE_SITE_URL` must be set
+(`gh variable list`). `PORTFOLIO_BOOTSTRAP_QUALIFIER` is optional and defaults to `portfolio`. The
+workflows use no secrets.
+
+### Releasing
+
+1. **Build.** Run the release workflow from `main`. It has read-only repository permissions and
+   runs `pnpm check` before packaging. [Release workflow](.github/workflows/deploy.yml)
+
+   ```sh
+   gh workflow run deploy.yml --ref main -f target=production -f origin-stage=signed -f expire-messages=true
+   sleep 10   # let the new run register; check `gh run list --workflow deploy.yml` if unsure
+   run_id=$(gh run list --workflow deploy.yml --limit 1 --json databaseId -q '.[0].databaseId')
+   gh run watch "$run_id" --exit-status
+   commit=$(gh run view "$run_id" --json headSha -q .headSha)
+   assembly_sha256=$(gh run view "$run_id" --log | grep -o 'Assembly SHA-256: [a-f0-9]\{64\}' | head -1 | cut -d' ' -f3)
+   release_dir=~/portfolio-releases/$run_id
    gh run download "$run_id" -n "portfolio-assembly-$commit" -D "$release_dir"
    ```
 
-2. **Prepare** in a session of the prepare role (`portfolio-portfolio-prepare-us-east-1`). Set
-   `PORTFOLIO_AWS_ACCOUNT`, and `PORTFOLIO_CDK_CLI` to the `bin/cdk` entry point of the pinned,
-   integrity-checked standalone CDK CLI from the operator setup. Set `OWNER_EMAIL` and
-   `SENDER_EMAIL`. Set `CREATE_OWNER_SES_IDENTITY=false` and `CREATE_SENDER_SES_IDENTITY=false`,
-   because both SES identities are verified outside the stack. Review the commit and dependency
-   changes, then run:
+2. **Prepare** with the prepare role. Review the commit and dependency changes first.
 
    ```sh
+   eval "$(aws configure export-credentials --profile portfolio-prepare --format env)"
    pnpm release:prepare "$release_dir" "$commit" "$run_id" "$assembly_sha256"
+   unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION
    ```
 
    The script verifies the download, runs CDK against a verified temporary copy (the download stays
-   byte-identical for retries), publishes the assets, and prints the change-set ARN. It exits with
-   code 2 if the change set would remove or replace an SES identity.
+   byte-identical for retries), publishes the assets, and prints `Prepared change set: <arn>`. Save
+   that ARN as `change_set_arn`. Exit code 2 means the change set would remove or replace an SES
+   identity: stop and review.
 
-3. **Review and execute** in a session of the execute role. Before executing, check the change set
-   for `Remove` actions and `Replacement: True`. Optionally freeze the asset bucket first
+3. **Review and execute** with the execute role. Look for `Remove` actions and `Replacement: True`
+   before executing. Optionally freeze the asset bucket first
    ([freeze procedure](infra/bootstrap/README.md#prepare-freeze-and-execute)).
 
    ```sh
-   aws cloudformation describe-change-set --change-set-name "$change_set_arn" --region us-east-1
-   aws cloudformation execute-change-set --change-set-name "$change_set_arn" --region us-east-1
-   aws cloudformation wait stack-update-complete --stack-name PortfolioStack --region us-east-1
+   export AWS_PROFILE=portfolio-execute AWS_REGION=us-east-1
+   aws cloudformation describe-change-set --change-set-name "$change_set_arn" --output table \
+     --query 'Changes[].ResourceChange.[Action,ResourceType,LogicalResourceId,Replacement]'
+   aws cloudformation execute-change-set --change-set-name "$change_set_arn"
+   aws cloudformation wait stack-update-complete --stack-name PortfolioStack
+   unset AWS_PROFILE
    ```
 
-   If the update fails, CloudFormation rolls back to the previous release.
+   If the update fails, CloudFormation rolls back to the previous release. To find the cause, list
+   the failed events, skipping the knock-on cancellations:
 
-4. **Verify.** The site loads. An unsigned request to the contact function URL returns 403. One test
-   submission produces exactly one owner email. A test submission must send the body's SHA-256 in
-   `x-amz-content-sha256`, as the site does. Publish media using the approved-file manifest.
+   ```sh
+   aws cloudformation describe-stack-events --stack-name PortfolioStack --profile admin --output table \
+     --query "StackEvents[?contains(ResourceStatus,'FAILED') && !contains(ResourceStatusReason,'cancelled')].[LogicalResourceId,ResourceStatusReason] | [0:10]"
+   ```
+
+4. **Verify.**
+
+   ```sh
+   curl -sL -o /dev/null -w '%{http_code} %{url_effective}\n' https://iwamototech.ca/   # 200 .../about
+   fn=$(aws cloudformation describe-stack-resources --stack-name PortfolioStack --profile admin --output text \
+     --query "StackResources[?ResourceType=='AWS::Lambda::Function' && starts_with(LogicalResourceId,'ContactFunction')].PhysicalResourceId | [0]")
+   url=$(aws lambda get-function-url-config --function-name "$fn" --profile admin --query FunctionUrl --output text)
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST "${url%/}/api/contact" -d '{}'   # 403: origin is IAM-only
+   ```
+
+   Then send one message from the live contact form, or with `curl` including the body's SHA-256 in
+   `x-amz-content-sha256`. Confirm the owner receives exactly one email. If it returns 5xx, read the
+   Lambda log group named in `aws lambda get-function-configuration --function-name "$fn" --query LoggingConfig.LogGroup`.
+
+5. **Publish media** when it changes. Only files listed in `assets/publish.json` are uploaded. It's a
+   local, gitignored manifest, so create it on each workstation
+   (`{ "files": ["images/headshot.jpg", "resume.pdf"] }`). Everything listed becomes public.
+   Preview, then publish:
+
+   ```sh
+   AWS_PROFILE=admin pnpm assets:sync --dry-run
+   AWS_PROFILE=admin pnpm assets:sync
+   ```
+
    [Media publishing](assets/README.md)
 
-Changes to the toolkit itself, such as execution policy permissions, are deployed separately by an
-IAM administrator. See the [operator setup](infra/bootstrap/README.md#update-the-toolkit).
+### Toolkit changes and troubleshooting
+
+Changes to [infra/bootstrap/](infra/bootstrap/) take effect only after an IAM administrator
+redeploys `PortfolioToolkit` ([update the toolkit](infra/bootstrap/README.md#update-the-toolkit)).
+Releases don't touch it.
+
+| Symptom                                                                 | Meaning                                                                                                                                 |
+| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `current credentials could not be used to assume ... Proceeding anyway` | Expected: the prepare session already is the role CDK tries to assume.                                                                  |
+| `Bootstrap stack outdated` notice                                       | Expected: the custom toolkit publishes version 6. Upgrading it is on the [roadmap](ROADMAP.md).                                         |
+| `cdk-portfolio-cfn-exec-role ... is not authorized to perform ...`      | The scoped execution policy lacks a permission. Add it to `portfolio-execution-policy.json` with a test, then update the toolkit.       |
+| `portfolio-portfolio-prepare-... is not authorized to perform ...`      | The prepare role lacks a permission. Add it to `toolkit.mjs` with a test, then update the toolkit.                                      |
+| `Release assembly digest does not match`                                | The download differs from the build. Download the artifact again; never edit it.                                                        |
+| Stack in `ROLLBACK_COMPLETE` after a failed first create                | Delete it with the admin profile before preparing again.                                                                                |
+| `UPDATE_ROLLBACK_FAILED`                                                | See [operator setup](infra/bootstrap/README.md#prepare-freeze-and-execute): fix the denied rollback action, then continue the rollback. |
 
 The `validation` target builds an isolated rehearsal assembly. It uses the `portval` qualifier and
 `PORTFOLIO_VALIDATION_AWS_ACCOUNT`, and has no production DNS records.
