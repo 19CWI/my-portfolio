@@ -57,6 +57,9 @@ const preparation = [
     ArnEquals: { 'cloudformation:RoleArn': roleArn(cfnRole) },
   }),
   allow(['cloudformation:TagResource', 'cloudformation:UntagResource'], stackArn),
+  // CDK removes its earlier change sets before preparing an update. Deleting a change set
+  // cannot change the stack; the prepare role still cannot execute one.
+  allow('cloudformation:DeleteChangeSet', stackArn),
   allow('iam:PassRole', roleArn(cfnRole), {
     StringEquals: { 'iam:PassedToService': 'cloudformation.amazonaws.com' },
   }),

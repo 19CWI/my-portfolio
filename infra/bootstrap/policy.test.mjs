@@ -19,6 +19,8 @@ test('separates prepare, execute and file publisher trust and permissions', () =
     Service: 'cloudformation.amazonaws.com',
   });
   assert.ok(actions('PrepareRole').includes('cloudformation:CreateChangeSet'));
+  // On updates CDK deletes its earlier change sets before creating a new one.
+  assert.ok(actions('PrepareRole').includes('cloudformation:DeleteChangeSet'));
   for (const action of ['ExecuteChangeSet', 'CreateStack', 'UpdateStack', 'DeleteStack']) {
     assert.ok(!actions('PrepareRole').includes('cloudformation:' + action));
   }
