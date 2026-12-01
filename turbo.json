@@ -41,7 +41,9 @@
         "SENDER_EMAIL",
         "EXISTING_SES_IDENTITIES",
         "AUTO_REPLY_ENABLED",
-        "GITHUB_REPOSITORY"
+        "GITHUB_REPOSITORY",
+        "EXISTING_GITHUB_OIDC_PROVIDER_ARN",
+        "HOSTED_ZONE_ID"
       ]
     },
     "@portfolio/infra#deploy-aws": {
@@ -54,7 +56,8 @@
         "SENDER_EMAIL",
         "EXISTING_SES_IDENTITIES",
         "AUTO_REPLY_ENABLED",
-        "GITHUB_REPOSITORY"
+        "GITHUB_REPOSITORY",
+        "HOSTED_ZONE_ID"
       ],
       "passThroughEnv": ["AWS_*"]
     }

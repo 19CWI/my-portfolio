@@ -74,19 +74,28 @@ A variable already set in your shell wins over `.env`, and empty values count as
 CI doesn't use the file: [deploy.yml](.github/workflows/deploy.yml) sets the deploy variables from GitHub repository variables.
 AWS credentials and `AWS_PROFILE` don't go here, because the CDK and AWS CLIs read them before `.env` is loaded.
 
-| Variable                  | Used by             | What it does                                                                                                                                                                                                                                                                                                  |
-| ------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `OWNER_EMAIL`             | deploy, backend dev | Where contact-form notifications go. Overrides `ownerEmail` in [cdk.json](infra/cdk.json). The stack creates an SES identity for it.                                                                                                                                                                          |
-| `SENDER_EMAIL`            | deploy, backend dev | "From" address for emails; defaults to `OWNER_EMAIL`. Must be sendable by SES (a verified address, or any address on a verified domain). Overrides `senderEmail`.                                                                                                                                             |
-| `EXISTING_SES_IDENTITIES` | deploy              | Comma-separated SES identities you already verified yourself (addresses and/or domains, e.g. `example.com,me@gmail.com`). The stack skips creating identities for addresses these cover; without it, the deploy fails with "EmailIdentity ... already exists". Overrides `existingSesIdentities` in cdk.json. |
-| `AUTO_REPLY_ENABLED`      | deploy, backend dev | `true` emails visitors a confirmation. Needs SES production access to reach unverified addresses. Empty: `autoReplyEnabled` from cdk.json when deploying, on for the local dev server.                                                                                                                        |
-| `GITHUB_REPOSITORY`       | deploy              | `owner/repo` the GitHub OIDC deploy role trusts. Overrides `githubRepo`. Set automatically in GitHub Actions.                                                                                                                                                                                                 |
-| `VITE_SITE_URL`           | frontend build      | Public origin, e.g. `https://example.com`. Enables canonical links, absolute `og:url`, `sitemap.xml` and the robots.txt `Sitemap:` line. Leave empty until there's a domain.                                                                                                                                  |
-| `VITE_ASSETS_BASE_URL`    | frontend build, dev | Base URL for media; defaults to `/assets`. Point it at a deployed site to use its media while developing.                                                                                                                                                                                                     |
-| `PORT`                    | backend dev         | Local contact service port (default `3000`). Vite proxies `/api` to `localhost:3000`, so change both together.                                                                                                                                                                                                |
-| `SITE_NAME`               | backend dev         | Name used in email subjects and bodies (default `Portfolio`). Deployed Lambdas get `siteName` from cdk.json instead.                                                                                                                                                                                          |
-| `MESSAGES_BUCKET`         | backend dev         | A real bucket name (the `MessagesBucketName` stack output) makes the local service store messages in S3 and send real email through SES. Empty: it only logs them.                                                                                                                                            |
-| `PORTFOLIO_STACK`         | `pnpm assets:sync`  | CloudFormation stack whose outputs give the site bucket and distribution IDs (default `PortfolioStack`).                                                                                                                                                                                                      |
+**Keeping personal values out of git.** Anything personal or account-specific can stay out of
+[cdk.json](infra/cdk.json): leave it empty there and set the matching variable in `.env` locally and as a
+GitHub secret for CI. That covers your email (`OWNER_EMAIL`), already-verified identities
+(`EXISTING_SES_IDENTITIES`), the hosted zone ID (`HOSTED_ZONE_ID`) and the OIDC provider ARN
+(`EXISTING_GITHUB_OIDC_PROVIDER_ARN`). Your AWS account ID comes from your credentials, and the deploy role
+ARN is already the `AWS_DEPLOY_ROLE_ARN` secret. `cdk.context.json` is gitignored because CDK keys it by account ID.
+
+| Variable                            | Used by             | What it does                                                                                                                                                                                                                                                                                                  |
+| ----------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OWNER_EMAIL`                       | deploy, backend dev | Where contact-form notifications go. Overrides `ownerEmail` in [cdk.json](infra/cdk.json). The stack creates an SES identity for it.                                                                                                                                                                          |
+| `SENDER_EMAIL`                      | deploy, backend dev | "From" address for emails; defaults to `OWNER_EMAIL`. Must be sendable by SES (a verified address, or any address on a verified domain). Overrides `senderEmail`.                                                                                                                                             |
+| `EXISTING_SES_IDENTITIES`           | deploy              | Comma-separated SES identities you already verified yourself (addresses and/or domains, e.g. `example.com,me@gmail.com`). The stack skips creating identities for addresses these cover; without it, the deploy fails with "EmailIdentity ... already exists". Overrides `existingSesIdentities` in cdk.json. |
+| `AUTO_REPLY_ENABLED`                | deploy, backend dev | `true` emails visitors a confirmation. Needs SES production access to reach unverified addresses. Empty: `autoReplyEnabled` from cdk.json when deploying, on for the local dev server.                                                                                                                        |
+| `GITHUB_REPOSITORY`                 | deploy              | `owner/repo` the GitHub OIDC deploy role trusts. Overrides `githubRepo`. Set automatically in GitHub Actions.                                                                                                                                                                                                 |
+| `HOSTED_ZONE_ID`                    | deploy              | Route 53 hosted zone ID for the custom domain. Overrides `domain.hostedZoneId` in cdk.json.                                                                                                                                                                                                                   |
+| `EXISTING_GITHUB_OIDC_PROVIDER_ARN` | `pnpm deploy:oidc`  | ARN of a GitHub OIDC provider the account already has. Overrides `existingGithubOidcProviderArn`.                                                                                                                                                                                                             |
+| `VITE_SITE_URL`                     | frontend build      | Public origin, e.g. `https://example.com`. Enables canonical links, absolute `og:url`, `sitemap.xml` and the robots.txt `Sitemap:` line. Leave empty until there's a domain.                                                                                                                                  |
+| `VITE_ASSETS_BASE_URL`              | frontend build, dev | Base URL for media; defaults to `/assets`. Point it at a deployed site to use its media while developing.                                                                                                                                                                                                     |
+| `PORT`                              | backend dev         | Local contact service port (default `3000`). Vite proxies `/api` to `localhost:3000`, so change both together.                                                                                                                                                                                                |
+| `SITE_NAME`                         | backend dev         | Name used in email subjects and bodies (default `Portfolio`). Deployed Lambdas get `siteName` from cdk.json instead.                                                                                                                                                                                          |
+| `MESSAGES_BUCKET`                   | backend dev         | A real bucket name (the `MessagesBucketName` stack output) makes the local service store messages in S3 and send real email through SES. Empty: it only logs them.                                                                                                                                            |
+| `PORTFOLIO_STACK`                   | `pnpm assets:sync`  | CloudFormation stack whose outputs give the site bucket and distribution IDs (default `PortfolioStack`).                                                                                                                                                                                                      |
 
 ### Prerendering & SEO
 
@@ -127,17 +136,27 @@ Media paths are relative to `/assets/`.
 6. **CI/CD (optional):**
    - Run `pnpm deploy:oidc` and copy the `DeployRoleArn` output into the
      GitHub repo secret `AWS_DEPLOY_ROLE_ARN`.
-   - Set the repo variable `OWNER_EMAIL`.
+   - Add repo **secrets** `OWNER_EMAIL` and, if you use them, `EXISTING_SES_IDENTITIES` and `HOSTED_ZONE_ID`
+     (a repo variable of the same name also works). Secrets are masked in workflow logs.
+   - Add repo **variables** `VITE_SITE_URL`, plus `SENDER_EMAIL` and `AUTO_REPLY_ENABLED` if you set them.
    - From then on, every push to `main` deploys.
    - If the account already has a GitHub OIDC provider, set `existingGithubOidcProviderArn` first.
 
-### Custom domain (later)
+### Custom domain
 
 Set `context.portfolio.domain` to the following, with a Route 53 hosted zone already in place:
 
 ```json
-{ "domainName": "example.com", "hostedZoneName": "example.com", "includeWww": true }
+{
+  "domainName": "example.com",
+  "hostedZoneName": "example.com",
+  "hostedZoneId": "Z0123456789ABCDEFGHIJ",
+  "includeWww": true
+}
 ```
+
+Find the zone ID in the Route 53 console or with `aws route53 list-hosted-zones`. Giving it here (rather than
+having CDK look it up) keeps synth credential-free, so CI can run it, and keeps your account ID out of git.
 
 CDK then creates the DNS-validated ACM certificate, attaches it to CloudFront, and adds the A/AAAA alias records.
 The stack must be in `us-east-1`, which is the default here.
