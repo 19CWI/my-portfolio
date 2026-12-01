@@ -1,6 +1,6 @@
 /// <reference types="vitest/config" />
-import { createReadStream, existsSync, statSync } from 'node:fs';
-import { extname, join, normalize, resolve } from 'node:path';
+import { createReadStream, realpathSync, statSync } from 'node:fs';
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
@@ -21,19 +21,35 @@ const MIME: Record<string, string> = {
  * Dev only: serve the repo-level `assets/` folder at `/assets/*`, mirroring the S3 `/assets/` prefix
  * that CloudFront serves in production. The production build never includes these files.
  */
-function localMedia(): Plugin {
+export function localMedia(mediaDir = MEDIA_DIR): Plugin {
   return {
     name: 'portfolio-local-media',
     apply: 'serve',
     configureServer(server) {
       server.middlewares.use('/assets', (req, res, next) => {
-        const urlPath = decodeURIComponent((req.url ?? '/').split('?')[0]);
-        const filePath = normalize(join(MEDIA_DIR, urlPath));
-        if (
-          !filePath.startsWith(MEDIA_DIR) ||
-          !existsSync(filePath) ||
-          !statSync(filePath).isFile()
-        ) {
+        let urlPath: string;
+        try {
+          urlPath = decodeURIComponent((req.url ?? '/').split('?')[0]);
+        } catch {
+          res.statusCode = 400;
+          return res.end('Bad request');
+        }
+
+        let filePath: string;
+        try {
+          const root = realpathSync(mediaDir);
+          filePath = realpathSync(join(root, urlPath));
+          const relativePath = relative(root, filePath);
+          if (
+            relativePath === '..' ||
+            relativePath.startsWith(`..${sep}`) ||
+            isAbsolute(relativePath) ||
+            !statSync(filePath).isFile()
+          ) {
+            res.statusCode = 404;
+            return res.end('Not found');
+          }
+        } catch {
           res.statusCode = 404;
           return res.end('Not found');
         }
@@ -41,7 +57,7 @@ function localMedia(): Plugin {
           'Content-Type',
           MIME[extname(filePath).toLowerCase()] ?? 'application/octet-stream',
         );
-        createReadStream(filePath).pipe(res).on('error', next);
+        createReadStream(filePath).on('error', next).pipe(res);
       });
     },
   };
@@ -57,7 +73,7 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      '/api': 'http://localhost:3000',
+      '/api': 'http://127.0.0.1:3000',
     },
   },
   test: {

@@ -1,0 +1,77 @@
+# Portfolio AWS operator setup
+
+GitHub builds an assembly. Use AWS operator credentials to prepare the change set and a separate
+execution session to apply the exact reviewed ARN. The toolkit template contains the role policies
+and asset bucket the application synthesizer expects.
+
+## Create the toolkit
+
+1. Choose two distinct IAM role principals for preparation and execution. Give each principal
+   permission to assume only its assigned toolkit role. Keep toolkit administration on a separate
+   operator path. The preparer and executor's source roles should have no direct workload mutation
+   privileges. IAM enforces role capabilities. The operator enforces review of the actual change set
+   before execution.
+2. Render the template with `node infra/bootstrap/toolkit.mjs <temporary-template.json>`. Review it
+   before use. Create `PortfolioToolkit` in the intended account and region with the approved
+   bootstrap administrator. Use the AWS console or `aws cloudformation deploy` with
+   `CAPABILITY_NAMED_IAM` and the parameters below. Supply private inputs through the operator's
+   local session. Avoid saving email values in shared parameter files.
+3. For validation use `PortfolioSecurityValidationToolkit`, `AppStackName=PortfolioSecurityValidationStack`,
+   `Qualifier=portval`, separate source principals and test SES identities. Set
+   `PORTFOLIO_VALIDATION=true` for synthesis and preparation. Validation uses a distinct asset
+   bucket and CloudFront's default domain.
+
+| Parameters                                                                              | Values                                                                                                                                                 |
+| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `AppStackName`, `Qualifier`                                                             | `PortfolioStack` and `portfolio` in production. Match the assembly and AWS operator settings.                                                          |
+| `PrepareOperatorArn`, `ExecuteOperatorArn`                                              | Exact IAM role ARNs approved for the two operator sessions.                                                                                            |
+| `SiteBucketPattern`, `MessagesBucketPattern`                                            | Actual bucket names for an existing stack. For new stacks, use their exact stack-specific generated prefixes, then narrow to the created bucket names. |
+| `OwnerEmail`, `SenderEmail`                                                             | Runtime boundary values, matching the two private release parameters. For address changes, review the toolkit and application change sets together.    |
+| `DistributionId`, `OriginRequestPolicyId`, `SiteOacId`, `ContactOacId`, `CertificateId` | Known physical IDs. New resources may need a temporarily wider creation scope. Rehearse in isolation and supply allocated IDs before routine releases. |
+| `HostedZoneId`, `DomainName`, `LegacyHttpApiId`                                         | The exact resources in use. Leave the defaults for resources absent in validation.                                                                     |
+| `FreezeAssets`                                                                          | Start with `false` to prepare and publish. Set `true` before inspecting and executing.                                                                 |
+
+The toolkit does not create a general-purpose deployment or lookup role. The prepare role creates
+change sets and may assume the file-publishing role. The execute role can inspect and execute a
+change set for the application. The CloudFormation role can manage scoped stack resources and uses
+a permissions boundary for roles it creates. The operator must rehearse the actual IAM permissions
+on the validation stack, including update rollback and the existing HTTP API's retirement.
+
+## Retire the previous deployment path
+
+Earlier versions deployed from GitHub Actions through OIDC. Before the repository is made public,
+remove everything that path left in each account and region:
+
+- Delete `PortfolioGithubOidcStack` if it exists. If the IAM OIDC provider for
+  `token.actions.githubusercontent.com` is not used by anything else, delete it too. Confirm that no
+  IAM role trusts that provider with a subject for this repository.
+- After the first release through `PortfolioToolkit` succeeds, delete the default `CDKToolkit`
+  stack (qualifier `hnb659fds`) unless another application still uses it. Its CloudFormation
+  execution role has `AdministratorAccess`, and the old GitHub role could assume its `cdk-*` roles.
+  Empty and remove its retained staging bucket after deleting the stack.
+- Remove any `AWS_*` secrets or deploy-role variables from the GitHub repository and its
+  environments.
+
+## Origin migration
+
+Choose `origin-stage` for each build explicitly. For a stack that still serves the contact form
+from the legacy HTTP API, release `legacy`, then `cutover`, then `signed`, running the smoke checks
+after each one. A new stack starts at `signed`.
+
+## Prepare, freeze and execute
+
+- Install the standalone CDK CLI at the exact version pinned in `infra/package.json`. Fetch that
+  package from your trusted registry, verify its integrity against the `aws-cdk` entry in
+  `pnpm-lock.yaml`, and disable lifecycle scripts. Set `PORTFOLIO_CDK_CLI` to the absolute
+  `bin/cdk` entry point. Use `pnpm release:prepare` in the prepare session. See the
+  [release checklist](../../README.md#aws-releases).
+- Record the prepared change-set ARN and verified artifact digest. Finish all preparation and
+  have the toolkit administrator set `FreezeAssets=true`. Wait for the toolkit update and verify
+  the bucket policy denies object writes and deletes. Use the recorded release to confirm the
+  change set references the expected asset objects and verify their bytes after the freeze.
+- Review the entire change set from the execute session. Approve any managed SES identity removal
+  or replacement explicitly. Apply only the reviewed ARN. Wait for the application stack and run
+  the smoke checks before the toolkit administrator reopens publication for the next release.
+- Handle `UPDATE_ROLLBACK_FAILED` with the separate AWS recovery operator. Review the failed
+  rollback operation, repair the scoped permission if necessary, and continue the rollback.
+  Restore the intended execution role after any use of a recovery execution role.

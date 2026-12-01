@@ -171,7 +171,7 @@ importers:
         specifier: npm:typescript@^7.0.2
         version: typescript@7.0.2
       aws-cdk:
-        specifier: ^2.1140.0
+        specifier: 2.1149.0
         version: 2.1149.0
       tsx:
         specifier: ^4.20.0

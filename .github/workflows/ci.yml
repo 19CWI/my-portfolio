@@ -3,7 +3,6 @@ name: CI
 on:
   pull_request:
   push:
-    branches-ignore: [main] # main is covered by deploy.yml
 
 permissions:
   contents: read
@@ -16,17 +15,18 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version-file: .nvmrc
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
-      - name: Lint, format, typecheck, test, build, CDK synth (Turborepo)
+      - name: Check repository
         run: pnpm check
         env:
-          CDK_DEFAULT_ACCOUNT: '000000000000' # synth needs no AWS credentials
-          # Only needed if domain.hostedZoneId is kept out of cdk.json
-          HOSTED_ZONE_ID: ${{ secrets.HOSTED_ZONE_ID || vars.HOSTED_ZONE_ID }}
+          CDK_DEFAULT_ACCOUNT: '000000000000'
+          HOSTED_ZONE_ID: Z0123456789ABCDEFGHIJ

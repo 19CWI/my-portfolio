@@ -2,13 +2,11 @@
   "name": "@portfolio/infra",
   "version": "0.0.0",
   "private": true,
-  "description": "AWS CDK app: private S3 + CloudFront (OAC) site hosting, Lambda services, GitHub OIDC deploy role.",
+  "description": "AWS CDK app: private S3, CloudFront and the contact Lambda.",
   "scripts": {
     "cdk": "cdk",
     "synth": "cdk synth --quiet",
     "diff": "cdk diff",
-    "deploy-aws": "cdk deploy PortfolioStack --require-approval never",
-    "deploy:oidc": "cdk deploy PortfolioGithubOidcStack",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
@@ -19,7 +17,7 @@
   "devDependencies": {
     "@types/node": "^24.0.0",
     "@typescript/native": "npm:typescript@^7.0.2",
-    "aws-cdk": "^2.1140.0",
+    "aws-cdk": "2.1149.0",
     "tsx": "^4.20.0",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
     "vitest": "^5.1.2"

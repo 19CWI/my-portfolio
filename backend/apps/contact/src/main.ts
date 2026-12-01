@@ -5,7 +5,7 @@ import { ContactModule } from './contact.module';
 /**
  * Single entry for both environments:
  * - AWS Lambda invokes the exported `handler` (CDK: handler = "main.handler").
- * - Locally (`pnpm dev`), the module starts an HTTP server on :3000.
+ * - Locally (`pnpm dev`), the module starts an HTTP server on 127.0.0.1:3000 by default.
  */
 export const handler = createLambdaHandler(ContactModule);
 

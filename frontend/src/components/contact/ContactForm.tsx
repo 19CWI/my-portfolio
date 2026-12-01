@@ -8,6 +8,7 @@ import {
   type ContactRequestInput,
 } from '@portfolio/shared';
 import { cn } from '../../lib/cn';
+import { useHydrated } from '../../lib/useHydrated';
 
 type Status = 'idle' | 'submitting' | 'success' | 'error';
 
@@ -23,6 +24,7 @@ const inputClass =
   'w-full rounded-lg border border-line-strong bg-surface-raised px-3 py-2 text-sm text-fg transition-colors focus:border-accent focus:ring-1 focus:ring-accent focus:outline-none aria-invalid:border-red-600 dark:aria-invalid:border-red-400';
 
 export function ContactForm() {
+  const hydrated = useHydrated();
   const [values, setValues] = useState(EMPTY);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [status, setStatus] = useState<Status>('idle');
@@ -34,6 +36,8 @@ export function ContactForm() {
 
   const onSubmit = async (e: SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (!hydrated || status === 'submitting') return;
+
     const parsed = validateContactRequest(values);
     if (!parsed.success) {
       setErrors(parsed.fieldErrors);
@@ -42,18 +46,24 @@ export function ContactForm() {
     setErrors({});
     setStatus('submitting');
     try {
-      const res = await fetch(API_ROUTES.contact, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(parsed.data),
-      });
+      const body = JSON.stringify(parsed.data);
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (import.meta.env.PROD) {
+        const subtle = globalThis.crypto?.subtle;
+        if (!subtle) throw new Error('Please use a secure connection to send your message.');
+        const digest = await subtle.digest('SHA-256', new TextEncoder().encode(body));
+        headers['x-amz-content-sha256'] = Array.from(new Uint8Array(digest), (byte) =>
+          byte.toString(16).padStart(2, '0'),
+        ).join('');
+      }
+      const res = await fetch(API_ROUTES.contact, { method: 'POST', headers, body });
       if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as ApiErrorResponse | null;
-        if (body?.fieldErrors) setErrors(body.fieldErrors);
+        const errorResponse = (await res.json().catch(() => null)) as ApiErrorResponse | null;
+        if (errorResponse?.fieldErrors) setErrors(errorResponse.fieldErrors);
         throw new Error(
           res.status === 429
             ? 'Too many requests. Please try again in a minute.'
-            : (body?.message ?? 'Something went wrong.'),
+            : (errorResponse?.message ?? 'Something went wrong.'),
         );
       }
       setStatus('success');
@@ -102,76 +112,79 @@ export function ContactForm() {
     );
 
   return (
-    <form onSubmit={onSubmit} noValidate className="grid max-w-xl gap-4">
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div>
-          <label htmlFor="contact-name" className="mb-1 block text-sm font-medium">
-            Name
-          </label>
-          <input
-            {...field('name')}
-            autoComplete="name"
-            maxLength={CONTACT_LIMITS.name}
-            className={inputClass}
-          />
-          {errorText('name')}
+    <form method="post" onSubmit={onSubmit} noValidate className="grid max-w-xl gap-4">
+      <fieldset disabled={!hydrated} className="grid min-w-0 gap-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label htmlFor="contact-name" className="mb-1 block text-sm font-medium">
+              Name
+            </label>
+            <input
+              {...field('name')}
+              autoComplete="name"
+              maxLength={CONTACT_LIMITS.name}
+              className={inputClass}
+            />
+            {errorText('name')}
+          </div>
+          <div>
+            <label htmlFor="contact-email" className="mb-1 block text-sm font-medium">
+              Email
+            </label>
+            <input
+              {...field('email')}
+              type="email"
+              autoComplete="email"
+              maxLength={CONTACT_LIMITS.email}
+              className={inputClass}
+            />
+            {errorText('email')}
+          </div>
         </div>
         <div>
-          <label htmlFor="contact-email" className="mb-1 block text-sm font-medium">
-            Email
+          <label htmlFor="contact-subject" className="mb-1 block text-sm font-medium">
+            Subject <span className="font-normal text-fg-muted">(optional)</span>
           </label>
-          <input
-            {...field('email')}
-            type="email"
-            autoComplete="email"
-            maxLength={CONTACT_LIMITS.email}
+          <input {...field('subject')} maxLength={CONTACT_LIMITS.subject} className={inputClass} />
+          {errorText('subject')}
+        </div>
+        <div>
+          <label htmlFor="contact-message" className="mb-1 block text-sm font-medium">
+            Message
+          </label>
+          <textarea
+            {...field('message')}
+            rows={6}
+            maxLength={CONTACT_LIMITS.message}
             className={inputClass}
           />
-          {errorText('email')}
+          {errorText('message')}
         </div>
-      </div>
-      <div>
-        <label htmlFor="contact-subject" className="mb-1 block text-sm font-medium">
-          Subject <span className="font-normal text-fg-muted">(optional)</span>
-        </label>
-        <input {...field('subject')} maxLength={CONTACT_LIMITS.subject} className={inputClass} />
-        {errorText('subject')}
-      </div>
-      <div>
-        <label htmlFor="contact-message" className="mb-1 block text-sm font-medium">
-          Message
-        </label>
-        <textarea
-          {...field('message')}
-          rows={6}
-          maxLength={CONTACT_LIMITS.message}
-          className={inputClass}
-        />
-        {errorText('message')}
-      </div>
 
-      {/* Honeypot: visually hidden and skipped by keyboard/screen readers; bots tend to fill it. */}
-      <div aria-hidden="true" className="absolute -left-[9999px] h-px w-px overflow-hidden">
-        <label htmlFor="contact-website">Website</label>
-        <input {...field('website')} tabIndex={-1} autoComplete="off" />
-      </div>
+        {/* Honeypot: visually hidden and skipped by keyboard/screen readers; bots tend to fill it. */}
+        <div aria-hidden="true" className="absolute -left-[9999px] h-px w-px overflow-hidden">
+          <label htmlFor="contact-website">Website</label>
+          <input {...field('website')} tabIndex={-1} autoComplete="off" />
+        </div>
 
-      {status === 'error' && (
-        <p role="alert" className="text-sm text-red-700 dark:text-red-400">
-          {serverMessage}
-        </p>
-      )}
-
-      <button
-        type="submit"
-        disabled={status === 'submitting'}
-        className={cn(
-          'justify-self-start rounded-lg bg-accent px-5 py-2.5 text-sm font-medium text-on-accent shadow-sm transition-colors hover:bg-accent-hover',
-          'disabled:cursor-not-allowed disabled:opacity-60',
+        {status === 'error' && (
+          <p role="alert" className="text-sm text-red-700 dark:text-red-400">
+            {serverMessage}
+          </p>
         )}
-      >
-        {status === 'submitting' ? 'Sending…' : 'Send message'}
-      </button>
+
+        <button
+          type="submit"
+          disabled={status === 'submitting'}
+          className={cn(
+            'justify-self-start rounded-lg bg-accent px-5 py-2.5 text-sm font-medium text-on-accent shadow-sm transition-colors hover:bg-accent-hover',
+            'disabled:cursor-not-allowed disabled:opacity-60',
+          )}
+        >
+          {status === 'submitting' ? 'Sending…' : 'Send message'}
+        </button>
+      </fieldset>
+      <noscript>Enable JavaScript to send a message through this form.</noscript>
     </form>
   );
 }

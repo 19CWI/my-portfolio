@@ -1,4 +1,4 @@
-import { boolEnv, isLambda, requireEnv } from '@app/common';
+import { isLambda, requireEnv } from '@app/common';
 
 export const CONTACT_CONFIG = Symbol('CONTACT_CONFIG');
 
@@ -13,9 +13,6 @@ export interface ContactConfig {
   ownerEmail: string;
   /** From address for all emails. Must be a verified SES identity. */
   senderEmail: string;
-  /** Send a confirmation email to the visitor. Requires SES production access to reach arbitrary addresses. */
-  autoReplyEnabled: boolean;
-  siteName: string;
 }
 
 export function loadContactConfig(): ContactConfig {
@@ -26,8 +23,6 @@ export function loadContactConfig(): ContactConfig {
       messagesBucket: 'local',
       ownerEmail: process.env.OWNER_EMAIL || 'owner@example.com',
       senderEmail: process.env.SENDER_EMAIL || 'noreply@example.com',
-      autoReplyEnabled: boolEnv('AUTO_REPLY_ENABLED', true),
-      siteName: process.env.SITE_NAME || 'Portfolio',
     };
   }
   const ownerEmail = requireEnv('OWNER_EMAIL');
@@ -36,7 +31,5 @@ export function loadContactConfig(): ContactConfig {
     messagesBucket: requireEnv('MESSAGES_BUCKET'),
     ownerEmail,
     senderEmail: process.env.SENDER_EMAIL || ownerEmail,
-    autoReplyEnabled: boolEnv('AUTO_REPLY_ENABLED', false),
-    siteName: process.env.SITE_NAME || 'Portfolio',
   };
 }

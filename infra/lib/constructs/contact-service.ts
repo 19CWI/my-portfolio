@@ -1,4 +1,12 @@
-import { Duration, RemovalPolicy, Stack } from 'aws-cdk-lib';
+import {
+  CfnCondition,
+  CfnParameter,
+  type CfnResource,
+  Fn,
+  Duration,
+  RemovalPolicy,
+  Stack,
+} from 'aws-cdk-lib';
 import { PolicyStatement } from 'aws-cdk-lib/aws-iam';
 import { Architecture, Code, Function, Runtime } from 'aws-cdk-lib/aws-lambda';
 import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
@@ -9,12 +17,7 @@ import { Construct } from 'constructs';
 export interface ContactServiceProps {
   /** Directory containing the single-file bundle (backend/dist/apps/contact). */
   codePath: string;
-  siteName: string;
-  ownerEmail: string;
-  senderEmail: string;
-  /** Already-verified SES identities (addresses or domains); covered addresses get no new identity. */
-  existingSesIdentities?: string[];
-  autoReplyEnabled: boolean;
+  messageExpiration: boolean;
   reservedConcurrency?: number;
 }
 
@@ -38,21 +41,40 @@ export class ContactService extends Construct {
       versioned: true,
       objectOwnership: ObjectOwnership.BUCKET_OWNER_ENFORCED,
       removalPolicy: RemovalPolicy.RETAIN,
-      lifecycleRules: [{ noncurrentVersionExpiration: Duration.days(90) }],
+      lifecycleRules: props.messageExpiration
+        ? [
+            {
+              prefix: 'messages/',
+              expiration: Duration.days(180),
+              noncurrentVersionExpiration: Duration.days(7),
+            },
+            { prefix: 'messages/', expiredObjectDeleteMarker: true },
+          ]
+        : [{ noncurrentVersionExpiration: Duration.days(90) }],
     });
 
-    // SES sends a verification email to each new identity on first deploy; click the link.
-    // Addresses already covered by an identity in SES are skipped: creating them again fails the deploy.
-    const existing = props.existingSesIdentities ?? [];
-    if (!sesIdentityCovers(existing, props.ownerEmail)) {
-      new EmailIdentity(this, 'OwnerIdentity', { identity: Identity.email(props.ownerEmail) });
-    }
-    if (
-      props.senderEmail.toLowerCase() !== props.ownerEmail.toLowerCase() &&
-      !sesIdentityCovers(existing, props.senderEmail)
-    ) {
-      new EmailIdentity(this, 'SenderIdentity', { identity: Identity.email(props.senderEmail) });
-    }
+    const mailbox = (role: 'Owner' | 'Sender') => {
+      const stack = Stack.of(this);
+      const email = new CfnParameter(stack, role + 'Email', {
+        type: 'String',
+        noEcho: true,
+        allowedPattern: '[^@\\s]+@[^@\\s]+',
+      }).valueAsString;
+      const flag = new CfnParameter(stack, 'Create' + role + 'SesIdentity', {
+        type: 'String',
+        allowedValues: ['true', 'false'],
+      });
+      const condition = new CfnCondition(this, 'Manage' + role + 'Identity', {
+        expression: Fn.conditionEquals(flag.valueAsString, 'true'),
+      });
+      const identity = new EmailIdentity(this, role + 'Identity', {
+        identity: Identity.email(email),
+      });
+      (identity.node.defaultChild as CfnResource).cfnOptions.condition = condition;
+      return email;
+    };
+    const ownerEmail = mailbox('Owner');
+    const senderEmail = mailbox('Sender');
 
     this.fn = new Function(this, 'Function', {
       description: 'Contact form handler (NestJS)',
@@ -71,31 +93,23 @@ export class ContactService extends Construct {
       environment: {
         NODE_ENV: 'production',
         MESSAGES_BUCKET: this.messagesBucket.bucketName,
-        OWNER_EMAIL: props.ownerEmail,
-        SENDER_EMAIL: props.senderEmail,
-        AUTO_REPLY_ENABLED: String(props.autoReplyEnabled),
-        SITE_NAME: props.siteName,
+        OWNER_EMAIL: ownerEmail,
+        SENDER_EMAIL: senderEmail,
       },
     });
 
     // Least privilege: write-only to the archive, send-only from the configured address.
-    this.messagesBucket.grantPut(this.fn);
+    this.messagesBucket.grantPut(this.fn, 'messages/*');
     this.fn.addToRolePolicy(
       new PolicyStatement({
         actions: ['ses:SendEmail'],
         resources: [`arn:aws:ses:${region}:${account}:identity/*`],
-        conditions: { StringEquals: { 'ses:FromAddress': props.senderEmail } },
+        conditions: {
+          StringEquals: { 'ses:FromAddress': senderEmail },
+          'ForAllValues:StringEquals': { 'ses:Recipients': ownerEmail },
+          Null: { 'ses:Recipients': 'false' },
+        },
       }),
     );
   }
-}
-
-/** True if one of the given SES identities (an email address or a domain) covers `email`. */
-export function sesIdentityCovers(identities: string[], email: string): boolean {
-  const address = email.trim().toLowerCase();
-  const domain = address.slice(address.lastIndexOf('@') + 1);
-  return identities.some((identity) => {
-    const id = identity.trim().toLowerCase();
-    return id === address || id === domain;
-  });
 }

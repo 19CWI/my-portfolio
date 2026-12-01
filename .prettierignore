@@ -5,3 +5,4 @@ pnpm-lock.yaml
 **/coverage
 prompt.md
 **/.turbo
+/PORTFOLIO_DIFFERENTIAL_REVIEW_*.md

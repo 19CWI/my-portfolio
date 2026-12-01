@@ -13,12 +13,12 @@
     "test": "turbo run test",
     "typecheck": "turbo run typecheck",
     "synth": "turbo run synth",
-    "check": "pnpm lint && pnpm format:check && turbo run typecheck test build synth",
+    "check": "pnpm lint && pnpm format:check && pnpm test:tools && turbo run typecheck test build synth",
+    "test:tools": "node --test scripts/*.test.mjs infra/bootstrap/policy.test.mjs",
     "lint": "oxlint --deny-warnings",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "deploy-aws": "turbo run deploy-aws --filter=@portfolio/infra",
-    "deploy:oidc": "turbo run build && pnpm --filter @portfolio/infra run deploy:oidc",
+    "release:prepare": "node scripts/prepare-release.mjs",
     "assets:sync": "node scripts/assets-sync.mjs"
   },
   "devDependencies": {

@@ -5,7 +5,7 @@ A professional portfolio SPA and its serverless backend and infrastructure, all 
 ```
 frontend/         React 19 + Vite + Tailwind v4 + React Router — static SPA on S3 + CloudFront
 backend/          NestJS 12 microservices — each app is compiled by SWC and bundled into its own Lambda
-infra/            AWS CDK — S3 (private) + CloudFront (OAC, HTTPS) + HTTP API + Lambda + SES
+infra/            AWS CDK — private S3 + CloudFront + WAF + Lambda + SES
 packages/shared/  Schemas/types shared by frontend and backend (contact form)
 assets/           Local media (gitignored) synced to s3://<site-bucket>/assets/
 scripts/          Repo scripts (assets sync)
@@ -20,47 +20,51 @@ See [ROADMAP.md](ROADMAP.md) for what is built and what's next.
  browser ── https ──▶    │ /*         → S3 (OAC) + SPA rewrite function → index.html│
                          │ /static/*  → S3 (OAC)  hashed bundles, immutable         │
                          │ /assets/*  → S3 (OAC)  images, résumé PDF                │
-                         │ /api/*     → API Gateway HTTP API (throttled, no cache)  │
+                         │ /api/*     → WAF + signed Lambda origin (no cache)     │
                          └──────────────────────────────────────┬───────────────────┘
                                                                 │
                                          POST /api/contact ──▶ Lambda (NestJS, Node 24, arm64)
                                                                 ├─▶ S3 messages bucket (private, versioned)
-                                                                └─▶ SES → email to owner (+ optional auto-reply)
+                                                                └─▶ SES → email to owner
 ```
 
 - The site bucket is **never public**: Block Public Access is on, and only the CloudFront
   distribution can read it, via Origin Access Control. It's SSL-only, encrypted and versioned.
 - Each contact message is stored as its own JSON object, `messages/YYYY/MM/<timestamp>-<id>.json`.
   Concurrent writes can't conflict, and no database is needed.
-- The browser calls `/api/*` on the same origin, so no CORS configuration is needed.
+- The browser sends a same-origin `POST /api/contact` with a SHA-256 digest of the exact JSON body.
+  CloudFront signs the origin request to the IAM-authenticated Lambda function URL. AWS WAF applies
+  a per-IP limit before the aggregate API limit.
+- Successful submissions show an on-page confirmation. The notification goes to the owner and uses
+  the visitor's address as Reply-To.
 
 ## Prerequisites
 
 - Node 24 (`nvm use`), pnpm 11 (`corepack enable`)
-- AWS CLI v2 with credentials for deploys and `assets:sync`
+- AWS CLI v2 with the appropriate operator credentials for AWS releases and `assets:sync`
 
 ## Development
 
 ```sh
 pnpm install
-pnpm dev          # turbo: Vite on :5173 + contact service on :3000 (Vite proxies /api)
+pnpm dev          # Vite on :5173, contact service on 127.0.0.1:3000 (Vite proxies /api)
 ```
 
 When run locally, the contact service **logs** emails and messages instead of calling AWS.
-Set `MESSAGES_BUCKET` and `OWNER_EMAIL` to make it use real AWS instead.
+Set `MESSAGES_BUCKET` and `OWNER_EMAIL` to opt in to real AWS calls. The contact service listens
+on `127.0.0.1` in both modes.
 Put media in `assets/` (for example `assets/resume.pdf` or `assets/images/headshot.jpg`); in dev they're served at `/assets/...`.
 
-| Command                                         | What it does                                                             |
-| ----------------------------------------------- | ------------------------------------------------------------------------ |
-| `pnpm build`                                    | Builds `frontend/dist` and `backend/dist/apps/*/main.js` (Turbo, cached) |
-| `pnpm test` / `pnpm typecheck`                  | All tests (Vitest everywhere) / type checks with TS 7 (Turbo, cached)    |
-| `pnpm synth`                                    | Builds what's needed, then `cdk synth` (Turbo, cached)                   |
-| `pnpm check`                                    | Everything CI runs: lint, format check, typecheck, test, build, synth    |
-| `pnpm lint` / `pnpm format`                     | oxlint / Prettier across the repo                                        |
-| `pnpm deploy-aws`                               | Builds, then deploys `PortfolioStack` with your local AWS credentials    |
-| `pnpm deploy:oidc`                              | Builds, then deploys the GitHub OIDC deploy-role stack                   |
-| `pnpm assets:sync`                              | Upload `assets/` to S3 `/assets/` and invalidate CloudFront              |
-| `pnpm --filter @portfolio/backend invoke:local` | Invoke the built Lambda bundle with a fake API Gateway event             |
+| Command                                         | What it does                                                                |
+| ----------------------------------------------- | --------------------------------------------------------------------------- |
+| `pnpm build`                                    | Builds `frontend/dist` and `backend/dist/apps/*/main.js` (Turbo, cached)    |
+| `pnpm test` / `pnpm typecheck`                  | All tests (Vitest everywhere) / type checks with TS 7 (Turbo, cached)       |
+| `pnpm synth`                                    | Builds what's needed, then `cdk synth` (Turbo, cached)                      |
+| `pnpm check`                                    | Everything CI runs: lint, format check, typecheck, test, build, synth       |
+| `pnpm lint` / `pnpm format`                     | oxlint / Prettier across the repo                                           |
+| `pnpm release:prepare …`                        | Verifies a downloaded assembly, publishes assets, and prepares a change set |
+| `pnpm assets:sync`                              | Uploads approved media to S3 `/assets/` and invalidates CloudFront          |
+| `pnpm --filter @portfolio/backend invoke:local` | Invokes the built Lambda bundle with a synthetic event                      |
 
 Turbo caches task results in `.turbo/` (gitignored), so a repeat `pnpm check` with no changes finishes in
 well under a second. Turbo runs in strict environment mode: any environment variable a task needs must be
@@ -68,34 +72,20 @@ listed in [turbo.json](turbo.json) (`env` if it affects the output, `passThrough
 
 ### Environment variables
 
-Copy [.env.example](.env.example) to `.env` at the repo root (gitignored). Everything is optional.
-The frontend (Vite), the CDK app, the backend dev server and `pnpm assets:sync` all read this one file.
-A variable already set in your shell wins over `.env`, and empty values count as unset.
-CI doesn't use the file: [deploy.yml](.github/workflows/deploy.yml) sets the deploy variables from GitHub repository variables.
-AWS credentials and `AWS_PROFILE` don't go here, because the CDK and AWS CLIs read them before `.env` is loaded.
+Copy [.env.example](.env.example) to `.env` at the repo root (gitignored) to customize development.
+The frontend, CDK app, backend dev server, and media script read this file. Shell values take precedence.
+AWS profiles and credentials belong in the shell or AWS configuration.
 
-**Keeping personal values out of git.** Anything personal or account-specific can stay out of
-[cdk.json](infra/cdk.json): leave it empty there and set the matching variable in `.env` locally and as a
-GitHub secret for CI. That covers your email (`OWNER_EMAIL`), already-verified identities
-(`EXISTING_SES_IDENTITIES`), the hosted zone ID (`HOSTED_ZONE_ID`) and the OIDC provider ARN
-(`EXISTING_GITHUB_OIDC_PROVIDER_ARN`). Your AWS account ID comes from your credentials, and the deploy role
-ARN is already the `AWS_DEPLOY_ROLE_ARN` secret. `cdk.context.json` is gitignored because CDK keys it by account ID.
-
-| Variable                            | Used by             | What it does                                                                                                                                                                                                                                                                                                  |
-| ----------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `OWNER_EMAIL`                       | deploy, backend dev | Where contact-form notifications go. Overrides `ownerEmail` in [cdk.json](infra/cdk.json). The stack creates an SES identity for it.                                                                                                                                                                          |
-| `SENDER_EMAIL`                      | deploy, backend dev | "From" address for emails; defaults to `OWNER_EMAIL`. Must be sendable by SES (a verified address, or any address on a verified domain). Overrides `senderEmail`.                                                                                                                                             |
-| `EXISTING_SES_IDENTITIES`           | deploy              | Comma-separated SES identities you already verified yourself (addresses and/or domains, e.g. `example.com,me@gmail.com`). The stack skips creating identities for addresses these cover; without it, the deploy fails with "EmailIdentity ... already exists". Overrides `existingSesIdentities` in cdk.json. |
-| `AUTO_REPLY_ENABLED`                | deploy, backend dev | `true` emails visitors a confirmation. Needs SES production access to reach unverified addresses. Empty: `autoReplyEnabled` from cdk.json when deploying, on for the local dev server.                                                                                                                        |
-| `GITHUB_REPOSITORY`                 | deploy              | `owner/repo` the GitHub OIDC deploy role trusts. Overrides `githubRepo`. Set automatically in GitHub Actions.                                                                                                                                                                                                 |
-| `HOSTED_ZONE_ID`                    | deploy              | Route 53 hosted zone ID for the custom domain. Overrides `domain.hostedZoneId` in cdk.json.                                                                                                                                                                                                                   |
-| `EXISTING_GITHUB_OIDC_PROVIDER_ARN` | `pnpm deploy:oidc`  | ARN of a GitHub OIDC provider the account already has. Overrides `existingGithubOidcProviderArn`.                                                                                                                                                                                                             |
-| `VITE_SITE_URL`                     | frontend build      | Public origin, e.g. `https://example.com`. Enables canonical links, absolute `og:url`, `sitemap.xml` and the robots.txt `Sitemap:` line. Leave empty until there's a domain.                                                                                                                                  |
-| `VITE_ASSETS_BASE_URL`              | frontend build, dev | Base URL for media; defaults to `/assets`. Point it at a deployed site to use its media while developing.                                                                                                                                                                                                     |
-| `PORT`                              | backend dev         | Local contact service port (default `3000`). Vite proxies `/api` to `localhost:3000`, so change both together.                                                                                                                                                                                                |
-| `SITE_NAME`                         | backend dev         | Name used in email subjects and bodies (default `Portfolio`). Deployed Lambdas get `siteName` from cdk.json instead.                                                                                                                                                                                          |
-| `MESSAGES_BUCKET`                   | backend dev         | A real bucket name (the `MessagesBucketName` stack output) makes the local service store messages in S3 and send real email through SES. Empty: it only logs them.                                                                                                                                            |
-| `PORTFOLIO_STACK`                   | `pnpm assets:sync`  | CloudFormation stack whose outputs give the site bucket and distribution IDs (default `PortfolioStack`).                                                                                                                                                                                                      |
+| Variable               | What it does                                                                                                                |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `VITE_SITE_URL`        | Public origin for canonical links and the sitemap, for example `https://example.com`.                                       |
+| `VITE_ASSETS_BASE_URL` | Base URL for media, defaulting to `/assets`. Point it at a deployed site to use its media during development.               |
+| `PORT`                 | Local contact service port (default `3000`). Update the Vite `/api` proxy if you change it.                                 |
+| `SITE_NAME`            | Name used in local email subjects and bodies (default `Portfolio`). The deployed service takes `siteName` from CDK context. |
+| `OWNER_EMAIL`          | Local notification recipient. Required when `MESSAGES_BUCKET` is set.                                                       |
+| `SENDER_EMAIL`         | Local notification sender. Defaults to the owner when using AWS.                                                            |
+| `MESSAGES_BUCKET`      | Opts local development into real S3 and SES calls using the `MessagesBucketName` stack output.                              |
+| `PORTFOLIO_STACK`      | Stack whose outputs identify the site bucket and distribution for media publishing (default `PortfolioStack`).              |
 
 ### Prerendering & SEO
 
@@ -118,29 +108,82 @@ Media paths are relative to `/assets/`.
 1. Add `backend/apps/<name>/` (copy the `contact` layout). The build picks up every directory in
    `backend/apps/` and emits `backend/dist/apps/<name>/main.js`.
 2. Export `handler = createLambdaHandler(<Name>Module)` from its `main.ts`.
-3. In `infra/`, add a construct for it and call `api.addLambdaRoute(...)` with an `/api/<name>` path.
+3. In `infra/`, add a construct for it and configure its CloudFront behavior, signed origin and allowed requests.
 4. Run it locally with `pnpm --filter @portfolio/backend exec node scripts/dev.mjs <name>`.
 
-## First deploy
+## AWS releases
 
-1. **Configure** the `context.portfolio` block in [infra/cdk.json](infra/cdk.json): set `ownerEmail`
-   (where messages go) and `githubRepo` (`owner/repo`). You can also supply them as the `OWNER_EMAIL`
-   and `GITHUB_REPOSITORY` environment variables.
-2. **Bootstrap** CDK once per account/region: `pnpm --filter @portfolio/infra cdk bootstrap`
-3. **Deploy:** `pnpm deploy-aws`. When it finishes, it prints `SiteUrl`, `SiteBucketName` and the other outputs.
-4. **Verify the SES email.** AWS sends a verification link to `ownerEmail`; click it.
-   While SES is in sandbox mode, mail can only reach verified addresses, so auto-reply stays off
-   (`autoReplyEnabled: false`) until you request
-   [SES production access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html).
-5. **Upload media:** `pnpm assets:sync`
-6. **CI/CD (optional):**
-   - Run `pnpm deploy:oidc` and copy the `DeployRoleArn` output into the
-     GitHub repo secret `AWS_DEPLOY_ROLE_ARN`.
-   - Add repo **secrets** `OWNER_EMAIL` and, if you use them, `EXISTING_SES_IDENTITIES` and `HOSTED_ZONE_ID`
-     (a repo variable of the same name also works). Secrets are masked in workflow logs.
-   - Add repo **variables** `VITE_SITE_URL`, plus `SENDER_EMAIL` and `AUTO_REPLY_ENABLED` if you set them.
-   - From then on, every push to `main` deploys.
-   - If the account already has a GitHub OIDC provider, set `existingGithubOidcProviderArn` first.
+Pushes to `main` run CI. To build a release, dispatch **Build release artifact** from `main`.
+The workflow uses the `PORTFOLIO_AWS_ACCOUNT`, `HOSTED_ZONE_ID`, `PORTFOLIO_BOOTSTRAP_QUALIFIER`
+(optional, defaults to `portfolio`), and `VITE_SITE_URL` repository variables. It has read-only repository
+permissions and requires no AWS credentials. The artifact is named `portfolio-assembly-<commit SHA>`.
+Record the repository, run ID, commit, artifact ID and assembly SHA-256 from the run. Download that
+specific artifact for the AWS operator. [Release workflow](.github/workflows/deploy.yml)
+
+For an isolated rehearsal, select the `validation` target and set
+`PORTFOLIO_VALIDATION_AWS_ACCOUNT` explicitly. The resulting assembly uses the `portval` qualifier
+and has no production DNS records.
+
+1. Bootstrap the account and configure separate AWS prepare and execute roles. Use the same qualifier
+   in the bootstrap and release assembly. Use `PortfolioSecurityValidationToolkit` and a separate
+   qualifier (default `portval`) and roles for isolated validation, with `PORTFOLIO_VALIDATION=true`.
+   [AWS operator setup](infra/bootstrap/README.md)
+2. In the prepare session, set `CDK_DEFAULT_ACCOUNT` or `PORTFOLIO_AWS_ACCOUNT`, and
+   `PORTFOLIO_REPOSITORY` if it differs from `19CWI/my-portfolio`. Set `PORTFOLIO_CDK_CLI` to the `bin/cdk`
+   entry point of the separately installed, pinned CDK CLI specified by the operator setup.
+3. Set both `OWNER_EMAIL` and `SENDER_EMAIL` in the operator session. Set
+   `CREATE_OWNER_SES_IDENTITY` and `CREATE_SENDER_SES_IDENTITY` explicitly to `true` or `false`.
+   Check for an existing SES identity covering each address, including a verified domain. Use `false`
+   for identities managed outside the stack. Preserve the flags for identities already owned by the
+   stack and review any change to those resources. Keep these address values in operator-controlled
+   settings and verify any new SES identities before testing contact delivery.
+4. Review the commit and dependency changes before preparing the downloaded release. From the repo root,
+   use the prepare role and provide the expected values recorded from the workflow.
+
+   ```sh
+   pnpm release:prepare "$release_dir" "$expected_commit" "$expected_run_id" "$expected_assembly_sha256"
+   ```
+
+5. Have the toolkit administrator freeze the asset bucket, then switch to the execute role and
+   inspect the change set by its full ARN. Verify the referenced asset bytes after freezing.
+   Approve any SES identity removal or replacement separately and verify the working identities.
+   If assets or parameters change, prepare and review a fresh change set. Execute the reviewed ARN
+   and record the resulting stack status and rollback point. [Freeze procedure](infra/bootstrap/README.md#prepare-freeze-and-execute)
+
+   ```sh
+   aws cloudformation describe-change-set --change-set-name "$reviewed_arn" --region us-east-1
+   aws cloudformation execute-change-set --change-set-name "$reviewed_arn" --region us-east-1
+   ```
+
+6. Verify a synthetic contact submission produces one owner notification. Publish media using the
+   approved-file manifest. [Media publishing](assets/README.md)
+
+### Contact origin migration
+
+Use the `origin-stage` input in sequence for the existing live deployment. Review and execute a
+separate change set for each stage, and rehearse the cutover and rollback in validation.
+
+1. **`legacy`** keeps the HTTP API and ships the hash-aware client. Verify the existing API accepts
+   the JSON POST with the new header. Allow cached HTML to refresh and account for older open tabs.
+2. **`cutover`** moves CloudFront to the IAM-authenticated Lambda function URL and enables WAF rate
+   limits. Verify real client delivery, unsigned origin rejection, and the per-IP and aggregate limits
+   in validation. Monitor submissions, error rates and Lambda invocations during cutover.
+3. **`signed`** removes the legacy API after the signed origin is healthy. Review the removal in
+   validation first. Verify the old endpoint can no longer reach the function. Keep reviewed release
+   artifacts and an effective rollback point for each stage.
+
+An initial deployment can use `signed` after isolated or restricted prelaunch verification.
+
+### Contact retention
+
+The release input `expire-messages` is on by default. Under `messages/`, the rules expire current
+objects after 180 days (about six months) and noncurrent versions after 7 days, and remove expired
+delete markers. Before the first release with these rules, review a metadata-only inventory and the
+change set.
+Older data can become eligible immediately. S3 processes expiration asynchronously, and deletion of
+older versions is irreversible. Record the owner's retention settings and cleanup procedure for
+notification copies in the mailbox, archive, trash, and any exports. Those copies have their own
+retention controls. [S3 lifecycle expiration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-expire-general-considerations.html)
 
 ### Custom domain
 

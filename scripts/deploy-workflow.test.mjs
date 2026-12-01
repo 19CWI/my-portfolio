@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+const workflow = (name) =>
+  readFileSync(new URL('../.github/workflows/' + name + '.yml', import.meta.url), 'utf8');
+
+test('manual releases are main-only, publish artifacts and have no AWS access', () => {
+  const source = workflow('deploy');
+  const triggers = source.match(/^on:\r?\n([\s\S]*?)^permissions:/m)[1];
+  assert.deepEqual(
+    [...triggers.matchAll(/^  (\w+):/gm)].map((match) => match[1]),
+    ['workflow_dispatch'],
+  );
+  assert.match(source, /if: github\.ref == 'refs\/heads\/main'/);
+  assert.match(source, /actions\/upload-artifact@/);
+  assert.match(source, /node scripts\/release-assembly\.mjs create/);
+  assert.match(source, /contents: read/);
+  assert.doesNotMatch(
+    source,
+    /id-token:|secrets\.|configure-aws-credentials|\bcdk deploy\b|\bdeploy-aws\b|\benvironment:/,
+  );
+});
+
+test('CI runs on pushes and both workflows use full action commit SHAs', () => {
+  const ci = workflow('ci');
+  assert.match(ci, /^  push:\s*$/m);
+  assert.doesNotMatch(ci, /branches-ignore:|secrets\.|id-token:/);
+  assert.match(ci, /run: pnpm check/);
+  for (const source of [ci, workflow('deploy')]) {
+    const actions = source.match(/uses: [^\s]+/g);
+    assert.ok(actions.length >= 3);
+    for (const action of actions) assert.match(action, /@[0-9a-f]{40}$/);
+  }
+});
+
+test('the origin stage must be chosen for every release build', () => {
+  const source = workflow('deploy');
+  const input = source.match(/^ {6}origin-stage:\r?\n([\s\S]*?)^ {6}\S/m)[1];
+  assert.match(input, /default: choose/);
+  assert.match(source, /PORTFOLIO_ORIGIN_STAGE" =~ \^\(legacy\|cutover\|signed\)\$/);
+});
