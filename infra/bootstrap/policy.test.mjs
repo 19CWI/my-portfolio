@@ -61,6 +61,42 @@ test('the stack execution role creates only bounded workload roles and has no ad
   assert.ok(!actions('CloudFormationExecutionRole').includes('iam:DeleteRolePermissionsBoundary'));
 });
 
+test('the stack execution role can resolve only its own bootstrap version parameter', () => {
+  // CloudFormation resolves the template's BootstrapVersion SSM parameter with the stack role
+  // while it creates a change set.
+  const statement = statements('CloudFormationExecutionRole').find((candidate) =>
+    [candidate.Action].flat().includes('ssm:GetParameters'),
+  );
+  assert.ok(statement, 'ssm:GetParameters is required to create change sets');
+  assert.deepEqual([statement.Action].flat(), ['ssm:GetParameters']);
+  assert.equal(
+    statement.Resource['Fn::Sub'],
+    'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/cdk-bootstrap/${Qualifier}/version',
+  );
+});
+
+test('the execution role can publish the BucketDeployment CLI layers it creates', () => {
+  // CloudFormation names an unnamed LayerVersion after its logical ID, e.g.
+  // SiteDeployStaticAwsCliLayer354EE0C7, without the stack-name prefix.
+  const layers = statements('CloudFormationExecutionRole').find(
+    (statement) => statement.Sid === 'DeploymentLayers',
+  );
+  const patterns = layers.Resource.map((value) => value['Fn::Sub'].split(':layer:')[1]);
+  const matches = (name) =>
+    patterns.some((pattern) =>
+      new RegExp('^' + pattern.replaceAll('*', '.*').replaceAll('$', '\\$') + '$').test(name),
+    );
+  assert.ok(layers.Action.includes('lambda:PublishLayerVersion'));
+  for (const name of [
+    'SiteDeployStaticAwsCliLayer354EE0C7',
+    'SiteDeployShellAwsCliLayer033F91C4',
+  ]) {
+    assert.ok(matches(name), name);
+    assert.ok(matches(name + ':3'), name + ':3');
+  }
+  assert.ok(!matches('SomeOtherLayer'));
+});
+
 test('viewer functions and the web ACL are scoped to the explicit <stack>- names', () => {
   const execution = statements('CloudFormationExecutionRole');
   const resource = (sid) =>

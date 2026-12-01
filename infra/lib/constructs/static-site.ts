@@ -201,10 +201,9 @@ export class StaticSite extends Construct {
       : undefined;
     const contactRequestPolicy = props.signedOrigin
       ? new OriginRequestPolicy(this, 'ContactRequestPolicy', {
-          headerBehavior: OriginRequestHeaderBehavior.allowList(
-            'content-type',
-            'x-amz-content-sha256',
-          ),
+          // x-amz-content-sha256 is not allowed here. OAC uses the viewer's header when it signs
+          // the Lambda URL request, and ContactGuard requires the viewer to send it.
+          headerBehavior: OriginRequestHeaderBehavior.allowList('content-type'),
         })
       : OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER;
 
