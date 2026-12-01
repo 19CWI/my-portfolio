@@ -35,36 +35,57 @@ launch content and post-launch operations.
 
 7. 📋 **Review the history for secrets and personal data.** Check every commit, branch and tag to be
    published, rotate anything exposed, and decide whether to publish the audit report and plan.
-8. 📋 **After publication:** enable secret scanning and push protection, and add a `main` ruleset.
-   Then add the GitHub profile and repository links (`TODO(content)` in `site.ts` and `projects.ts`).
+8. 📋 **After publication:** enable secret scanning and push protection. Add a `main` ruleset:
+   changes only through pull requests, required CI status checks, no force pushes, and bypass for
+   admins only. Then add the GitHub profile and repository links (`TODO(content)` in `site.ts` and
+   `projects.ts`).
+9. 📋 **Per-component CI/CD.** The goal is to demonstrate CI/CD practice in the public repo. This
+   needs #8 first: environment protection and rulesets are free only for public repositories.
+   - **CI:** path-filtered checks per component (frontend, backend, infra, tooling), plus one
+     always-reported summary job that the ruleset requires.
+   - **Frontend CD:** build, sync the site bucket, invalidate CloudFront. The stack stops uploading
+     site files (`BucketDeployment`) and only defines the bucket and distribution.
+   - **Backend CD:** upload new Lambda code for each existing service and publish a version. Smoke-test
+     it, then move a `live` alias that CloudFront's origin uses. Rollback moves the alias back.
+   - **Infra CD:** the pipeline prepares and executes the CDK change set. An automated guard stops
+     on removals, replacements, IAM changes or SES identity changes, with approval through the `prod`
+     environment's required reviewers.
+   - **Trust:** one GitHub OIDC role per pipeline with least privilege, trusted only for
+     `environment:prod` and that workflow file (`job_workflow_ref`). This deliberately relaxes H-01's
+     "no GitHub principal can deploy" rule, which only made sense without environment protection.
+   - **Known coupling:** a new page route still needs an infra deploy, because the CloudFront
+     routing function gets its route list from `frontend/dist` at synth time.
+   - **Approaches considered:** one CDK stack per component (everything stays in CloudFormation,
+     but slow frontend deploys and another stack recreation), and one change-detecting pipeline that
+     deploys the whole stack (simplest, but not split CI/CD).
 
 ### P3 — Post-launch operations and hardening
 
-9. 📋 **Alarms → SNS email:** Lambda errors, CloudFront 5xx rate, WAF block spikes, SES bounces and
-   complaints. _The 502 above went unnoticed until a manual smoke test._
-10. 📋 **Narrow the toolkit's wildcard resource IDs.** `PortfolioToolkit` was created with `*` for the
+10. 📋 **Alarms → SNS email:** Lambda errors, CloudFront 5xx rate, WAF block spikes, SES bounces and
+    complaints. _The 502 above went unnoticed until a manual smoke test._
+11. 📋 **Narrow the toolkit's wildcard resource IDs.** `PortfolioToolkit` was created with `*` for the
     distribution, OAC, origin request policy and certificate IDs because the stack didn't exist yet.
     Redeploy it with the real IDs so the execution role can't touch other CloudFront resources.
-11. 📋 **Upgrade the custom CDK bootstrap template.** `PortfolioToolkit` publishes bootstrap version 6,
+12. 📋 **Upgrade the custom CDK bootstrap template.** `PortfolioToolkit` publishes bootstrap version 6,
     the minimum the release needs, so the CDK CLI warns that the bootstrap is outdated (< 21). Compare
     it with the current standard bootstrap template, adopt the relevant changes without giving up the
     prepare/execute split or the scoped execution policy, then publish the matching version.
-12. 📋 **Remove the origin migration code.** The `legacy` and `cutover` stages, `ServicesApi`, the
+13. 📋 **Remove the origin migration code.** The `legacy` and `cutover` stages, `ServicesApi`, the
     `origin-stage` workflow input and the `LegacyHttpApiId` permissions only existed to migrate the
     deleted stack.
-13. 📋 **Content-Security-Policy** response header tuned for the app (the site has managed security
+14. 📋 **Content-Security-Policy** response header tuned for the app (the site has managed security
     headers only).
-14. 📋 **Keep pinned dependencies current.** Dependabot or Renovate for the SHA-pinned actions and npm,
+15. 📋 **Keep pinned dependencies current.** Dependabot or Renovate for the SHA-pinned actions and npm,
     so the pins don't go stale.
-15. 📋 **Make `pnpm check` work locally without settings.** `synth` fails locally unless
+16. 📋 **Make `pnpm check` work locally without settings.** `synth` fails locally unless
     `HOSTED_ZONE_ID` is set (CI sets a fixture). Also tidy the conflicting `messageExpiration` comment
     in `infra/lib/config.ts`.
-16. 📋 **Review and enable recommended CDK feature flags** (82 are unconfigured, per `cdk flags`).
-17. 📋 **CloudFront standard logs** → S3 with lifecycle (no contact bodies); privacy-friendly analytics
+17. 📋 **Review and enable recommended CDK feature flags** (82 are unconfigured, per `cdk flags`).
+18. 📋 **CloudFront standard logs** → S3 with lifecycle (no contact bodies); privacy-friendly analytics
     (Plausible/Umami).
-18. 📋 **Social share image** (`og:image`, `summary_large_image`).
-19. 📋 **Image pipeline:** responsive `srcset`, WebP/AVIF variants generated by `assets:sync`.
-20. 📋 **Lighthouse CI budget** in PR checks.
+19. 📋 **Social share image** (`og:image`, `summary_large_image`).
+20. 📋 **Image pipeline:** responsive `srcset`, WebP/AVIF variants generated by `assets:sync`.
+21. 📋 **Lighthouse CI budget** in PR checks.
 
 Phase 3 ideas below stay unranked until they're needed.
 
@@ -150,19 +171,20 @@ A finding closes after its live evidence is recorded (#3).
 - 📋 SES production access + domain identity (DKIM/SPF/DMARC) (#6)
 - ✅ Per-IP and aggregate AWS WAF rate limits; public HTTP API retired
 - 📋 Bot protection upgrade if spam appears (Cloudflare Turnstile)
-- 📋 CloudFront standard logs → S3 with lifecycle; privacy-friendly analytics (Plausible/Umami) (#17)
-- 📋 Alarms: Lambda errors, 5xx rate, WAF blocks, SES bounces/complaints → SNS email (#9)
+- 📋 CloudFront standard logs → S3 with lifecycle; privacy-friendly analytics (Plausible/Umami) (#18)
+- 📋 Alarms: Lambda errors, 5xx rate, WAF blocks, SES bounces/complaints → SNS email (#10)
 - ✅ SEO: per-page meta + Open Graph/Twitter tags, Person JSON-LD, build-time prerendering of every route, CloudFront routing for prerendered pages
 - ✅ `VITE_SITE_URL` repository variable → canonical links, absolute `og:url`, `sitemap.xml`
-- 📋 Social share image (`og:image`) (#18)
-- 📋 Image pipeline: responsive `srcset`, WebP/AVIF variants generated by `assets:sync` (#19)
-- 📋 Lighthouse CI budget in PR checks (#20)
+- 📋 Social share image (`og:image`) (#19)
+- 📋 Image pipeline: responsive `srcset`, WebP/AVIF variants generated by `assets:sync` (#20)
+- 📋 Lighthouse CI budget in PR checks (#21)
 - ✅ Dark/light theme: follows system, header toggle, persisted, no flash (inline head script)
-- 📋 Content-Security-Policy response header tuned for the app (#13)
-- 📋 Review and enable recommended CDK feature flags (`cdk flags`) (#16)
-- 📋 Dependabot/Renovate for SHA-pinned actions and npm dependencies (#14)
-- 📋 Narrow the toolkit's wildcard resource IDs; upgrade the custom bootstrap template (#10, #11)
+- 📋 Content-Security-Policy response header tuned for the app (#14)
+- 📋 Review and enable recommended CDK feature flags (`cdk flags`) (#17)
+- 📋 Dependabot/Renovate for SHA-pinned actions and npm dependencies (#15)
+- 📋 Narrow the toolkit's wildcard resource IDs; upgrade the custom bootstrap template (#11, #12)
 - 📋 Pre-publication history review, then secret scanning, push protection and a `main` ruleset (#7, #8)
+- 📋 Per-component CI/CD: path-filtered CI, frontend → S3, backend → Lambda versions and alias, infra → guarded change sets (#9)
 
 ## Phase 3 — Extras 💭
 
