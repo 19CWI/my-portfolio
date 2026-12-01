@@ -24,10 +24,10 @@ export function loadContactConfig(): ContactConfig {
     return {
       mode,
       messagesBucket: 'local',
-      ownerEmail: process.env.OWNER_EMAIL ?? 'owner@example.com',
-      senderEmail: process.env.SENDER_EMAIL ?? 'noreply@example.com',
+      ownerEmail: process.env.OWNER_EMAIL || 'owner@example.com',
+      senderEmail: process.env.SENDER_EMAIL || 'noreply@example.com',
       autoReplyEnabled: boolEnv('AUTO_REPLY_ENABLED', true),
-      siteName: process.env.SITE_NAME ?? 'Portfolio',
+      siteName: process.env.SITE_NAME || 'Portfolio',
     };
   }
   const ownerEmail = requireEnv('OWNER_EMAIL');
@@ -37,6 +37,6 @@ export function loadContactConfig(): ContactConfig {
     ownerEmail,
     senderEmail: process.env.SENDER_EMAIL || ownerEmail,
     autoReplyEnabled: boolEnv('AUTO_REPLY_ENABLED', false),
-    siteName: process.env.SITE_NAME ?? 'Portfolio',
+    siteName: process.env.SITE_NAME || 'Portfolio',
   };
 }

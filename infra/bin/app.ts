@@ -6,11 +6,16 @@ import { loadConfig } from '../lib/config';
 import { GithubOidcStack } from '../lib/github-oidc-stack';
 import { PortfolioStack } from '../lib/portfolio-stack';
 
+const repoRoot = resolve(__dirname, '../..');
+
+// Optional repo-root .env (see .env.example). Variables already set in the shell win.
+const envFile = resolve(repoRoot, '.env');
+if (existsSync(envFile)) process.loadEnvFile(envFile);
+
 const app = new App();
 const config = loadConfig(app);
 const env = { account: config.account, region: config.region };
 
-const repoRoot = resolve(__dirname, '../..');
 const siteDistPath = resolve(repoRoot, 'frontend/dist');
 const contactCodePath = resolve(repoRoot, 'backend/dist/apps/contact');
 

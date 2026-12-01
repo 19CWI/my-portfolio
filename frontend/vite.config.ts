@@ -49,6 +49,8 @@ function localMedia(): Plugin {
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), localMedia()],
+  // One .env for the whole monorepo, at the repo root (see .env.example).
+  envDir: resolve(import.meta.dirname, '..'),
   build: {
     // Hashed build output goes under /static/ so it never collides with media under /assets/ in S3.
     assetsDir: 'static',

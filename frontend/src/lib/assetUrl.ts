@@ -4,7 +4,7 @@
  * server serves the repo-level `assets/` folder at the same path.
  * Set VITE_ASSETS_BASE_URL to point elsewhere (e.g. a deployed distribution while developing).
  */
-const base = (import.meta.env.VITE_ASSETS_BASE_URL ?? '/assets').replace(/\/+$/, '');
+const base = (import.meta.env.VITE_ASSETS_BASE_URL || '/assets').replace(/\/+$/, '');
 
 export function assetUrl(path: string): string {
   if (/^https?:\/\//.test(path)) return path;

@@ -5,7 +5,11 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-const STACK = process.env.PORTFOLIO_STACK ?? 'PortfolioStack';
+// Optional repo-root .env (see .env.example). Shell variables win.
+const envFile = fileURLToPath(new URL('../.env', import.meta.url));
+if (existsSync(envFile)) process.loadEnvFile(envFile);
+
+const STACK = process.env.PORTFOLIO_STACK || 'PortfolioStack';
 const dryRun = process.argv.includes('--dry-run');
 const assetsDir = fileURLToPath(new URL('../assets', import.meta.url));
 

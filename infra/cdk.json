@@ -7,7 +7,7 @@
   "context": {
     "portfolio": {
       "region": "us-east-1",
-      "siteName": "Portfolio",
+      "siteName": "Iwamoto Tech Portfolio",
       "ownerEmail": "you@example.com",
       "senderEmail": "contact@example.com",
       "autoReplyEnabled": false,

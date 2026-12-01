@@ -66,6 +66,28 @@ Turbo caches task results in `.turbo/` (gitignored), so a repeat `pnpm check` wi
 well under a second. Turbo runs in strict environment mode: any environment variable a task needs must be
 listed in [turbo.json](turbo.json) (`env` if it affects the output, `passThroughEnv` otherwise).
 
+### Environment variables
+
+Copy [.env.example](.env.example) to `.env` at the repo root (gitignored). Everything is optional.
+The frontend (Vite), the CDK app, the backend dev server and `pnpm assets:sync` all read this one file.
+A variable already set in your shell wins over `.env`, and empty values count as unset.
+CI doesn't use the file: [deploy.yml](.github/workflows/deploy.yml) sets the deploy variables from GitHub repository variables.
+AWS credentials and `AWS_PROFILE` don't go here, because the CDK and AWS CLIs read them before `.env` is loaded.
+
+| Variable                  | Used by             | What it does                                                                                                                                                                                                                                                                                                  |
+| ------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OWNER_EMAIL`             | deploy, backend dev | Where contact-form notifications go. Overrides `ownerEmail` in [cdk.json](infra/cdk.json). The stack creates an SES identity for it.                                                                                                                                                                          |
+| `SENDER_EMAIL`            | deploy, backend dev | "From" address for emails; defaults to `OWNER_EMAIL`. Must be sendable by SES (a verified address, or any address on a verified domain). Overrides `senderEmail`.                                                                                                                                             |
+| `EXISTING_SES_IDENTITIES` | deploy              | Comma-separated SES identities you already verified yourself (addresses and/or domains, e.g. `example.com,sender@example.com`). The stack skips creating identities for addresses these cover; without it, the deploy fails with "EmailIdentity ... already exists". Overrides `existingSesIdentities` in cdk.json. |
+| `AUTO_REPLY_ENABLED`      | deploy, backend dev | `true` emails visitors a confirmation. Needs SES production access to reach unverified addresses. Empty: `autoReplyEnabled` from cdk.json when deploying, on for the local dev server.                                                                                                                        |
+| `GITHUB_REPOSITORY`       | deploy              | `owner/repo` the GitHub OIDC deploy role trusts. Overrides `githubRepo`. Set automatically in GitHub Actions.                                                                                                                                                                                                 |
+| `VITE_SITE_URL`           | frontend build      | Public origin, e.g. `https://example.com`. Enables canonical links, absolute `og:url`, `sitemap.xml` and the robots.txt `Sitemap:` line. Leave empty until there's a domain.                                                                                                                                  |
+| `VITE_ASSETS_BASE_URL`    | frontend build, dev | Base URL for media; defaults to `/assets`. Point it at a deployed site to use its media while developing.                                                                                                                                                                                                     |
+| `PORT`                    | backend dev         | Local contact service port (default `3000`). Vite proxies `/api` to `localhost:3000`, so change both together.                                                                                                                                                                                                |
+| `SITE_NAME`               | backend dev         | Name used in email subjects and bodies (default `Portfolio`). Deployed Lambdas get `siteName` from cdk.json instead.                                                                                                                                                                                          |
+| `MESSAGES_BUCKET`         | backend dev         | A real bucket name (the `MessagesBucketName` stack output) makes the local service store messages in S3 and send real email through SES. Empty: it only logs them.                                                                                                                                            |
+| `PORTFOLIO_STACK`         | `pnpm assets:sync`  | CloudFormation stack whose outputs give the site bucket and distribution IDs (default `PortfolioStack`).                                                                                                                                                                                                      |
+
 ### Prerendering & SEO
 
 `pnpm build` prerenders every content route to static HTML (`dist/about/index.html`, …) with a Vite SSR
