@@ -57,7 +57,7 @@ Put media in `assets/` (for example `assets/resume.pdf` or `assets/images/headsh
 | `pnpm synth`                                    | Builds what's needed, then `cdk synth` (Turbo, cached)                   |
 | `pnpm check`                                    | Everything CI runs: lint, format check, typecheck, test, build, synth    |
 | `pnpm lint` / `pnpm format`                     | oxlint / Prettier across the repo                                        |
-| `pnpm run deploy`                               | Builds, then deploys `PortfolioStack` with your local AWS credentials    |
+| `pnpm deploy-aws`                               | Builds, then deploys `PortfolioStack` with your local AWS credentials    |
 | `pnpm deploy:oidc`                              | Builds, then deploys the GitHub OIDC deploy-role stack                   |
 | `pnpm assets:sync`                              | Upload `assets/` to S3 `/assets/` and invalidate CloudFront              |
 | `pnpm --filter @portfolio/backend invoke:local` | Invoke the built Lambda bundle with a fake API Gateway event             |
@@ -96,7 +96,7 @@ Media paths are relative to `/assets/`.
    (where messages go) and `githubRepo` (`owner/repo`). You can also supply them as the `OWNER_EMAIL`
    and `GITHUB_REPOSITORY` environment variables.
 2. **Bootstrap** CDK once per account/region: `pnpm --filter @portfolio/infra cdk bootstrap`
-3. **Deploy:** `pnpm run deploy` (note: `run` — `pnpm deploy` is a built-in pnpm command). When it finishes, it prints `SiteUrl`, `SiteBucketName` and the other outputs.
+3. **Deploy:** `pnpm deploy-aws`. When it finishes, it prints `SiteUrl`, `SiteBucketName` and the other outputs.
 4. **Verify the SES email.** AWS sends a verification link to `ownerEmail`; click it.
    While SES is in sandbox mode, mail can only reach verified addresses, so auto-reply stays off
    (`autoReplyEnabled: false`) until you request

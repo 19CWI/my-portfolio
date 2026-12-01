@@ -7,7 +7,7 @@
     "cdk": "cdk",
     "synth": "cdk synth --quiet",
     "diff": "cdk diff",
-    "deploy": "cdk deploy PortfolioStack --require-approval never",
+    "deploy-aws": "cdk deploy PortfolioStack --require-approval never",
     "deploy:oidc": "cdk deploy PortfolioGithubOidcStack",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
