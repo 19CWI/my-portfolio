@@ -20,11 +20,15 @@ jobs:
     # repo:<owner>/<repo>:environment:<name>, which the deploy role does not trust.
     env:
       AWS_REGION: us-east-1
-      # Repository variables (Settings -> Secrets and variables -> Actions -> Variables)
-      OWNER_EMAIL: ${{ vars.OWNER_EMAIL }}
+      # Settings -> Secrets and variables -> Actions. Personal values are read from secrets (masked in
+      # logs), falling back to a variable of the same name; the rest are plain variables.
+      OWNER_EMAIL: ${{ secrets.OWNER_EMAIL || vars.OWNER_EMAIL }}
+      EXISTING_SES_IDENTITIES: ${{ secrets.EXISTING_SES_IDENTITIES || vars.EXISTING_SES_IDENTITIES }}
+      HOSTED_ZONE_ID: ${{ secrets.HOSTED_ZONE_ID || vars.HOSTED_ZONE_ID }}
       SENDER_EMAIL: ${{ vars.SENDER_EMAIL }}
-      EXISTING_SES_IDENTITIES: ${{ vars.EXISTING_SES_IDENTITIES }}
       AUTO_REPLY_ENABLED: ${{ vars.AUTO_REPLY_ENABLED }}
+      # Frontend build: canonical links, og:url and sitemap.xml (e.g. https://example.com)
+      VITE_SITE_URL: ${{ vars.VITE_SITE_URL }}
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6

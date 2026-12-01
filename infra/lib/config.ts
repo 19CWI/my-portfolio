@@ -5,6 +5,12 @@ export interface DomainConfig {
   domainName: string;
   /** Route 53 public hosted zone that owns the domain, e.g. "example.com". */
   hostedZoneName: string;
+  /**
+   * That hosted zone's ID, e.g. "Z0123456789ABCDEFGHIJ" (Route 53 console, or
+   * `aws route53 list-hosted-zones`). Given here instead of looked up at synth time, so synth
+   * needs no AWS credentials and no account-specific cdk.context.json.
+   */
+  hostedZoneId: string;
   /** Also serve www.<domainName>. */
   includeWww?: boolean;
 }
@@ -38,7 +44,9 @@ export interface PortfolioConfig {
 /**
  * Reads `context.portfolio` from cdk.json, with environment-variable overrides:
  * OWNER_EMAIL, SENDER_EMAIL, EXISTING_SES_IDENTITIES (comma-separated), AUTO_REPLY_ENABLED,
- * GITHUB_REPOSITORY (set automatically in Actions).
+ * GITHUB_REPOSITORY (set automatically in Actions), EXISTING_GITHUB_OIDC_PROVIDER_ARN, HOSTED_ZONE_ID.
+ * Anything you'd rather not commit can be left out of cdk.json and supplied this way instead
+ * (.env locally, GitHub secrets in CI).
  */
 export function loadConfig(app: App): PortfolioConfig {
   const ctx = (app.node.tryGetContext('portfolio') ?? {}) as Partial<PortfolioConfig>;
@@ -60,9 +68,12 @@ export function loadConfig(app: App): PortfolioConfig {
       ? env.AUTO_REPLY_ENABLED === 'true'
       : Boolean(ctx.autoReplyEnabled),
     githubRepo: env.GITHUB_REPOSITORY || ctx.githubRepo || '',
-    existingGithubOidcProviderArn: ctx.existingGithubOidcProviderArn || undefined,
+    existingGithubOidcProviderArn:
+      env.EXISTING_GITHUB_OIDC_PROVIDER_ARN || ctx.existingGithubOidcProviderArn || undefined,
     apiThrottle: ctx.apiThrottle ?? { rateLimit: 1, burstLimit: 5 },
-    domain: ctx.domain ?? null,
+    domain: ctx.domain
+      ? { ...ctx.domain, hostedZoneId: env.HOSTED_ZONE_ID || ctx.domain.hostedZoneId || '' }
+      : null,
     contactReservedConcurrency: ctx.contactReservedConcurrency,
   };
 }

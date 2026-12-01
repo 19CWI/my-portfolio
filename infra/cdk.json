@@ -8,13 +8,17 @@
     "portfolio": {
       "region": "us-east-1",
       "siteName": "Iwamoto Tech Portfolio",
-      "ownerEmail": "you@example.com",
+      "ownerEmail": "",
       "senderEmail": "contact@example.com",
-      "autoReplyEnabled": false,
+      "autoReplyEnabled": true,
       "githubRepo": "your-github-user/portfolio",
       "existingGithubOidcProviderArn": "",
       "apiThrottle": { "rateLimit": 1, "burstLimit": 5 },
-      "domain": null
+      "domain": {
+        "domainName": "iwamototech.ca",
+        "hostedZoneName": "iwamototech.ca",
+        "includeWww": true
+      }
     },
     "@aws-cdk/core:checkSecretUsage": true,
     "@aws-cdk/aws-iam:minimizePolicies": true,

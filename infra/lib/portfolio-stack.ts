@@ -1,7 +1,13 @@
 import { Annotations, CfnOutput, Stack, type StackProps } from 'aws-cdk-lib';
 import { HttpMethod } from 'aws-cdk-lib/aws-apigatewayv2';
 import { Certificate, CertificateValidation } from 'aws-cdk-lib/aws-certificatemanager';
-import { AaaaRecord, ARecord, HostedZone, RecordTarget } from 'aws-cdk-lib/aws-route53';
+import {
+  AaaaRecord,
+  ARecord,
+  HostedZone,
+  type IHostedZone,
+  RecordTarget,
+} from 'aws-cdk-lib/aws-route53';
 import { CloudFrontTarget } from 'aws-cdk-lib/aws-route53-targets';
 import type { Construct } from 'constructs';
 import type { PortfolioConfig } from './config';
@@ -45,13 +51,21 @@ export class PortfolioStack extends Stack {
     // --- Optional custom domain (Route 53 + ACM, DNS-validated) -----------------------------
     let domainNames: string[] | undefined;
     let certificate: Certificate | undefined;
-    let zone: ReturnType<typeof HostedZone.fromLookup> | undefined;
+    let zone: IHostedZone | undefined;
     if (config.domain) {
       if (this.region !== 'us-east-1') {
         throw new Error('CloudFront certificates must be in us-east-1; deploy this stack there.');
       }
-      const { domainName, hostedZoneName, includeWww } = config.domain;
-      zone = HostedZone.fromLookup(this, 'Zone', { domainName: hostedZoneName });
+      const { domainName, hostedZoneName, hostedZoneId, includeWww } = config.domain;
+      if (!hostedZoneId) {
+        throw new Error(
+          'domain.hostedZoneId is required: set it in cdk.json or the HOSTED_ZONE_ID env var.',
+        );
+      }
+      zone = HostedZone.fromHostedZoneAttributes(this, 'Zone', {
+        hostedZoneId: hostedZoneId.replace(/^\/hostedzone\//, ''),
+        zoneName: hostedZoneName,
+      });
       domainNames = includeWww ? [domainName, `www.${domainName}`] : [domainName];
       certificate = new Certificate(this, 'Certificate', {
         domainName,
