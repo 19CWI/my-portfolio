@@ -24,3 +24,6 @@ tempResume.txt
 # Build-time SSR bundle used by frontend/scripts/prerender.mjs (never deployed)
 dist-ssr/
 /release/
+
+# Stray pnpm store created inside the repo (the real store lives outside it)
+.pnpm-store/

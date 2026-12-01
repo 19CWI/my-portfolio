@@ -5,4 +5,7 @@ pnpm-lock.yaml
 **/coverage
 prompt.md
 **/.turbo
-/PORTFOLIO_DIFFERENTIAL_REVIEW_*.md
+# Point-in-time audit reports, kept as written
+/docs/security-audits/
+# Local git worktrees (each has its own checks)
+/.worktrees/

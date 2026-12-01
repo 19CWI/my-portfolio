@@ -1,8 +1,10 @@
 What you need to do
 
-Follow the [AWS release checklist](README.md#aws-releases) to rehearse the rollout and apply the
-reviewed change sets. Configure the owner and sender addresses in the AWS prepare session and
-verify any new SES identities before testing delivery.
+1. Finish the contact Lambda fix release: prepare and execute the update, then confirm one test
+   submission produces one owner email. See the [AWS release checklist](README.md#aws-releases).
+2. Delete the leftover site bucket from the old stack,
+   `portfoliostack-sitesitebucket7ca177d5-hlj08wnax3vj`.
+3. Put approved public media in `assets/`, list it in `assets/publish.json`, then preview the update
+   with `pnpm assets:sync --dry-run`.
 
-Put approved public media in `assets/`, list it in `assets/publish.json`, then preview the update
-with `pnpm assets:sync --dry-run`.
+See [ROADMAP.md](ROADMAP.md) for everything after that.

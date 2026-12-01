@@ -6,8 +6,10 @@ and asset bucket the application synthesizer expects.
 
 ## Create the toolkit
 
-1. Choose two distinct IAM role principals for preparation and execution. Give each principal
-   permission to assume only its assigned toolkit role. Keep toolkit administration on a separate
+1. Choose two distinct IAM role principals for preparation and execution (production uses
+   `portfolio-preparer` and `portfolio-executor`). Give each principal permission to assume only its
+   assigned toolkit role. The administrator who assumes them must be an IAM principal: the account
+   root user can't assume IAM roles. Keep toolkit administration on a separate
    operator path. The preparer and executor's source roles should have no direct workload mutation
    privileges. IAM enforces role capabilities. The operator enforces review of the actual change set
    before execution.
@@ -21,50 +23,60 @@ and asset bucket the application synthesizer expects.
    `PORTFOLIO_VALIDATION=true` for synthesis and preparation. Validation uses a distinct asset
    bucket and CloudFront's default domain.
 
-| Parameters                                                                              | Values                                                                                                                                                 |
-| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `AppStackName`, `Qualifier`                                                             | `PortfolioStack` and `portfolio` in production. Match the assembly and AWS operator settings.                                                          |
-| `PrepareOperatorArn`, `ExecuteOperatorArn`                                              | Exact IAM role ARNs approved for the two operator sessions.                                                                                            |
-| `SiteBucketPattern`, `MessagesBucketPattern`                                            | Actual bucket names for an existing stack. For new stacks, use their exact stack-specific generated prefixes, then narrow to the created bucket names. |
-| `OwnerEmail`, `SenderEmail`                                                             | Runtime boundary values, matching the two private release parameters. For address changes, review the toolkit and application change sets together.    |
-| `DistributionId`, `OriginRequestPolicyId`, `SiteOacId`, `ContactOacId`, `CertificateId` | Known physical IDs. New resources may need a temporarily wider creation scope. Rehearse in isolation and supply allocated IDs before routine releases. |
-| `HostedZoneId`, `DomainName`, `LegacyHttpApiId`                                         | The exact resources in use. Leave the defaults for resources absent in validation.                                                                     |
-| `FreezeAssets`                                                                          | Start with `false` to prepare and publish. Set `true` before inspecting and executing.                                                                 |
+| Parameters                                                                              | Values                                                                                                                                              |
+| --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AppStackName`, `Qualifier`                                                             | `PortfolioStack` and `portfolio` in production. Match the assembly and AWS operator settings.                                                       |
+| `PrepareOperatorArn`, `ExecuteOperatorArn`                                              | Exact IAM role ARNs approved for the two operator sessions.                                                                                         |
+| `SiteBucketPattern`, `MessagesBucketPattern`                                            | `portfoliostack-sitesitebucket*` and `portfoliostack-contactmessagesbucket*` (the stack-specific generated prefixes), or the exact bucket names.    |
+| `OwnerEmail`, `SenderEmail`                                                             | Runtime boundary values, matching the two private release parameters. For address changes, review the toolkit and application change sets together. |
+| `DistributionId`, `OriginRequestPolicyId`, `SiteOacId`, `ContactOacId`, `CertificateId` | `*` until the stack exists (production was created this way). Then narrow them to the physical IDs from the stack resources.                        |
+| `HostedZoneId`, `DomainName`, `LegacyHttpApiId`                                         | The hosted zone and domain in use. Leave `LegacyHttpApiId` at its default: the legacy HTTP API no longer exists.                                    |
+| `FreezeAssets`                                                                          | Start with `false` to prepare and publish. Set `true` before inspecting and executing.                                                              |
 
 The toolkit does not create a general-purpose deployment or lookup role. The prepare role creates
 change sets and may assume the file-publishing role. The execute role can inspect and execute a
 change set for the application. The CloudFormation role can manage scoped stack resources and uses
-a permissions boundary for roles it creates. The operator must rehearse the actual IAM permissions
-on the validation stack, including update rollback and the existing HTTP API's retirement.
+a permissions boundary for roles it creates. CDK's standard bootstrap gives that role
+`AdministratorAccess`, which hides what CloudFormation needs. The first deployment surfaced the
+bootstrap version SSM parameter and the BucketDeployment CLI layers, now in the policy. A new
+resource type will likely need a policy addition here before its release.
 
-## Retire the previous deployment path
+The toolkit publishes bootstrap version 6, the minimum the release requires, so the CDK CLI shows
+a "Bootstrap stack outdated" notice (< 21). That notice concerns CDK's standard template. Bringing
+this template up to date is on the [roadmap](../../ROADMAP.md).
 
-Earlier versions deployed from GitHub Actions through OIDC. Before the repository is made public,
-remove everything that path left in each account and region:
+## Update the toolkit
 
-- Delete `PortfolioGithubOidcStack` if it exists. If the IAM OIDC provider for
-  `token.actions.githubusercontent.com` is not used by anything else, delete it too. Confirm that no
-  IAM role trusts that provider with a subject for this repository.
-- After the first release through `PortfolioToolkit` succeeds, delete the default `CDKToolkit`
-  stack (qualifier `hnb659fds`) unless another application still uses it. Its CloudFormation
-  execution role has `AdministratorAccess`, and the old GitHub role could assume its `cdk-*` roles.
-  Empty and remove its retained staging bucket after deleting the stack.
-- Remove any `AWS_*` secrets or deploy-role variables from the GitHub repository and its
-  environments.
+Changes to [toolkit.mjs](toolkit.mjs) or [portfolio-execution-policy.json](portfolio-execution-policy.json)
+take effect only after an IAM administrator redeploys `PortfolioToolkit`. Parameters left out of
+`--parameter-overrides` keep their current values.
 
-## Origin migration
+```sh
+node infra/bootstrap/toolkit.mjs /tmp/toolkit.json
+aws cloudformation deploy --stack-name PortfolioToolkit --template-file /tmp/toolkit.json   --capabilities CAPABILITY_NAMED_IAM --region us-east-1
+```
 
-Choose `origin-stage` for each build explicitly. For a stack that still serves the contact form
-from the legacy HTTP API, release `legacy`, then `cutover`, then `signed`, running the smoke checks
-after each one. A new stack starts at `signed`.
+Compare the rendered template with `aws cloudformation get-template --stack-name PortfolioToolkit`
+before preparing a release that depends on the change.
+
+## Previous deployment path (retired)
+
+Earlier versions deployed from GitHub Actions through OIDC, using CDK's default bootstrap. On
+2026-12-01, the production account removed `PortfolioGithubOidcStack`, the default `CDKToolkit`
+stack (whose execution role had `AdministratorAccess`) and its staging bucket, and the GitHub
+`AWS_*` deploy secrets. `PortfolioStack` was then recreated through `PortfolioToolkit` at the signed
+contact origin. For any other account still on that path, do the same: delete those stacks, delete
+the GitHub OIDC provider if nothing else uses it, and confirm no IAM role trusts it for this
+repository.
 
 ## Prepare, freeze and execute
 
 - Install the standalone CDK CLI at the exact version pinned in `infra/package.json`. Fetch that
   package from your trusted registry, verify its integrity against the `aws-cdk` entry in
   `pnpm-lock.yaml`, and disable lifecycle scripts. Set `PORTFOLIO_CDK_CLI` to the absolute
-  `bin/cdk` entry point. Use `pnpm release:prepare` in the prepare session. See the
-  [release checklist](../../README.md#aws-releases).
+  `bin/cdk` entry point. Use `pnpm release:prepare` in the prepare session. It runs CDK against a
+  verified temporary copy of the release. On an update, CDK first deletes its earlier change sets,
+  which the prepare role allows. See the [release checklist](../../README.md#aws-releases).
 - Record the prepared change-set ARN and verified artifact digest. Finish all preparation and
   have the toolkit administrator set `FreezeAssets=true`. Wait for the toolkit update and verify
   the bucket policy denies object writes and deletes. Use the recorded release to confirm the
