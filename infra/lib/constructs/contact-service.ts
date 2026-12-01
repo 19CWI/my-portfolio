@@ -12,6 +12,8 @@ export interface ContactServiceProps {
   siteName: string;
   ownerEmail: string;
   senderEmail: string;
+  /** Already-verified SES identities (addresses or domains); covered addresses get no new identity. */
+  existingSesIdentities?: string[];
   autoReplyEnabled: boolean;
   reservedConcurrency?: number;
 }
@@ -39,9 +41,16 @@ export class ContactService extends Construct {
       lifecycleRules: [{ noncurrentVersionExpiration: Duration.days(90) }],
     });
 
-    // SES sends a verification email to this address on first deploy; click the link.
-    new EmailIdentity(this, 'OwnerIdentity', { identity: Identity.email(props.ownerEmail) });
-    if (props.senderEmail !== props.ownerEmail) {
+    // SES sends a verification email to each new identity on first deploy; click the link.
+    // Addresses already covered by an identity in SES are skipped: creating them again fails the deploy.
+    const existing = props.existingSesIdentities ?? [];
+    if (!sesIdentityCovers(existing, props.ownerEmail)) {
+      new EmailIdentity(this, 'OwnerIdentity', { identity: Identity.email(props.ownerEmail) });
+    }
+    if (
+      props.senderEmail.toLowerCase() !== props.ownerEmail.toLowerCase() &&
+      !sesIdentityCovers(existing, props.senderEmail)
+    ) {
       new EmailIdentity(this, 'SenderIdentity', { identity: Identity.email(props.senderEmail) });
     }
 
@@ -79,4 +88,14 @@ export class ContactService extends Construct {
       }),
     );
   }
+}
+
+/** True if one of the given SES identities (an email address or a domain) covers `email`. */
+export function sesIdentityCovers(identities: string[], email: string): boolean {
+  const address = email.trim().toLowerCase();
+  const domain = address.slice(address.lastIndexOf('@') + 1);
+  return identities.some((identity) => {
+    const id = identity.trim().toLowerCase();
+    return id === address || id === domain;
+  });
 }

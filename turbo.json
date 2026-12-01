@@ -1,6 +1,6 @@
 {
   "$schema": "https://turborepo.dev/schema.json",
-  "globalDependencies": ["tsconfig.base.json"],
+  "globalDependencies": ["tsconfig.base.json", ".env"],
   "tasks": {
     "transit": {
       "dependsOn": ["^transit"]
@@ -39,6 +39,7 @@
         "CDK_DEFAULT_REGION",
         "OWNER_EMAIL",
         "SENDER_EMAIL",
+        "EXISTING_SES_IDENTITIES",
         "AUTO_REPLY_ENABLED",
         "GITHUB_REPOSITORY"
       ]
@@ -51,6 +52,7 @@
         "CDK_DEFAULT_REGION",
         "OWNER_EMAIL",
         "SENDER_EMAIL",
+        "EXISTING_SES_IDENTITIES",
         "AUTO_REPLY_ENABLED",
         "GITHUB_REPOSITORY"
       ],

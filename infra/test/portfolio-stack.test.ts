@@ -6,6 +6,7 @@ import { Match, Template } from 'aws-cdk-lib/assertions';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { PortfolioConfig } from '../lib/config';
 import { GithubOidcStack } from '../lib/github-oidc-stack';
+import { sesIdentityCovers } from '../lib/constructs/contact-service';
 import { findPrerenderedRoutes, spaRewriteCode } from '../lib/constructs/static-site';
 import { PortfolioStack } from '../lib/portfolio-stack';
 
@@ -15,6 +16,7 @@ const config: PortfolioConfig = {
   siteName: 'Portfolio',
   ownerEmail: 'owner@example.com',
   senderEmail: 'owner@example.com',
+  existingSesIdentities: [],
   autoReplyEnabled: false,
   githubRepo: 'me/portfolio',
   apiThrottle: { rateLimit: 1, burstLimit: 5 },
@@ -181,6 +183,46 @@ describe('PortfolioStack', () => {
     template.hasResourceProperties('AWS::SES::EmailIdentity', {
       EmailIdentity: 'owner@example.com',
     });
+  });
+});
+
+/** SES identities the stack creates for the given config overrides. */
+function sesIdentities(overrides: Partial<PortfolioConfig>): string[] {
+  const stack = new PortfolioStack(new App(), 'SesStack', {
+    env: { account: config.account, region: config.region },
+    config: { ...config, ...overrides },
+    ...fakeBuilds(),
+  });
+  const resources = Template.fromStack(stack).findResources('AWS::SES::EmailIdentity');
+  return Object.values(resources).map((r) => r.Properties.EmailIdentity);
+}
+
+describe('SES identities', () => {
+  const identities = sesIdentities;
+
+  it('creates identities for both owner and sender when none exist yet', () => {
+    expect(identities({ senderEmail: 'me@gmail.com' }).toSorted()).toEqual([
+      'me@gmail.com',
+      'owner@example.com',
+    ]);
+  });
+
+  it('skips addresses covered by an existing address or domain identity', () => {
+    expect(
+      identities({ senderEmail: 'me@gmail.com', existingSesIdentities: ['ME@gmail.com'] }),
+    ).toEqual(['owner@example.com']);
+    expect(
+      identities({
+        senderEmail: 'me@gmail.com',
+        existingSesIdentities: ['example.com', 'me@gmail.com'],
+      }),
+    ).toEqual([]);
+  });
+
+  it('matches whole domains only', () => {
+    expect(sesIdentityCovers(['example.com'], 'a@Example.com')).toBe(true);
+    expect(sesIdentityCovers(['example.com'], 'a@mail.example.com')).toBe(false);
+    expect(sesIdentityCovers(['ample.com'], 'a@example.com')).toBe(false);
   });
 });
 

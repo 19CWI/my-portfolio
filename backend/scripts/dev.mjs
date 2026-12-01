@@ -1,9 +1,14 @@
 // Local dev server: rolldown (+ SWC) rebuilds an app's bundle on change and restarts it.
 // Usage: node scripts/dev.mjs [app=contact]
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { watch } from 'rolldown';
 import configs from '../rolldown.config.mjs';
+
+// Optional repo-root .env (see .env.example), inherited by the app process. Shell variables win.
+const envFile = resolve(import.meta.dirname, '../../.env');
+if (existsSync(envFile)) process.loadEnvFile(envFile);
 
 const app = process.argv[2] ?? 'contact';
 const config = configs.find(

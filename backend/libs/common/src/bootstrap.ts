@@ -45,7 +45,7 @@ export function createLambdaHandler(module: Type<unknown>): Handler {
 }
 
 /** Runs a service as a plain HTTP server for local development. */
-export async function runLocally(module: Type<unknown>, port = Number(process.env.PORT ?? 3000)) {
+export async function runLocally(module: Type<unknown>, port = Number(process.env.PORT || 3000)) {
   const app = await createApp(module);
   await app.listen(port);
   new Logger('Bootstrap').log(`Listening on http://localhost:${port}/${API_PREFIX}`);

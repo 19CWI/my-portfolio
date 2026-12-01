@@ -23,6 +23,7 @@ jobs:
       # Repository variables (Settings -> Secrets and variables -> Actions -> Variables)
       OWNER_EMAIL: ${{ vars.OWNER_EMAIL }}
       SENDER_EMAIL: ${{ vars.SENDER_EMAIL }}
+      EXISTING_SES_IDENTITIES: ${{ vars.EXISTING_SES_IDENTITIES }}
       AUTO_REPLY_ENABLED: ${{ vars.AUTO_REPLY_ENABLED }}
     steps:
       - uses: actions/checkout@v7

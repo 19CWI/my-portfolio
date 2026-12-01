@@ -36,6 +36,7 @@ export class PortfolioStack extends Stack {
       siteName: config.siteName,
       ownerEmail: config.ownerEmail,
       senderEmail: config.senderEmail,
+      existingSesIdentities: config.existingSesIdentities,
       autoReplyEnabled: config.autoReplyEnabled,
       reservedConcurrency: config.contactReservedConcurrency,
     });
