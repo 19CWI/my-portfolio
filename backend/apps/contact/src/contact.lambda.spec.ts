@@ -106,12 +106,17 @@ describe('contact Lambda Function URL', () => {
     warn.mockClear();
   });
 
+  it('exports a promise handler that the Node.js 24 runtime accepts', () => {
+    // Lambda on Node.js 24 refuses to start a handler that declares a third (callback) parameter.
+    expect(handler.length).toBeLessThanOrEqual(2);
+  });
+
   it('accepts a UTF-8 Function URL request without starting a local listener', async () => {
-    const response = await handler(event(JSON.stringify(valid)), context, () => undefined);
+    const response = await handler(event(JSON.stringify(valid)), context);
 
     expect(listen).not.toHaveBeenCalled();
     expect(response.statusCode).toBe(200);
-    const result = JSON.parse(response.body);
+    const result = JSON.parse(response.body ?? '');
     expect(result).toEqual({ ok: true, id: expect.any(String) });
 
     expect(sendS3).toHaveBeenCalledTimes(1);
@@ -134,11 +139,7 @@ describe('contact Lambda Function URL', () => {
   });
 
   it('discards honeypot requests without logging visitor metadata', async () => {
-    const response = await handler(
-      event(JSON.stringify({ ...valid, website: 'spam' })),
-      context,
-      () => undefined,
-    );
+    const response = await handler(event(JSON.stringify({ ...valid, website: 'spam' })), context);
 
     expect(response.statusCode).toBe(200);
     expect(sendS3).not.toHaveBeenCalled();
