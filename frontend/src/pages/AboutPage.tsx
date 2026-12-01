@@ -3,8 +3,8 @@ import { PersonJsonLd } from '../components/seo/PersonJsonLd';
 import { pageSeo } from '../content/seo';
 import { SectionContainer } from '../components/layout/SectionContainer';
 import { Card } from '../components/ui/Card';
+import { GridContainer } from '../components/ui/GridContainer';
 import { ImageContainer } from '../components/ui/ImageContainer';
-import { TabContainer } from '../components/ui/TabContainer';
 import { TagList } from '../components/ui/TagList';
 import { profile } from '../content/profile';
 import { site } from '../content/site';
@@ -35,14 +35,13 @@ export function AboutPage() {
       </SectionContainer>
 
       <SectionContainer id="skills" title="Skills">
-        <TabContainer
-          label="Skill categories"
-          tabs={profile.skills.map((group) => ({
-            id: group.category,
-            label: group.category,
-            content: <TagList items={group.items} label={group.category} />,
-          }))}
-        />
+        <GridContainer columns={3}>
+          {profile.skills.map((group) => (
+            <Card key={group.category} title={group.category} className="sm:p-6">
+              <TagList items={group.items} label={group.category} />
+            </Card>
+          ))}
+        </GridContainer>
       </SectionContainer>
 
       <SectionContainer id="education" title="Education">

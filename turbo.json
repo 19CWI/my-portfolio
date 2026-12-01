@@ -43,7 +43,7 @@
         "GITHUB_REPOSITORY"
       ]
     },
-    "@portfolio/infra#deploy": {
+    "@portfolio/infra#deploy-aws": {
       "dependsOn": ["@portfolio/frontend#build", "@portfolio/backend#build"],
       "cache": false,
       "env": [

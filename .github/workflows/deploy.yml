@@ -42,4 +42,4 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Deploy PortfolioStack
-        run: pnpm run deploy # turbo: builds frontend + backend, then cdk deploy
+        run: pnpm deploy-aws # turbo: builds frontend + backend, then cdk deploy

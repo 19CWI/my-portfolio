@@ -9,7 +9,7 @@
       "region": "us-east-1",
       "siteName": "Portfolio",
       "ownerEmail": "you@example.com",
-      "senderEmail": "",
+      "senderEmail": "noreply@iwamototech.ca",
       "autoReplyEnabled": false,
       "githubRepo": "your-github-user/portfolio",
       "existingGithubOidcProviderArn": "",

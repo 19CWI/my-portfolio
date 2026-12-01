@@ -17,7 +17,7 @@
     "lint": "oxlint --deny-warnings",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "deploy": "turbo run deploy --filter=@portfolio/infra",
+    "deploy-aws": "turbo run deploy-aws --filter=@portfolio/infra",
     "deploy:oidc": "turbo run build && pnpm --filter @portfolio/infra run deploy:oidc",
     "assets:sync": "node scripts/assets-sync.mjs"
   },
