@@ -110,3 +110,57 @@ test('viewer functions and the web ACL are scoped to the explicit <stack>- names
     resource('ContactWebAcl').every((arn) => arn.endsWith(':global/webacl/${AppStackName}-*/*')),
   );
 });
+
+// The exact set ContactService creates. Configuration sets share an account-wide namespace, so a
+// <stack>-* prefix could reach sets other workloads own.
+const contactMailSet =
+  'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${AppStackName}-contact-mail';
+
+test('the workload boundary allows SendEmail through the stack configuration set only', () => {
+  const send = resources.WorkloadBoundary.Properties.PolicyDocument.Statement.find(
+    (statement) => statement.Action === 'ses:SendEmail',
+  );
+  assert.deepEqual(
+    [send.Resource].flat().map((value) => value['Fn::Sub']),
+    ['arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*', contactMailSet],
+  );
+  assert.deepEqual(send.Condition, {
+    StringEquals: { 'ses:FromAddress': { Ref: 'SenderEmail' } },
+    'ForAllValues:StringEquals': { 'ses:Recipients': { Ref: 'OwnerEmail' } },
+    Null: { 'ses:Recipients': 'false' },
+  });
+});
+
+test('the stack execution role manages only the stack contact configuration set', () => {
+  // The union of the AWS::SES::ConfigurationSet create, read, update and delete handler permissions.
+  const execution = statements('CloudFormationExecutionRole');
+  const sets = execution.find((statement) => statement.Sid === 'ContactConfigurationSet');
+  assert.ok(sets, 'ContactConfigurationSet statement is required');
+  // Update and rollback need every Put*Options action, even ones this stack does not set today.
+  assert.deepEqual(sets.Action.toSorted(), [
+    'ses:CreateConfigurationSet',
+    'ses:DeleteConfigurationSet',
+    'ses:DescribeConfigurationSet',
+    'ses:GetConfigurationSet',
+    'ses:PutConfigurationSetArchivingOptions',
+    'ses:PutConfigurationSetDeliveryOptions',
+    'ses:PutConfigurationSetReputationOptions',
+    'ses:PutConfigurationSetSendingOptions',
+    'ses:PutConfigurationSetSuppressionOptions',
+    'ses:PutConfigurationSetTrackingOptions',
+    'ses:PutConfigurationSetVdmOptions',
+    'ses:TagResource',
+    'ses:UntagResource',
+  ]);
+  assert.ok(sets.Action.every((action) => !action.includes('*')));
+  assert.deepEqual(
+    [sets.Resource].flat().map((value) => value['Fn::Sub']),
+    [contactMailSet],
+  );
+  const others = execution.filter((statement) => statement !== sets);
+  assert.ok(
+    !others.some((statement) =>
+      [statement.Action].flat().some((action) => /^ses:.*ConfigurationSet/.test(action)),
+    ),
+  );
+});

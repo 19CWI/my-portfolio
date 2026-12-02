@@ -118,7 +118,8 @@ Media paths are relative to `/assets/`.
 
 Production runs as `PortfolioStack` in `us-east-1`, deployed through the custom `PortfolioToolkit`
 bootstrap stack ([operator setup](infra/bootstrap/README.md)). GitHub never holds AWS credentials.
-It builds a fingerprinted release from `main`. On your workstation, the **prepare** role publishes
+It builds a fingerprinted release from `main`, with Lambda and site directories already zipped, so
+the fingerprint covers the exact archives AWS receives. On your workstation, the **prepare** role publishes
 its assets and creates a CloudFormation change set. A separate **execute** role reviews and applies
 that change set. Pull requests targeting `main` run CI.
 
@@ -213,9 +214,17 @@ workflows use no secrets.
    that ARN as `change_set_arn`. Exit code 2 means the change set would remove or replace an SES
    identity: stop and review.
 
-3. **Review and execute** with the execute role. Look for `Remove` actions and `Replacement: True`
-   before executing. Optionally freeze the asset bucket first
-   ([freeze procedure](infra/bootstrap/README.md#prepare-freeze-and-execute)).
+3. **Freeze, verify, review and execute.** The Lambda and site assets are referenced by key
+   without a version, so without the freeze the reviewed change set doesn't fix the bytes that get
+   deployed ([freeze procedure](infra/bootstrap/README.md#prepare-freeze-and-execute)). After all
+   preparation, the toolkit administrator sets `FreezeAssets=true`. Then verify the frozen release.
+   It must print `Verified …` and exit 0; anything else means don't execute. With the execute role,
+   look for `Remove` actions and `Replacement: True`, then execute only the recorded ARN. Reopen
+   publication after step 4.
+
+   ```sh
+   AWS_PROFILE=admin pnpm release:verify "$release_dir" "$commit" "$run_id" "$assembly_sha256" "$change_set_arn"
+   ```
 
    ```sh
    export AWS_PROFILE=portfolio-execute AWS_REGION=us-east-1

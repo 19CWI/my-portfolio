@@ -81,12 +81,18 @@ const boundary = [
   allow(['s3:GetObject', 's3:PutObject', 's3:DeleteObject', 's3:AbortMultipartUpload'], site('/*')),
   allow('s3:PutObject', messages),
   allow(['cloudfront:CreateInvalidation', 'cloudfront:GetInvalidation'], distribution),
-  // SES may authorize the email identity or its parent verified domain.
-  allow('ses:SendEmail', arn('ses', 'identity/*'), {
-    StringEquals: { 'ses:FromAddress': ref('SenderEmail') },
-    'ForAllValues:StringEquals': { 'ses:Recipients': ref('OwnerEmail') },
-    Null: { 'ses:Recipients': 'false' },
-  }),
+  // SES may authorize the email identity or its parent verified domain, and also authorizes the
+  // configuration set named in the request. Only the stack's exact set: configuration sets share an
+  // account-wide namespace, so a prefix could reach sets other workloads own.
+  allow(
+    'ses:SendEmail',
+    [arn('ses', 'identity/*'), arn('ses', 'configuration-set/${AppStackName}-contact-mail')],
+    {
+      StringEquals: { 'ses:FromAddress': ref('SenderEmail') },
+      'ForAllValues:StringEquals': { 'ses:Recipients': ref('OwnerEmail') },
+      Null: { 'ses:Recipients': 'false' },
+    },
+  ),
 ];
 const executionPolicy = JSON.parse(
   readFileSync(new URL('./portfolio-execution-policy.json', import.meta.url), 'utf8'),
