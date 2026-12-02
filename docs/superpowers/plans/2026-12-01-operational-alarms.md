@@ -34,6 +34,24 @@ complete that spec.
 | Recovery mail        | OK actions on every alarm                                                                                                                                          | The owner learns when an incident ends without checking the console.                                                                                                             |
 | Cost                 | 7 standard alarms (inside the 10-alarm free tier); SES and metric-filter custom metrics are a few cents per month                                                  |                                                                                                                                                                                  |
 
+## Plan status (2026-12-02 review)
+
+Reviewed after the authoring session crashed. The plan was committed complete (`2a6a009`), and no
+task had started. Verified against the code:
+
+- Infra baseline is 28 tests and tools baseline is 35. `aws-cdk-lib` 2.278 has
+  `metric5xxErrorRate`, `Topic.enforceSSL` and `EventDestination.cloudWatchDimensions`.
+- `ContactWebAcl` is the web ACL's metric name, and the `contact.service.ts:52` log line is current.
+- `ses:configuration-set` is the documented auto-tag dimension for a message-tag source.
+
+Changes from the review:
+
+- Task 3 adds the subscription-ARN resource (`:*`).
+- Task 2's formatting is fixed, with a note for #13.
+- Task 4 no longer merges.
+
+**Next action:** the operator runs Task 0 and pastes the output back. Tasks 2 and 3 depend on it.
+
 ## Global Constraints
 
 - Every new physical name starts with `${Stack.of(this).stackName}-`: topic `<stack>-alarms`, and alarms `<stack>-contact-errors`, `<stack>-contact-throttles`, `<stack>-owner-notification-failures`, `<stack>-site-5xx-rate`, `<stack>-waf-blocks`, `<stack>-ses-bounces`, `<stack>-ses-complaints`.
@@ -168,7 +186,17 @@ Expected: the new file fails (missing module); the existing tests still pass aft
 
 - [ ] **Step 3: Implement `OperationalAlarms`**
 
-Use `new sns.Topic(this, 'Topic', { topicName: \`${stackName}-alarms\`, enforceSSL: true })`, then `topic.addToResourcePolicy(...)`for the CloudWatch grant and`topic.addSubscription(new EmailSubscription(props.notificationEmail))`. Build each alarm through one private helper `alarm(id, name, metric, threshold, periods)`that applies the shared settings and adds`SnsAction`to both alarm and OK actions. Use`fn.metricErrors()`, `fn.metricThrottles()`, `distribution.metric5xxErrorRate()`(it sets`Region: Global`), and plain `cloudwatch.Metric`for WAF and SES. In`PortfolioStack`, pass `site.webAcl ? contactWebAclMetricName : undefined`and add`new CfnOutput(this, 'AlarmTopicArn', { value: alarms.topic.topicArn })`.
+Use ``new sns.Topic(this, 'Topic', { topicName: `${stackName}-alarms`, enforceSSL: true })``, then
+`topic.addToResourcePolicy(...)` for the CloudWatch grant and
+`topic.addSubscription(new EmailSubscription(props.notificationEmail))`. Build each alarm through
+one private helper `alarm(id, name, metric, threshold, periods)` that applies the shared settings
+and adds `SnsAction` to both alarm and OK actions. Use `fn.metricErrors()`, `fn.metricThrottles()`,
+`distribution.metric5xxErrorRate()` (it sets `Region: Global`), and plain `cloudwatch.Metric` for
+WAF and SES. In `PortfolioStack`, pass `site.webAcl ? contactWebAclMetricName : undefined` and add
+`new CfnOutput(this, 'AlarmTopicArn', { value: alarms.topic.topicArn })`.
+
+`webAclMetricName?` and the "omits the WAF alarm" test exist only for the `legacy` origin stage.
+ROADMAP #13 deletes that stage, and it should delete them along with it.
 
 - [ ] **Step 4: Run the infra tests and synth**
 
@@ -198,7 +226,7 @@ git commit -m "feat(infra): email the owner on contact, site, WAF and SES alarms
 
 - [ ] **Step 1: Write failing tests** in `policy.test.mjs`, one per new statement, in the existing `ContactConfigurationSet` style. Each asserts the exact sorted action union from Task 0, the exact `Fn::Sub` resources, and no `*` in actions:
 
-- `AlarmTopic`: SNS topic/subscription/topic-policy actions on `arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${AppStackName}-alarms`.
+- `AlarmTopic`: SNS topic/subscription/topic-policy actions on exactly two resources, `arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${AppStackName}-alarms` and the same ARN followed by `:*`. The second resource is needed because `sns:Unsubscribe`, `sns:GetSubscriptionAttributes` and `sns:SetSubscriptionAttributes` are authorized against the subscription ARN (`<topic arn>:<uuid>`). Without it, a stack update or delete that touches the subscription fails at execute. Every SNS action supports the `topic` resource type (Service Authorization Reference, checked 2026-12-02), so this Sid needs no `Resource: "*"`.
 - `OperationalAlarms`: `cloudwatch:*Alarm*`/tag actions on `arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${AppStackName}-*`.
 - `ContactConfigurationSetEvents`: `ses:*ConfigurationSetEventDestination*` actions on the existing `configuration-set/${AppStackName}-contact-mail` ARN only. Update the existing "no other statement grants `ses:*ConfigurationSet*`" assertion so it also excludes this Sid.
 - `ContactLogs` now also contains the metric-filter actions from Task 0, with the same resources as before.
@@ -236,7 +264,7 @@ git commit -m "feat(toolkit): allow the stack's alarms, alarm topic and SES even
 - [ ] **Step 1: README › Alarms.** List what each alarm means and what to check first, the one-time subscription confirmation (the email arrives after the first release that creates the topic), and how to fire a test notification: `aws cloudwatch set-alarm-state --alarm-name <stack>-contact-errors --state-value ALARM --state-reason test`. Also cover how to unsubscribe or change the recipient (update the `OwnerEmail` parameter).
 - [ ] **Step 2:** `pnpm format:check`, then commit `docs: describe the operational alarms`.
 - [ ] **Step 3:** Request a whole-branch review (superpowers:requesting-code-review) and fix the findings.
-- [ ] **Step 4:** Push the branch, open a PR to `main`, wait for CI to pass, then merge. Releases build only from `main`.
+- [ ] **Step 4:** Push the branch, open a PR to `main`, and wait for CI to pass. The owner reviews and merges; the agent never merges. Releases build only from `main`.
 
 ---
 
