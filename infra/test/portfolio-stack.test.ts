@@ -355,7 +355,7 @@ describe('PortfolioStack', () => {
     expect(names.toSorted()).toEqual([stackName + '-contact-guard', stackName + '-spa-rewrite']);
     for (const name of names) expect(name.length).toBeLessThanOrEqual(64);
     named.hasResourceProperties('AWS::WAFv2::WebACL', { Name: stackName + '-contact' });
-    // ...and configuration-set/<stack>-* in the execution policy and workload boundary.
+    // The execution policy and workload boundary allow exactly configuration-set/<stack>-contact-mail.
     named.hasResourceProperties('AWS::SES::ConfigurationSet', {
       Name: stackName + '-contact-mail',
     });

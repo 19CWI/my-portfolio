@@ -82,10 +82,11 @@ const boundary = [
   allow('s3:PutObject', messages),
   allow(['cloudfront:CreateInvalidation', 'cloudfront:GetInvalidation'], distribution),
   // SES may authorize the email identity or its parent verified domain, and also authorizes the
-  // configuration set named in the request (the stack's <stack>-contact-mail).
+  // configuration set named in the request. Only the stack's exact set: configuration sets share an
+  // account-wide namespace, so a prefix could reach sets other workloads own.
   allow(
     'ses:SendEmail',
-    [arn('ses', 'identity/*'), arn('ses', 'configuration-set/${AppStackName}-*')],
+    [arn('ses', 'identity/*'), arn('ses', 'configuration-set/${AppStackName}-contact-mail')],
     {
       StringEquals: { 'ses:FromAddress': ref('SenderEmail') },
       'ForAllValues:StringEquals': { 'ses:Recipients': ref('OwnerEmail') },
