@@ -174,6 +174,54 @@ describe('PortfolioStack', () => {
     });
   });
 
+  describe('contact signals', () => {
+    it('counts caught owner-notification failures from the contact log', () => {
+      const [contact] = Object.values(
+        template.findResources('AWS::Lambda::Function', {
+          Properties: { Handler: 'main.handler' },
+        }),
+      );
+      template.resourceCountIs('AWS::Logs::MetricFilter', 1);
+      template.hasResourceProperties('AWS::Logs::MetricFilter', {
+        FilterName: 'TestStack-owner-notification-failures',
+        FilterPattern: '"Owner notification failed"',
+        LogGroupName: contact.Properties.LoggingConfig.LogGroup,
+        MetricTransformations: [
+          {
+            MetricNamespace: 'Portfolio/TestStack',
+            MetricName: 'OwnerNotificationFailures',
+            MetricValue: '1',
+          },
+        ],
+      });
+    });
+
+    it('publishes bounces and complaints from the contact configuration set to CloudWatch', () => {
+      const [setId] = Object.keys(template.findResources('AWS::SES::ConfigurationSet'));
+      const resourceType = 'AWS::SES::ConfigurationSetEventDestination';
+      template.resourceCountIs(resourceType, 1);
+      const [resource] = Object.values(template.findResources(resourceType));
+      expect(resource.Properties).toEqual({
+        ConfigurationSetName: { Ref: setId },
+        EventDestination: {
+          Name: 'TestStack-mail-metrics',
+          Enabled: true,
+          MatchingEventTypes: expect.arrayContaining(['bounce', 'complaint', 'send']),
+          CloudWatchDestination: {
+            DimensionConfigurations: [
+              {
+                DimensionName: 'ses:configuration-set',
+                DimensionValueSource: 'messageTag',
+                DefaultDimensionValue: 'TestStack-contact-mail',
+              },
+            ],
+          },
+        },
+      });
+      expect(resource.Properties.EventDestination.MatchingEventTypes).toHaveLength(3);
+    });
+  });
+
   it('requires every recipient to match the owner and requires the recipient key', () => {
     // SES authorizes SendEmail against the identity and the request's configuration set.
     const [setId] = Object.keys(template.findResources('AWS::SES::ConfigurationSet'));
