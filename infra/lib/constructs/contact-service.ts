@@ -11,7 +11,12 @@ import { PolicyStatement } from 'aws-cdk-lib/aws-iam';
 import { Architecture, Code, Function, Runtime } from 'aws-cdk-lib/aws-lambda';
 import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
 import { BlockPublicAccess, Bucket, BucketEncryption, ObjectOwnership } from 'aws-cdk-lib/aws-s3';
-import { EmailIdentity, Identity } from 'aws-cdk-lib/aws-ses';
+import {
+  ConfigurationSet,
+  ConfigurationSetTlsPolicy,
+  EmailIdentity,
+  Identity,
+} from 'aws-cdk-lib/aws-ses';
 import { Construct } from 'constructs';
 
 export interface ContactServiceProps {
@@ -23,7 +28,8 @@ export interface ContactServiceProps {
 
 /**
  * The "contact me" microservice: a NestJS Lambda that stores each message as a JSON object in a
- * private, versioned S3 bucket and emails the owner via SES.
+ * private, versioned S3 bucket and emails the owner via SES, through a configuration set the stack
+ * owns (so a console-assigned default set on the identity never applies).
  */
 export class ContactService extends Construct {
   readonly fn: Function;
@@ -76,6 +82,12 @@ export class ContactService extends Construct {
     const ownerEmail = mailbox('Owner');
     const senderEmail = mailbox('Sender');
 
+    // The toolkit's execution policy and workload boundary allow exactly this name.
+    const mailConfig = new ConfigurationSet(this, 'MailConfigurationSet', {
+      configurationSetName: `${Stack.of(this).stackName}-contact-mail`,
+      tlsPolicy: ConfigurationSetTlsPolicy.REQUIRE,
+    });
+
     this.fn = new Function(this, 'Function', {
       description: 'Contact form handler (NestJS)',
       runtime: Runtime.NODEJS_24_X,
@@ -95,15 +107,20 @@ export class ContactService extends Construct {
         MESSAGES_BUCKET: this.messagesBucket.bucketName,
         OWNER_EMAIL: ownerEmail,
         SENDER_EMAIL: senderEmail,
+        SES_CONFIGURATION_SET: mailConfig.configurationSetName,
       },
     });
 
-    // Least privilege: write-only to the archive, send-only from the configured address.
+    // Least privilege: write-only to the archive, send-only from the configured address. SES
+    // authorizes SendEmail against both the identity and the configuration set in the request.
     this.messagesBucket.grantPut(this.fn, 'messages/*');
     this.fn.addToRolePolicy(
       new PolicyStatement({
         actions: ['ses:SendEmail'],
-        resources: [`arn:aws:ses:${region}:${account}:identity/*`],
+        resources: [
+          `arn:aws:ses:${region}:${account}:identity/*`,
+          `arn:aws:ses:${region}:${account}:configuration-set/${mailConfig.configurationSetName}`,
+        ],
         conditions: {
           StringEquals: { 'ses:FromAddress': senderEmail },
           'ForAllValues:StringEquals': { 'ses:Recipients': ownerEmail },

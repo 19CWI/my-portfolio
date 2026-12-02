@@ -147,6 +147,7 @@ describe('PortfolioStack', () => {
         Variables: Match.objectLike({
           OWNER_EMAIL: { Ref: 'OwnerEmail' },
           SENDER_EMAIL: { Ref: 'SenderEmail' },
+          SES_CONFIGURATION_SET: { Ref: Match.stringLikeRegexp('^ContactMailConfigurationSet') },
           AUTO_REPLY_ENABLED: Match.absent(),
         }),
       },
@@ -165,12 +166,34 @@ describe('PortfolioStack', () => {
     expect(actions.some((a: string) => a.startsWith('s3:Get') || a === 's3:*')).toBe(false);
   });
 
+  it('creates a TLS-required configuration set for contact mail', () => {
+    template.resourceCountIs('AWS::SES::ConfigurationSet', 1);
+    template.hasResourceProperties('AWS::SES::ConfigurationSet', {
+      Name: 'TestStack-contact-mail',
+      DeliveryOptions: { TlsPolicy: 'REQUIRE' },
+    });
+  });
+
   it('requires every recipient to match the owner and requires the recipient key', () => {
+    // SES authorizes SendEmail against the identity and the request's configuration set.
+    const [setId] = Object.keys(template.findResources('AWS::SES::ConfigurationSet'));
     template.hasResourceProperties('AWS::IAM::Policy', {
       PolicyDocument: {
         Statement: Match.arrayWith([
           Match.objectLike({
             Action: 'ses:SendEmail',
+            Resource: [
+              `arn:aws:ses:${config.region}:${config.account}:identity/*`,
+              {
+                'Fn::Join': [
+                  '',
+                  [
+                    `arn:aws:ses:${config.region}:${config.account}:configuration-set/`,
+                    { Ref: setId },
+                  ],
+                ],
+              },
+            ],
             Condition: {
               StringEquals: { 'ses:FromAddress': { Ref: 'SenderEmail' } },
               'ForAllValues:StringEquals': { 'ses:Recipients': { Ref: 'OwnerEmail' } },
@@ -332,6 +355,11 @@ describe('PortfolioStack', () => {
     expect(names.toSorted()).toEqual([stackName + '-contact-guard', stackName + '-spa-rewrite']);
     for (const name of names) expect(name.length).toBeLessThanOrEqual(64);
     named.hasResourceProperties('AWS::WAFv2::WebACL', { Name: stackName + '-contact' });
+    // The execution policy and workload boundary allow exactly configuration-set/<stack>-contact-mail.
+    named.hasResourceProperties('AWS::SES::ConfigurationSet', {
+      Name: stackName + '-contact-mail',
+    });
+    expect((stackName + '-contact-mail').length).toBeLessThanOrEqual(64);
   });
 
   it.each(['legacy', 'cutover'] as const)('preserves the original API during %s', (originStage) => {
@@ -379,6 +407,21 @@ describe('loadConfig', () => {
     } finally {
       if (previous === undefined) delete process.env.PORTFOLIO_MESSAGE_EXPIRATION;
       else process.env.PORTFOLIO_MESSAGE_EXPIRATION = previous;
+    }
+  });
+
+  it('targets the pinned region, not the CLI default region of the machine running synth', () => {
+    // The CDK CLI sets CDK_DEFAULT_REGION from the host's AWS defaults (an AWS-hosted CI runner
+    // reports its own region), so it must not decide where the stack deploys.
+    const previous = process.env.CDK_DEFAULT_REGION;
+    try {
+      process.env.CDK_DEFAULT_REGION = 'us-west-2';
+      const pinned = new App({ context: { portfolio: { region: 'us-east-1' } } });
+      expect(loadConfig(pinned).region).toBe('us-east-1');
+      expect(loadConfig(new App()).region).toBe('us-east-1');
+    } finally {
+      if (previous === undefined) delete process.env.CDK_DEFAULT_REGION;
+      else process.env.CDK_DEFAULT_REGION = previous;
     }
   });
 });

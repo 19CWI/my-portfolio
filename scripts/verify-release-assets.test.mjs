@@ -1,0 +1,250 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { createRelease } from './release-assembly.mjs';
+import { verifyFrozenRelease } from './verify-release-assets.mjs';
+
+const identity = { repository: 'example/portfolio', commit: 'a'.repeat(40), run: '123' };
+const target = {
+  ...identity,
+  stack: 'PortfolioStack',
+  account: '123456789012',
+  region: 'us-east-1',
+  qualifier: 'portfolio',
+};
+const suffix = target.account + '-' + target.region;
+const bucket = 'cdk-portfolio-assets-' + suffix;
+const iam = 'arn:${AWS::Partition}:iam::' + target.account + ':role/';
+const key = (c, ext = 'zip') => c.repeat(64) + '.' + ext;
+const code = key('a');
+const layer = key('b');
+const site = key('c');
+const templateKey = key('d', 'json');
+
+const codeFiles = { 'main.js': 'exports.handler = 1;', 'lib/util.js': 'module.exports = 2;' };
+const siteFiles = { 'index.html': '<h1>Portfolio</h1>' };
+
+function fixture(t, { resources } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'portfolio-verify-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = join(root, 'source');
+  const write = (name, value) => {
+    mkdirSync(join(source, name, '..'), { recursive: true });
+    writeFileSync(join(source, name), value);
+  };
+  const template = {
+    Resources: resources ?? {
+      Fn: {
+        Type: 'AWS::Lambda::Function',
+        Properties: { Code: { S3Bucket: bucket, S3Key: code } },
+      },
+      Layer: {
+        Type: 'AWS::Lambda::LayerVersion',
+        Properties: { Content: { S3Bucket: bucket, S3Key: layer } },
+      },
+      Deploy: {
+        Type: 'Custom::CDKBucketDeployment',
+        Properties: { SourceBucketNames: [bucket], SourceObjectKeys: [site] },
+      },
+      // Bucket ARNs in IAM policies are permissions, not asset references.
+      Policy: {
+        Type: 'AWS::IAM::Policy',
+        Properties: { Resource: 'arn:aws:s3:::' + bucket + '/*' },
+      },
+    },
+  };
+  const destination = (objectKey) => ({
+    d: {
+      bucketName: bucket,
+      objectKey,
+      assumeRoleArn: iam + 'cdk-portfolio-file-publishing-role-' + suffix,
+    },
+  });
+  write(
+    'manifest.json',
+    JSON.stringify({
+      artifacts: {
+        [target.stack]: {
+          type: 'aws:cloudformation:stack',
+          environment: 'aws://' + suffix.replace('-', '/'),
+          properties: {
+            templateFile: 'stack.template.json',
+            assumeRoleArn: iam + 'portfolio-portfolio-prepare-' + target.region,
+            cloudFormationExecutionRoleArn: iam + 'cdk-portfolio-cfn-exec-role-' + suffix,
+          },
+        },
+        assets: { type: 'cdk:asset-manifest', properties: { file: 'stack.assets.json' } },
+      },
+    }),
+  );
+  write('stack.template.json', JSON.stringify(template));
+  write(
+    'stack.assets.json',
+    JSON.stringify({
+      files: {
+        code: { source: { path: 'asset.code', packaging: 'zip' }, destinations: destination(code) },
+        layer: {
+          source: { path: 'asset.layer.zip', packaging: 'file' },
+          destinations: destination(layer),
+        },
+        site: { source: { path: 'asset.site', packaging: 'zip' }, destinations: destination(site) },
+        template: {
+          source: { path: 'stack.template.json', packaging: 'file' },
+          destinations: destination(templateKey),
+        },
+      },
+    }),
+  );
+  for (const [name, text] of Object.entries(codeFiles)) write('asset.code/' + name, text);
+  for (const [name, text] of Object.entries(siteFiles)) write('asset.site/' + name, text);
+  write('asset.layer.zip', 'layer bytes');
+
+  const directory = join(root, 'release');
+  const { digest } = createRelease(source, directory, identity);
+  // The build packages directory assets and renames their keys; the bucket holds exactly the
+  // release's files under the release's keys.
+  const assembly = join(directory, 'assembly');
+  const { files } = JSON.parse(readFileSync(join(assembly, 'stack.assets.json'), 'utf8'));
+  const keys = Object.fromEntries(
+    Object.entries(files).map(([id, asset]) => [id, asset.destinations.d.objectKey]),
+  );
+  const objects = new Map(
+    Object.values(files).map(({ source: { path }, destinations }) => [
+      destinations.d.objectKey,
+      readFileSync(join(assembly, path)),
+    ]),
+  );
+  const released = JSON.parse(readFileSync(join(assembly, 'stack.template.json'), 'utf8'));
+  const freeze = {
+    Effect: 'Deny',
+    Principal: '*',
+    Action: ['s3:PutObject*', 's3:DeleteObject*', 's3:AbortMultipartUpload', 's3:RestoreObject'],
+    Resource: 'arn:aws:s3:::' + bucket + '/*',
+  };
+  const aws = {
+    bucketPolicy: () => ({ Statement: [freeze] }),
+    changeSetTemplate: () => structuredClone(released),
+    download: (objectKey, path) => {
+      if (!objects.has(objectKey)) throw new Error('NoSuchKey');
+      writeFileSync(path, objects.get(objectKey));
+    },
+  };
+  return { directory, expected: { ...target, digest }, aws, objects, freeze, keys, released };
+}
+
+const run = ({ directory, expected, aws }) =>
+  verifyFrozenRelease({ directory, target: expected, aws });
+
+test('accepts a frozen release whose change set and objects match the assembly', (t) => {
+  const release = fixture(t);
+  // Three template references (code, layer, site); the template object itself is a fourth asset.
+  assert.deepEqual(run(release), { bucket, references: 3, objects: 4 });
+});
+
+test('rejects a freeze deny that does not cover every principal on the release bucket objects', (t) => {
+  const release = fixture(t);
+  const policy = (statement) => ({
+    ...release.aws,
+    bucketPolicy: () => ({ Statement: [statement] }),
+  });
+  const { freeze } = release;
+  for (const statement of [
+    { ...freeze, Resource: 'arn:aws:s3:::other-bucket/*' },
+    { ...freeze, Principal: { AWS: 'arn:aws:iam::123456789012:root' } },
+    { ...freeze, Condition: { Bool: { 'aws:SecureTransport': 'false' } } },
+    { ...freeze, Action: ['s3:DeleteObject*'] },
+    { ...freeze, Effect: 'Allow' },
+  ]) {
+    assert.throws(() => run({ ...release, aws: policy(statement) }), /freeze/i);
+  }
+});
+
+test('rejects a change-set template that differs from the reviewed assembly', (t) => {
+  const release = fixture(t);
+  const changed = structuredClone(release.released);
+  changed.Resources.Fn.Properties.Code.S3Key = key('e');
+  const aws = { ...release.aws, changeSetTemplate: () => changed };
+  assert.throws(() => run({ ...release, aws }), /change-set template/i);
+});
+
+test('rejects an asset reference that is not in the release manifest', (t) => {
+  const release = fixture(t, {
+    resources: {
+      Fn: {
+        Type: 'AWS::Lambda::Function',
+        Properties: { Code: { S3Bucket: bucket, S3Key: key('f') } },
+      },
+    },
+  });
+  assert.throws(() => run(release), /not in the release manifest/i);
+});
+
+test('rejects a template without asset references', (t) => {
+  assert.throws(() => run(fixture(t, { resources: {} })), /no asset references/i);
+});
+
+test('rejects asset-like references it does not recognize', (t) => {
+  const elsewhere = fixture(t, {
+    resources: {
+      Fn: {
+        Type: 'AWS::Lambda::Function',
+        Properties: { Code: { S3Bucket: bucket, S3Key: code }, Environment: { KEY: layer } },
+      },
+    },
+  });
+  assert.throws(() => run(elsewhere), /unrecognized/i);
+  const otherBucket = fixture(t, {
+    resources: {
+      Fn: {
+        Type: 'AWS::Lambda::Function',
+        Properties: { Code: { S3Bucket: 'someone-elses-bucket', S3Key: code } },
+      },
+    },
+  });
+  assert.throws(() => run(otherBucket), /bucket/i);
+  const unpaired = fixture(t, {
+    resources: {
+      Deploy: {
+        Type: 'Custom::CDKBucketDeployment',
+        Properties: { SourceBucketNames: [bucket, bucket], SourceObjectKeys: [site] },
+      },
+    },
+  });
+  assert.throws(() => run(unpaired), /pair/i);
+});
+
+test('fails when an object cannot be downloaded', (t) => {
+  const release = fixture(t);
+  release.objects.delete(release.keys.site);
+  assert.throws(() => run(release), new RegExp(release.keys.site));
+});
+
+test('never compares a stale file when a download silently writes nothing', (t) => {
+  const release = fixture(t);
+  const aws = {
+    ...release.aws,
+    download: (objectKey, path) => objectKey !== layer && release.aws.download(objectKey, path),
+  };
+  assert.throws(() => run({ ...release, aws }), new RegExp(layer));
+});
+
+test('fails when frozen bytes differ from the assembly', (t) => {
+  const file = fixture(t);
+  file.objects.set(layer, Buffer.from('tampered layer'));
+  assert.throws(() => run(file), new RegExp('mismatch.*' + layer, 'i'));
+
+  // Same entry names and contents, different Unix mode: Lambda could not read the file.
+  const mode = fixture(t);
+  const archive = Buffer.from(mode.objects.get(mode.keys.code));
+  const central = archive.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  archive.writeUInt32LE((0o100200 << 16) >>> 0, central + 38);
+  mode.objects.set(mode.keys.code, archive);
+  assert.throws(() => run(mode), new RegExp('mismatch.*' + mode.keys.code, 'i'));
+
+  const truncated = fixture(t);
+  const { site: siteKey } = truncated.keys;
+  truncated.objects.set(siteKey, truncated.objects.get(siteKey).subarray(0, 40));
+  assert.throws(() => run(truncated), new RegExp('mismatch.*' + siteKey, 'i'));
+});

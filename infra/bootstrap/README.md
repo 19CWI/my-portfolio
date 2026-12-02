@@ -38,7 +38,9 @@ change sets and may assume the file-publishing role. The execute role can inspec
 change set for the application. The CloudFormation role can manage scoped stack resources and uses
 a permissions boundary for roles it creates. CDK's standard bootstrap gives that role
 `AdministratorAccess`, which hides what CloudFormation needs. The first deployment surfaced the
-bootstrap version SSM parameter and the BucketDeployment CLI layers, now in the policy. A new
+bootstrap version SSM parameter and the BucketDeployment CLI layers, now in the policy. The contact
+SES configuration set (`<stack>-contact-mail`) is allowed in both the policy and the boundary,
+because SES authorizes `SendEmail` against the configuration set as well as the identity. A new
 resource type will likely need a policy addition here before its release.
 
 The toolkit publishes bootstrap version 6, the minimum the release requires, so the CDK CLI shows
@@ -78,9 +80,14 @@ repository.
   verified temporary copy of the release. On an update, CDK first deletes its earlier change sets,
   which the prepare role allows. See the [release checklist](../../README.md#aws-releases).
 - Record the prepared change-set ARN and verified artifact digest. Finish all preparation and
-  have the toolkit administrator set `FreezeAssets=true`. Wait for the toolkit update and verify
-  the bucket policy denies object writes and deletes. Use the recorded release to confirm the
-  change set references the expected asset objects and verify their bytes after the freeze.
+  have the toolkit administrator set `FreezeAssets=true`. Wait for the toolkit update, then run
+  `pnpm release:verify <release-directory> <commit> <run-id> <assembly-sha256> <change-set-arn>`
+  in a read-only administrator session. [It](../../scripts/verify-release-assets.mjs) exits nonzero
+  unless the bucket policy holds the unconditional deny for all principals on the resolved release
+  bucket, the change-set template equals the reviewed template, every Lambda code, layer and
+  BucketDeployment source it reads is in the release manifest, and every frozen object has the
+  SHA-256 of its release file. The GitHub build zips directory assets into the fingerprinted
+  release, so the publisher uploads those exact archives. Don't execute after a failure.
 - Review the entire change set from the execute session. Approve any managed SES identity removal
   or replacement explicitly. Apply only the reviewed ARN. Wait for the application stack and run
   the smoke checks before the toolkit administrator reopens publication for the next release.
