@@ -222,6 +222,30 @@
       ]
     },
     {
+      "Sid": "ContactConfigurationSet",
+      "Effect": "Allow",
+      "Action": [
+        "ses:CreateConfigurationSet",
+        "ses:DeleteConfigurationSet",
+        "ses:DescribeConfigurationSet",
+        "ses:GetConfigurationSet",
+        "ses:PutConfigurationSetArchivingOptions",
+        "ses:PutConfigurationSetDeliveryOptions",
+        "ses:PutConfigurationSetReputationOptions",
+        "ses:PutConfigurationSetSendingOptions",
+        "ses:PutConfigurationSetSuppressionOptions",
+        "ses:PutConfigurationSetTrackingOptions",
+        "ses:PutConfigurationSetVdmOptions",
+        "ses:TagResource",
+        "ses:UntagResource"
+      ],
+      "Resource": [
+        {
+          "Fn::Sub": "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${AppStackName}-*"
+        }
+      ]
+    },
+    {
       "Sid": "Distribution",
       "Effect": "Allow",
       "Action": [

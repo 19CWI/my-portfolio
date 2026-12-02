@@ -38,7 +38,9 @@ change sets and may assume the file-publishing role. The execute role can inspec
 change set for the application. The CloudFormation role can manage scoped stack resources and uses
 a permissions boundary for roles it creates. CDK's standard bootstrap gives that role
 `AdministratorAccess`, which hides what CloudFormation needs. The first deployment surfaced the
-bootstrap version SSM parameter and the BucketDeployment CLI layers, now in the policy. A new
+bootstrap version SSM parameter and the BucketDeployment CLI layers, now in the policy. The contact
+SES configuration set (`<stack>-contact-mail`) is allowed in both the policy and the boundary,
+because SES authorizes `SendEmail` against the configuration set as well as the identity. A new
 resource type will likely need a policy addition here before its release.
 
 The toolkit publishes bootstrap version 6, the minimum the release requires, so the CDK CLI shows
