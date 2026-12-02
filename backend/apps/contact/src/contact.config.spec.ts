@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadContactConfig } from './contact.config';
 
-describe('loadContactConfig', () => {
-  const awsMode = (lambda: boolean, configurationSet: string) => {
-    vi.stubEnv('AWS_LAMBDA_FUNCTION_NAME', lambda ? 'contact' : '');
-    vi.stubEnv('MESSAGES_BUCKET', 'fixture-bucket');
-    vi.stubEnv('OWNER_EMAIL', 'owner@example.com');
-    vi.stubEnv('SES_CONFIGURATION_SET', configurationSet);
-  };
+function awsMode(lambda: boolean, configurationSet: string) {
+  vi.stubEnv('AWS_LAMBDA_FUNCTION_NAME', lambda ? 'contact' : '');
+  vi.stubEnv('MESSAGES_BUCKET', 'fixture-bucket');
+  vi.stubEnv('OWNER_EMAIL', 'owner@example.com');
+  vi.stubEnv('SES_CONFIGURATION_SET', configurationSet);
+}
 
+describe('loadContactConfig', () => {
   afterEach(() => vi.unstubAllEnvs());
 
   it('requires SES_CONFIGURATION_SET inside Lambda', () => {
