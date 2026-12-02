@@ -34,7 +34,6 @@
       "outputs": ["cdk.out/**"],
       "env": [
         "CDK_DEFAULT_ACCOUNT",
-        "CDK_DEFAULT_REGION",
         "PORTFOLIO_BOOTSTRAP_QUALIFIER",
         "PORTFOLIO_VALIDATION",
         "PORTFOLIO_ORIGIN_STAGE",
