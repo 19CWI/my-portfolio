@@ -272,51 +272,35 @@ This follows the [freeze procedure](../../../infra/bootstrap/README.md#prepare-f
 ```sh
 aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$TMPDIR/toolkit.json" \
   --capabilities CAPABILITY_NAMED_IAM --parameter-overrides FreezeAssets=true --profile admin --region us-east-1
-bucket="cdk-portfolio-assets-$PORTFOLIO_AWS_ACCOUNT-us-east-1"
-aws s3api get-bucket-policy --bucket "$bucket" --profile admin --query Policy --output text \
-  | node -e "const p=JSON.parse(require('fs').readFileSync(0));console.log(p.Statement.filter(s=>s.Effect==='Deny').map(s=>[].concat(s.Action).join(',')))"
 ```
 
-Expected: a `Deny` that includes `s3:PutObject*` and `s3:DeleteObject*`.
-
-- [ ] List the release's assets: S3 key, packaging and source path from the reviewed assembly:
+- [ ] Verify the frozen release (admin profile, read-only), with the same release values as B3:
 
 ```sh
-node -e "const fs=require('fs'),p=require('path'),d=process.argv[1];for(const f of fs.readdirSync(d).filter(n=>n.endsWith('.assets.json'))){const m=JSON.parse(fs.readFileSync(p.join(d,f)));for(const a of Object.values(m.files||{}))for(const t of Object.values(a.destinations))console.log([t.objectKey,a.source.packaging||'file',a.source.path].join('\t'))}" "$release_dir/assembly" > "$TMPDIR/assets.tsv"
-cat "$TMPDIR/assets.tsv"
+AWS_PROFILE=admin pnpm release:verify "$release_dir" "$commit" "$run_id" "$assembly_sha256" "$change_set_arn"
 ```
 
-- [ ] Check that the change set references only those objects:
+[`scripts/verify-release-assets.mjs`](../../../scripts/verify-release-assets.mjs) resolves the account, region and qualifier the same way `release:prepare` does (shell, then root `.env`), and checks the release digest. It exits nonzero on the first failure:
 
-```sh
-aws cloudformation get-template --change-set-name "$change_set_arn" --profile portfolio-execute --region us-east-1 \
-  --query TemplateBody --output json > "$TMPDIR/change-set-template.json"
-node -e "const fs=require('fs');const keys=new Set(fs.readFileSync(process.argv[2],'utf8').split('\n').map(l=>l.split('\t')[0]).filter(Boolean));const found=new Set();JSON.parse(fs.readFileSync(process.argv[1]),(k,v)=>{if(typeof v==='string'&&/^[a-f0-9]{64}\.(zip|json)$/.test(v))found.add(v);return v});const bad=[...found].filter(k=>!keys.has(k));console.log(found.size+' referenced; '+(bad.length?'UNEXPECTED: '+bad.join(' '):'all in the release manifest'))" "$TMPDIR/change-set-template.json" "$TMPDIR/assets.tsv"
-```
+1. **Freeze:** the live bucket policy must contain an unconditional `Deny` of `s3:PutObject*` and `s3:DeleteObject*` for `Principal: "*"` on exactly `arn:aws:s3:::cdk-<qualifier>-assets-<account>-<region>/*`.
+2. **Template:** the change set's original template must equal the reviewed assembly template.
+3. **References:** every asset read (Lambda `Code`, LayerVersion `Content`, BucketDeployment `SourceBucketNames`/`SourceObjectKeys` pairs) must name the release bucket and a key in the release manifest. A template with no references, an unpaired or other-bucket reference, or an asset-like key anywhere else is an error.
+4. **Bytes:** each manifest object is downloaded into a fresh temporary directory. Zips are compared entry by entry with the assembly's source directory, and files byte for byte. A failed download, an unreadable zip or any difference is an error.
 
-Expected: `… referenced; all in the release manifest`.
-
-- [ ] After the freeze, check that the frozen bytes match the reviewed assembly. Zips are unpacked and compared file by file with the assembly's source directory; other files are compared byte for byte:
-
-```sh
-while IFS=$'\t' read -r key packaging source; do
-  aws s3api get-object --bucket "$bucket" --key "$key" "$TMPDIR/asset-object" --profile portfolio-prepare --region us-east-1 >/dev/null
-  if [ "$packaging" = zip ]; then
-    rm -rf "$TMPDIR/asset-unzipped" && unzip -q "$TMPDIR/asset-object" -d "$TMPDIR/asset-unzipped" \
-      && diff -r "$TMPDIR/asset-unzipped" "$release_dir/assembly/$source" >/dev/null && echo "OK       $key" || echo "MISMATCH $key"
-  else
-    cmp -s "$TMPDIR/asset-object" "$release_dir/assembly/$source" && echo "OK       $key" || echo "MISMATCH $key"
-  fi
-done < "$TMPDIR/assets.tsv"
-```
-
-Expected: every line `OK`. Any `MISMATCH`, or a failed download, means stop: don't execute. Prepare a fresh release after reopening publication.
+Expected: `Verified N frozen objects in cdk-portfolio-assets-… and M change-set asset references for <arn>`, and exit code 0. Anything else means stop: don't execute. Reopen publication and prepare a fresh release.
 
 ### B4: Execute (execute profile, assets still frozen)
 
 - [ ] README › Releasing step 3: `describe-change-set` (it must match B3), then `execute-change-set` for the recorded ARN only, then `wait stack-update-complete`.
 - [ ] If it fails, paste the failed-events query output from README step 3. An `is not authorized to perform ses:…ConfigurationSet…` failure means Task 3's action list is missing an action: add it with a test and repeat B1.
-- [ ] If CloudFormation rolls the stack back, run the B5 log query too and look for `Missing required environment variable: SES_CONFIGURATION_SET`. During a rollback, CloudFormation restores the Lambda configuration (removing the variable) before the code. For those seconds the new code can run without the variable, and a submission fails before it is stored, so the visitor sees "Something went wrong." This is accepted; see L-02 under Security review dispositions.
+- [ ] After the update, and after any rollback, look for contact requests that failed at startup:
+
+```sh
+aws logs tail "$(aws lambda get-function-configuration --function-name "$fn" --profile admin --query LoggingConfig.LogGroup --output text)" \
+  --since 30m --profile admin --region us-east-1 | grep -F 'Missing required environment variable: SES_CONFIGURATION_SET'
+```
+
+CloudFormation updates a function's configuration and its code in separate calls, and invocations can run in between. AWS doesn't promise an order or a duration, for forward updates or for rollbacks. If a request runs the new code without the variable, it fails before the message is stored, and the visitor sees "Something went wrong." This is accepted; see L-02 under Security review dispositions. A match here is a lost submission to follow up on. It isn't a reason to drop the requirement.
 
 ### B5: Verify
 
@@ -338,7 +322,7 @@ aws lambda get-function-configuration --function-name "$fn" --profile admin --re
 
 ```sh
 aws logs tail "$(aws lambda get-function-configuration --function-name "$fn" --profile admin --query LoggingConfig.LogGroup --output text)" \
-  --since 10m --profile admin --region us-east-1 | grep -E 'Stored message|notification failed'
+  --since 10m --profile admin --region us-east-1 | grep -E 'Stored message|notification failed|Missing required environment variable'
 ```
 
 - [ ] Reopen publication for the next release (admin profile), only after the checks above pass:
@@ -363,23 +347,21 @@ Detach or delete it only in a separate change, after the SES operator has:
 
 ## Security review dispositions
 
-From [`PORTFOLIO_SES_CONFIGURATION_SET_DIFFERENTIAL_REVIEW_2026-12-01.md`](../../security-audits/PORTFOLIO_SES_CONFIGURATION_SET_DIFFERENTIAL_REVIEW_2026-12-01.md), reviewing up to `<pre-purge commit>`.
+From [`PORTFOLIO_SES_CONFIGURATION_SET_DIFFERENTIAL_REVIEW_2026-12-01.md`](../../security-audits/PORTFOLIO_SES_CONFIGURATION_SET_DIFFERENTIAL_REVIEW_2026-12-01.md) (up to `<pre-purge commit>`) and its [follow-up](../../security-audits/PORTFOLIO_SES_CONFIGURATION_SET_FOLLOW_UP_2026-12-01.md) (up to `<pre-purge commit>`).
 
-| Finding                                                                   | Disposition                                                                                                                                                                                                                                                                                                                                                                       | Where                                                                               |
-| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| **M-01** Rollout permits execution with mutable release assets            | **Amended.** The freeze is required. B3b freezes, checks the bucket-policy deny, checks that the change set references only objects listed in the assembly manifest, and compares the frozen bytes with the reviewed assembly before B4. The freeze stays in place through B5, and publication reopens only afterwards. The root README release step now requires the freeze too. | Part B intro, B3b, B4, B5; `README.md` › Releasing step 3                           |
-| **L-01** Toolkit grants management of every `<stack>-*` configuration set | **Fixed.** The execution policy and the workload boundary name `${AppStackName}-contact-mail` exactly. The policy tests pin the exact ARN; they failed against the prefix first.                                                                                                                                                                                                  | `infra/bootstrap/toolkit.mjs`, `portfolio-execution-policy.json`, `policy.test.mjs` |
-| **L-02** A Lambda rollback can briefly break contact submissions          | **Accepted and documented.** See below.                                                                                                                                                                                                                                                                                                                                           | B4 rollback note                                                                    |
-| **L-03** Old configuration set cleanup checks only event destinations     | **Amended.** Cleanup is removed from this rollout and replaced with the inventory needed before a separate change.                                                                                                                                                                                                                                                                | B0, B6                                                                              |
+| Finding                                                                    | Disposition                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Where                                                                               |
+| -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| **M-01** Rollout permits execution with mutable release assets             | **Amended, then corrected after the follow-up.** The freeze is required. B3b runs `pnpm release:verify`, a tested script that exits nonzero unless: the exact deny covers the resolved release bucket; the change-set template equals the reviewed template; every Lambda code, layer and site-source bucket and key pair is in the manifest; and every frozen object matches the assembly. The freeze stays in place through B5. Both README release procedures use the script. | Part B intro, B3b, B4, B5; `scripts/verify-release-assets.mjs`; both READMEs        |
+| **L-01** Toolkit grants management of every `<stack>-*` configuration set  | **Fixed.** The execution policy and the workload boundary name `${AppStackName}-contact-mail` exactly. The policy tests pin the exact ARN; they failed against the prefix first.                                                                                                                                                                                                                                                                                                 | `infra/bootstrap/toolkit.mjs`, `portfolio-execution-policy.json`, `policy.test.mjs` |
+| **L-02** A Lambda update or rollback can briefly break contact submissions | **Accepted and documented**, with the update-order and duration claims removed and a startup-error log query added. See below.                                                                                                                                                                                                                                                                                                                                                   | B4 rollback note                                                                    |
+| **L-03** Old configuration set cleanup checks only event destinations      | **Amended.** Cleanup is removed from this rollout and replaced with the inventory needed before a separate change.                                                                                                                                                                                                                                                                                                                                                               | B0, B6                                                                              |
 
-**L-02 rationale.** The window happens only if a deploy has already failed and is rolling back. CloudFormation restores the configuration (dropping `SES_CONFIGURATION_SET`) before the old code is back, so it lasts a few seconds. The failure is visible, not silent: Nest stops before the S3 write, the Function URL returns an error, and the form shows "Something went wrong.", so the visitor knows to retry. Nothing is stored in a half-finished state.
-
-The forward deploy has no such window. In the same CloudFormation order the review cites, configuration comes before code: the variable arrives first, and the old code ignores it.
+**L-02 rationale.** CloudFormation updates a function's configuration and its code in separate calls, and AWS warns that invocations can run in between. It gives no ordering guarantee, for forward updates or for rollbacks, and no bound on how long the gap lasts. So a request may reach the new code without `SES_CONFIGURATION_SET` during the update or during a rollback. The failure is visible, not silent: Nest stops before the S3 write, the Function URL returns an error, and the form shows "Something went wrong.", so the visitor knows to retry. Nothing is stored in a half-finished state. B4 and B5 search the logs for the startup error.
 
 Alternatives considered:
 
-- **Staged two-release rollout** (set, policy and environment first, code second): doubles the prepare, freeze, verify and execute cycle. For a low-traffic portfolio form, that isn't worth avoiding a few seconds in a rollback that's already an incident.
+- **Staged two-release rollout** (set, policy and environment first, code second): doubles the prepare, freeze, verify and execute cycle. For a low-traffic portfolio form, that isn't worth it to avoid a transient gap during one update.
 - **Versioned Lambda behind an alias-qualified Function URL:** changes ingress architecture and is out of scope for this fix.
-- **Making the variable non-fatal:** would let a misconfigured Lambda fall back to the identity's default set. That is the exact silent `AccessDenied` this change removes, and it would happen in steady state rather than for seconds.
+- **Making the variable non-fatal:** would let a misconfigured Lambda fall back to the identity's default set. That is the exact silent `AccessDenied` this change removes, and it would happen in steady state rather than transiently.
 
-Cost if this judgment is wrong: a submission sent during a rollback window fails visibly and has to be resent.
+Cost if this judgment is wrong: a submission sent between the two update calls fails visibly and has to be resent.

@@ -80,9 +80,13 @@ repository.
   verified temporary copy of the release. On an update, CDK first deletes its earlier change sets,
   which the prepare role allows. See the [release checklist](../../README.md#aws-releases).
 - Record the prepared change-set ARN and verified artifact digest. Finish all preparation and
-  have the toolkit administrator set `FreezeAssets=true`. Wait for the toolkit update and verify
-  the bucket policy denies object writes and deletes. Use the recorded release to confirm the
-  change set references the expected asset objects and verify their bytes after the freeze.
+  have the toolkit administrator set `FreezeAssets=true`. Wait for the toolkit update, then run
+  `pnpm release:verify <release-directory> <commit> <run-id> <assembly-sha256> <change-set-arn>`
+  in a read-only administrator session. [It](../../scripts/verify-release-assets.mjs) exits nonzero
+  unless the bucket policy holds the unconditional deny for all principals on the resolved release
+  bucket, the change-set template equals the reviewed template, every Lambda code, layer and
+  BucketDeployment source it reads is in the release manifest, and every frozen object matches the
+  assembly. Don't execute after a failure.
 - Review the entire change set from the execute session. Approve any managed SES identity removal
   or replacement explicitly. Apply only the reviewed ARN. Wait for the application stack and run
   the smoke checks before the toolkit administrator reopens publication for the next release.
