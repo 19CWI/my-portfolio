@@ -3,7 +3,6 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { crc32, deflateRawSync } from 'node:zlib';
 import { createRelease } from './release-assembly.mjs';
 import { verifyFrozenRelease } from './verify-release-assets.mjs';
 
@@ -23,45 +22,6 @@ const code = key('a');
 const layer = key('b');
 const site = key('c');
 const templateKey = key('d', 'json');
-
-/** A minimal zip writer: the first entry is stored, the rest are deflated, like CDK's archives. */
-function zip(files) {
-  const locals = [];
-  const centrals = [];
-  let offset = 0;
-  Object.entries(files).forEach(([name, text], index) => {
-    const data = Buffer.from(text);
-    const method = index === 0 ? 0 : 8;
-    const body = method ? deflateRawSync(data) : data;
-    const nameBytes = Buffer.from(name);
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(method, 8);
-    local.writeUInt32LE(crc32(data), 14);
-    local.writeUInt32LE(body.length, 18);
-    local.writeUInt32LE(data.length, 22);
-    local.writeUInt16LE(nameBytes.length, 26);
-    const central = Buffer.alloc(46);
-    central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE(method, 10);
-    central.writeUInt32LE(crc32(data), 16);
-    central.writeUInt32LE(body.length, 20);
-    central.writeUInt32LE(data.length, 24);
-    central.writeUInt16LE(nameBytes.length, 28);
-    central.writeUInt32LE(offset, 42);
-    locals.push(local, nameBytes, body);
-    centrals.push(central, nameBytes);
-    offset += 30 + nameBytes.length + body.length;
-  });
-  const directory = Buffer.concat(centrals);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(centrals.length / 2, 8);
-  end.writeUInt16LE(centrals.length / 2, 10);
-  end.writeUInt32LE(directory.length, 12);
-  end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...locals, directory, end]);
-}
 
 const codeFiles = { 'main.js': 'exports.handler = 1;', 'lib/util.js': 'module.exports = 2;' };
 const siteFiles = { 'index.html': '<h1>Portfolio</h1>' };
@@ -143,12 +103,20 @@ function fixture(t, { resources } = {}) {
 
   const directory = join(root, 'release');
   const { digest } = createRelease(source, directory, identity);
-  const objects = new Map([
-    [code, zip(codeFiles)],
-    [layer, Buffer.from('layer bytes')],
-    [site, zip(siteFiles)],
-    [templateKey, readFileSync(join(source, 'stack.template.json'))],
-  ]);
+  // The build packages directory assets and renames their keys; the bucket holds exactly the
+  // release's files under the release's keys.
+  const assembly = join(directory, 'assembly');
+  const { files } = JSON.parse(readFileSync(join(assembly, 'stack.assets.json'), 'utf8'));
+  const keys = Object.fromEntries(
+    Object.entries(files).map(([id, asset]) => [id, asset.destinations.d.objectKey]),
+  );
+  const objects = new Map(
+    Object.values(files).map(({ source: { path }, destinations }) => [
+      destinations.d.objectKey,
+      readFileSync(join(assembly, path)),
+    ]),
+  );
+  const released = JSON.parse(readFileSync(join(assembly, 'stack.template.json'), 'utf8'));
   const freeze = {
     Effect: 'Deny',
     Principal: '*',
@@ -157,13 +125,13 @@ function fixture(t, { resources } = {}) {
   };
   const aws = {
     bucketPolicy: () => ({ Statement: [freeze] }),
-    changeSetTemplate: () => structuredClone(template),
+    changeSetTemplate: () => structuredClone(released),
     download: (objectKey, path) => {
       if (!objects.has(objectKey)) throw new Error('NoSuchKey');
       writeFileSync(path, objects.get(objectKey));
     },
   };
-  return { directory, expected: { ...target, digest }, aws, objects, freeze, template };
+  return { directory, expected: { ...target, digest }, aws, objects, freeze, keys, released };
 }
 
 const run = ({ directory, expected, aws }) =>
@@ -195,7 +163,7 @@ test('rejects a freeze deny that does not cover every principal on the release b
 
 test('rejects a change-set template that differs from the reviewed assembly', (t) => {
   const release = fixture(t);
-  const changed = structuredClone(release.template);
+  const changed = structuredClone(release.released);
   changed.Resources.Fn.Properties.Code.S3Key = key('e');
   const aws = { ...release.aws, changeSetTemplate: () => changed };
   assert.throws(() => run({ ...release, aws }), /change-set template/i);
@@ -249,8 +217,8 @@ test('rejects asset-like references it does not recognize', (t) => {
 
 test('fails when an object cannot be downloaded', (t) => {
   const release = fixture(t);
-  release.objects.delete(site);
-  assert.throws(() => run(release), new RegExp(site));
+  release.objects.delete(release.keys.site);
+  assert.throws(() => run(release), new RegExp(release.keys.site));
 });
 
 test('never compares a stale file when a download silently writes nothing', (t) => {
@@ -267,17 +235,16 @@ test('fails when frozen bytes differ from the assembly', (t) => {
   file.objects.set(layer, Buffer.from('tampered layer'));
   assert.throws(() => run(file), new RegExp('mismatch.*' + layer, 'i'));
 
-  const extra = fixture(t);
-  extra.objects.set(code, zip({ ...codeFiles, 'backdoor.js': 'steal()' }));
-  assert.throws(() => run(extra), new RegExp('mismatch.*' + code, 'i'));
+  // Same entry names and contents, different Unix mode: Lambda could not read the file.
+  const mode = fixture(t);
+  const archive = Buffer.from(mode.objects.get(mode.keys.code));
+  const central = archive.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  archive.writeUInt32LE((0o100200 << 16) >>> 0, central + 38);
+  mode.objects.set(mode.keys.code, archive);
+  assert.throws(() => run(mode), new RegExp('mismatch.*' + mode.keys.code, 'i'));
 
-  const changed = fixture(t);
-  changed.objects.set(site, zip({ 'index.html': '<h1>Defaced</h1>' }));
-  assert.throws(() => run(changed), new RegExp('mismatch.*' + site, 'i'));
-});
-
-test('fails on an unreadable zip', (t) => {
-  const release = fixture(t);
-  release.objects.set(code, Buffer.from('not a zip'));
-  assert.throws(() => run(release), new RegExp(code));
+  const truncated = fixture(t);
+  const { site: siteKey } = truncated.keys;
+  truncated.objects.set(siteKey, truncated.objects.get(siteKey).subarray(0, 40));
+  assert.throws(() => run(truncated), new RegExp('mismatch.*' + siteKey, 'i'));
 });
