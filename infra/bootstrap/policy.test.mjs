@@ -110,3 +110,49 @@ test('viewer functions and the web ACL are scoped to the explicit <stack>- names
     resource('ContactWebAcl').every((arn) => arn.endsWith(':global/webacl/${AppStackName}-*/*')),
   );
 });
+
+test('the workload boundary allows SendEmail through the stack configuration set only', () => {
+  const send = resources.WorkloadBoundary.Properties.PolicyDocument.Statement.find(
+    (statement) => statement.Action === 'ses:SendEmail',
+  );
+  assert.deepEqual(
+    [send.Resource].flat().map((value) => value['Fn::Sub']),
+    [
+      'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*',
+      'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${AppStackName}-*',
+    ],
+  );
+  assert.deepEqual(send.Condition, {
+    StringEquals: { 'ses:FromAddress': { Ref: 'SenderEmail' } },
+    'ForAllValues:StringEquals': { 'ses:Recipients': { Ref: 'OwnerEmail' } },
+    Null: { 'ses:Recipients': 'false' },
+  });
+});
+
+test('the stack execution role manages only <stack>- configuration sets', () => {
+  // The union of the AWS::SES::ConfigurationSet create, read, update and delete handler permissions.
+  const execution = statements('CloudFormationExecutionRole');
+  const sets = execution.find((statement) => statement.Sid === 'ContactConfigurationSet');
+  assert.ok(sets, 'ContactConfigurationSet statement is required');
+  for (const action of [
+    'ses:CreateConfigurationSet',
+    'ses:GetConfigurationSet',
+    'ses:DescribeConfigurationSet',
+    'ses:PutConfigurationSetDeliveryOptions',
+    'ses:DeleteConfigurationSet',
+    'ses:TagResource',
+    'ses:UntagResource',
+  ]) {
+    assert.ok(sets.Action.includes(action), action);
+  }
+  assert.ok(sets.Action.every((action) => !action.includes('*')));
+  for (const resource of [sets.Resource].flat()) {
+    assert.ok(resource['Fn::Sub'].endsWith(':configuration-set/${AppStackName}-*'));
+  }
+  const others = execution.filter((statement) => statement !== sets);
+  assert.ok(
+    !others.some((statement) =>
+      [statement.Action].flat().some((action) => /^ses:.*ConfigurationSet/.test(action)),
+    ),
+  );
+});
