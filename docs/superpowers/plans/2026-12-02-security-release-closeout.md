@@ -770,17 +770,27 @@ exclude entry in the inventory. Record cleanup status separately from ROADMAP #1
 **Out of scope:** root-user MFA and other account hygiene (not part of the release; keep it in
 `TODO.md`), publishing media (#4), narrowing toolkit IDs (#11).
 
-- [ ] **Step 1 (OPERATOR): where the CDK CLI is.**
+- [x] **Step 1 (OPERATOR): where the CDK CLI is.**
       `grep '^PORTFOLIO_CDK_CLI=' .env` (prints a path only). If it points into
       `.portfolio-migration`, reinstall per README › One-time workstation setup step 3 into
       `~/portfolio-cdk-cli` (integrity must equal the lockfile entry), set `PORTFOLIO_CDK_CLI` to
       the new absolute `package/bin/cdk`, and verify that exact path reports the pinned version
       documented in the README.
-- [ ] **Step 2 (OPERATOR): inventory.** Identify prepare logs, release downloads and any
+
+      **Verified:** The configured CDK CLI is outside the migration directory and reports the
+      pinned version, `2.1149.0`.
+
+- [x] **Step 2 (OPERATOR): inventory.** Identify prepare logs, release downloads and any
       message backup without opening or sharing contact records. Preserve the verified live and
       rollback assemblies and their provenance outside the migration folder. Confirm the
       operator's retention decision for any message backup.
-- [ ] **Step 3 (OPERATOR): disposition.** With the records and release artifacts preserved, decide
+
+      **Verified:** The migration inventory showed no message backup or export. The live and
+      prior assemblies were archived under `~/portfolio-releases/` and their commit and assembly
+      fingerprints rechecked. The prior release's three provenance logs were archived and
+      verified against the source files.
+
+- [x] **Step 3 (OPERATOR): disposition.** With the records and release artifacts preserved, decide
       cleanup for each target. Recheck that the current remote `fix/security-audit` tip is merged
       into GitHub `main` before approving branch removal. Confirm the exact legacy folder is
       empty, unused and absent from the linked worktree list before approving folder removal.
@@ -790,13 +800,28 @@ exclude entry in the inventory. Record cleanup status separately from ROADMAP #1
       files the operator needs to preserve.
       Inspect `.env.prod` locally for references and credential dependencies. Resolve credential
       rotation separately if there are keys that still need it.
-- [ ] **Step 4 — STOP/GO (OPERATOR): approved removals.** Remove only the exact paths and remote
+
+      **Approved:** Remove `~/.portfolio-migration`, `scripts/migrate-fresh-deploy.sh` and its
+      exact Git exclude entry, the empty `.worktrees/security-audit` folder, and the exact
+      `.claude/worktrees/ses-configuration-set` worktree after preserving its local
+      `.superpowers/sdd` directory and `.claude/settings.local.json`. Retain `.env.prod`.
+      The remote `fix/security-audit` branch is already absent.
+
+- [x] **Step 4 — STOP/GO (OPERATOR): approved removals.** Remove only the exact paths and remote
       branch approved in Step 3. Remove the migration script's exact exclude entry after its
       file has been removed and any dependency checked. Use Git's worktree removal for the
       approved SES worktree by exact path. Leave parent folders, the queued worktrees and the
       main checkout's `TODO.md` rewrite in place.
-- [ ] **Step 5 (AGENT): verify and record.** Record what was removed, retained or deferred for
+- [x] **Step 5 (AGENT): verify and record.** Record what was removed, retained or deferred for
       each target, including the message backup. Verify approved local removals by exact path,
       the approved SES worktree removal against the linked worktree list, approved branch
       removal with a read-only remote check, and the commit and digest of each retained release
       artifact. Keep unresolved cleanup in the branch's records.
+
+      **Verified:** The four approved local paths and the exact exclude entry are absent.
+      The SES worktree was unregistered and the other registered worktrees were preserved.
+      Its local SDD records and settings are archived under
+      `~/portfolio-releases/ses-configuration-set-worktree-records`. Both retained assemblies
+      match their recorded fingerprints. The archived provenance logs are present, the configured
+      CDK CLI still reports `2.1149.0`, and `.env.prod` was retained. No message backup was found
+      in the migration inventory. The former remote branch was already absent.
