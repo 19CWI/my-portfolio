@@ -1,0 +1,475 @@
+# Settings-Free `pnpm check` and CDK Feature Flags Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** `pnpm check` passes on a fresh clone with no `.env` and no shell variables, without a real release ever being able to use fixture values (roadmap #16). Every CDK feature flag that `aws-cdk-lib` recommends gets a recorded, tested decision, and the flags change the deployed template only in one small, separately released batch (roadmap #17).
+
+**Architecture:** A new check-only target, `synth:check`, passes the CDK context `portfolio-synth-fixture=true` and writes to `infra/cdk.check.out`. Only in that mode does `loadConfig` fill a missing hosted zone ID with a fixture and pin the account to `000000000000`. The stack also stamps `Metadata.PortfolioSynthFixture: true` into the template, and `verifyRelease` refuses any assembly with that marker or the fixture zone ID. `pnpm check` runs `synth:check`. `pnpm synth` stays strict, and the release workflow runs it explicitly before packaging `infra/cdk.out`. The stack wiring moves from `bin/app.ts` into `definePortfolioApp()` so tests synthesize exactly what the CLI does. A flag-decision record (`infra/test/flag-decisions.ts`) and a template-diff helper pin each batch's exact template change for the production and validation stacks.
+
+**Tech Stack:** AWS CDK (`aws-cdk-lib` 2.278.0 installed for `^2.270.0`; CLI `aws-cdk` 2.1149.0), `aws-cdk-lib/cx-api` (`CURRENTLY_RECOMMENDED_FLAGS`), Vitest, `node:test`, Turborepo 2 (strict env mode), GitHub Actions.
+
+**Spec:** [ROADMAP.md › P3 #16 and #17](../../../ROADMAP.md). There's no separate design doc: the decisions and the measured flag inventory below complete the spec.
+
+## Open questions (operator decides; recommendation first)
+
+1. **How should `pnpm check` synthesize without settings?** **Recommended: a check-only target** (`synth:check`, explicit CDK context `portfolio-synth-fixture=true`, separate output `cdk.check.out`, template marker plus release guard). Alternatives:
+   - Use the fixture automatically when no real account is set. Rejected: the CDK CLI fills `CDK_DEFAULT_ACCOUNT` from whatever AWS credentials the machine has, so the result would depend on the host.
+   - Use an env var, `PORTFOLIO_SYNTH_FIXTURE=true`. Rejected: `bin/app.ts` loads the root `.env`, so one stray line there would apply to every synth, including an operator's strict one. A CLI context flag on a dedicated script can't leak that way.
+2. **Should `pnpm synth` stay strict (fail without `HOSTED_ZONE_ID`)?** **Recommended: yes.** It's the command whose output the release packages. Only `pnpm check` and `pnpm synth:check` use the fixture.
+3. **`@aws-cdk/core:enableAdditionalMetadataCollection` (recommended `true`).** It only changes `CDKMetadata.Analytics`: CDK then reports L2 property keys and BOOL/ENUM values to AWS. **Recommended: reject** (set `false` explicitly). It has no functional benefit, and it would add a `Modify AWS::CDK::Metadata` row to every release's change set. If you accept it, move it to Batch 2 and add its `~ /Resources/CDKMetadata/Properties/Analytics` change to that batch's expected list.
+4. **`@aws-cdk/core:enablePartitionLiterals` (the only adoptable flag that changes the template).** It replaces `arn:${AWS::Partition}` joins with `arn:aws` literals in two IAM roles' `PermissionsBoundary` and in one IAM policy. The resolved values are identical. **Recommended: adopt it as Batch 2, in its own release** (Part B), after the read-only B0 check of the IAM handler permissions. If B0 shows a risk, reject it instead of widening the execution policy.
+5. **`@aws-cdk/aws-lambda:useCdkManagedLogGroup` (recommended `true`).** **Recommended: reject** (`false`). It would add an `AWS::Logs::LogGroup` named `/aws/lambda/<BucketDeployment function>`. That group already exists, because the function has run, so the create fails. The execution policy also only allows log groups named `${AppStackName}-*`, so the release would fail with `is not authorized to perform logs:CreateLogGroup` and roll back. A later option is an explicit `logGroup` for the `BucketDeployment`s, as a separately reviewed change.
+6. **Landing order with the other infra work.** **Recommended:**
+   1. #16, this plan's Tasks 1–2. It changes no deployed resource and unblocks local checks for every other plan, including #10 (`.claude/worktrees/operational-alarms`).
+   2. Flag Batches 1a–1c (Tasks 3–6). These change the deployed template zero bytes (pinned by tests), so they need no release. Land them early, so #10's alarms and the toolkit work (#11–#13) are reviewed under the final flag set.
+   3. #10 and #11–#13 follow their own plans.
+   4. Batch 2 (Task 7 and Part B): merge it only when `main` has no other unreleased infra change, and release it alone. Recommended after #10 is released. #10 adds ARNs (topic policy, alarm actions) that partition literals also rewrite, and Task 7's pinned test forces that wider diff to be re-reviewed.
+
+## Measured flag inventory (2026-12-02, this worktree)
+
+Commands (no AWS credentials: `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` pointed at nothing):
+`HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ CDK_DEFAULT_ACCOUNT=000000000000 npx cdk flags --unstable=flags` (in `infra/`) lists **82** `<unset>` flags. `aws-cdk-lib`'s `CURRENTLY_RECOMMENDED_FLAGS` has **86** that `cdk.json` doesn't set. The CLI hides four whose recommended value is `false`, because they already behave as recommended.
+
+Method: one synth per flag at its recommended value, plus a baseline and an all-at-once run. Each synth ran the real `bin/app.ts` with the real builds, version reporting on (`CDKMetadata` included, as with the CLI), the production config and the validation config (`PORTFOLIO_VALIDATION=true`). The template and `manifest.json` were diffed against the baseline.
+
+| Class                                                                                                             | Count | Flags                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------------------------------------------------------------------------------------------------------------- | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **No-op for this stack** (template and stack manifest identical; only the `feature-flag-report` artifact changes) | 82    | 61 for modules the stack doesn't use (Batch 1c list in Task 6), 12 for used or planned modules (Batch 1b, Task 5), and 9 core flags (Batch 1a, Task 4). Also no-op together: the all-82 synth matches the baseline in both configs.                                                                                                                                                                                                                                                                                                 |
+| **Safe after a code change** (stack manifest only)                                                                | 1     | `@aws-cdk/core:explicitStackTags`: drops the `project` stack tag from the manifest, so CloudFormation would remove a propagated stack tag. Passing `tags: { project: 'portfolio' }` to the stack restores an identical manifest (verified), so it joins Batch 1a.                                                                                                                                                                                                                                                                   |
+| **Changes the template without replacement**                                                                      | 2     | `@aws-cdk/core:enablePartitionLiterals` (Batch 2: `~` on `ContactFunctionServiceRole191540C4/Properties/PermissionsBoundary`, `CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265/Properties/PermissionsBoundary` and `CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRoleDefaultPolicy88902FDF/Properties/PolicyDocument/Statement`, the same in both configs), and `@aws-cdk/core:enableAdditionalMetadataCollection` (`~ CDKMetadata/Properties/Analytics`; reject, open question 3). |
+| **Adds a resource that would fail to deploy**                                                                     | 1     | `@aws-cdk/aws-lambda:useCdkManagedLogGroup`: `+ CustomCDKBucketDeployment…LogGroup817B64E9` (`/aws/lambda/…`, retention 731 days, `Retain`). Reject (open question 5).                                                                                                                                                                                                                                                                                                                                                              |
+| **Replacement or removal**                                                                                        | 0     | None. Bootstrap, asset publishing and role ARNs in the manifest (`assumeRoleArn`, `cloudFormationExecutionRoleArn`, asset destinations) are unchanged for every flag, so the custom `PortfolioToolkit` needs no change. `verifyRelease` already allows the `cdk:feature-flag-report` artifact.                                                                                                                                                                                                                                      |
+
+Totals over the 86: 83 adopted with zero template change (82 no-op + `explicitStackTags`), 1 adopted with a template change (`enablePartitionLiterals`, pending open question 4), and 2 rejected (`useCdkManagedLogGroup`, `enableAdditionalMetadataCollection`).
+
+## Global Constraints
+
+- Check-only switch: CDK context key `portfolio-synth-fixture`. Only `'true'` or `true` enables it; any other value, including `'false'`, means strict. The fixture zone is `Z0123456789ABCDEFGHIJ` (the value CI already uses), the fixture account is `000000000000`, the template marker is `Metadata.PortfolioSynthFixture: true`, and the output directory is `infra/cdk.check.out`.
+- `pnpm synth` and `infra/cdk.out` keep today's strict behavior: a production synth without a zone ID still throws `domain.hostedZoneId is required: set it in cdk.json or the HOSTED_ZONE_ID env var.`
+- Flags change only in `infra/cdk.json`, and each batch is its own commit with its expected template changes pinned in `infra/test/flag-decisions.ts`. A batch with a non-empty expected change ships in a release containing nothing else.
+- Never widen `infra/bootstrap/portfolio-execution-policy.json` to make a flag deploy. Never grant `iam:DeleteRolePermissionsBoundary`. If a flag needs a new permission, reject it.
+- The agent runs no AWS command, pushes nothing and opens no PR. Operator commands use profiles `admin`, `portfolio-prepare` and `portfolio-execute`, and region `us-east-1`.
+- Full gate before each commit, from the repo root: `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check` (Git Bash). Baselines on `main` (`091faa9`): infra 28 tests, tools 35 tests.
+
+## Review Focus
+
+1. **A release packaged from fixture output.** `deploy.yml` must package a strict `pnpm synth`, and `verifyRelease` must refuse the marker and the fixture zone ID. That guard runs at create (CI), prepare and verify. Covered: Task 2 (`deploy-assembly.test.mjs`, `deploy-workflow.test.mjs`).
+2. **A developer machine with credentials or a real `CDK_DEFAULT_ACCOUNT`.** `pnpm check` must still produce the same template, because the fixture pins the account. Covered: Task 1, "pins the fixture account even when CDK_DEFAULT_ACCOUNT is set".
+3. **A later `aws-cdk-lib` upgrade (#15) adds recommended flags.** The check must fail until each new flag has a decision, instead of the list silently growing again. Covered: Task 7, "leaves no recommended flag undecided".
+4. **#10 (or other infra work) lands before Batch 2.** Partition literals then also rewrite the new resources' ARNs, and an unreviewed wider diff must not ship. Covered: the Task 7 pinned diff fails until it is re-reviewed.
+5. **The validation stack (`PortfolioSecurityValidationStack`, no domain, `portval` qualifier) diverges.** Covered: every batch test diffs both configs (Task 3 harness).
+
+---
+
+## Error-resolution protocol (all tasks and Part B)
+
+When any command (agent or operator) gives output that differs from the step's **Expected**:
+
+1. **Stop.** Don't retry, don't run the next step, don't execute a change set.
+2. **Operator:** paste the **full** output, including the command and its exit code (`echo "exit=$?"`). Don't summarize, and don't trim stack traces or warnings.
+3. **Agent:** classify it before proposing anything:
+   - **Synth or test error** (`cdk synth`, Vitest, `tsc`). This includes `validateAgainstDefaultRules` findings, which become errors after Batch 1a.
+   - **Unexpected change-set content:** any row not in the step's expected list, any `Replacement: True`/`Conditional`, any `Remove`, `Add` or `Import`, or `release:prepare` exit code 2 (SES identity).
+   - **Toolkit permission:** `cdk-portfolio-cfn-exec-role… is not authorized to perform …` or `portfolio-portfolio-prepare-… is not authorized to perform …`, caused by new flag behavior.
+   - **Stack failure:** `UPDATE_ROLLBACK_COMPLETE`, `UPDATE_ROLLBACK_FAILED`, or `ROLLBACK_*`.
+   - **Environment:** expired session, wrong profile or account, `FreezeAssets` in the wrong state, stale download.
+4. **Agent:** diagnose with superpowers:systematic-debugging (evidence, hypothesis, a minimal check, read-only where it needs AWS) before proposing a fix. Each proposed command gets its expected output and the stop condition.
+5. **Never blindly retry.** A retry is allowed only after the diagnosis names the cause and the cause is gone (for example, a refreshed session).
+6. **Rollback for a flag:** set the flag back in `infra/cdk.json`. Move it to `REJECTED_FLAGS` with the reason, so the tests keep it decided, then release again through Part B. Never fix a flag problem by editing the execution policy.
+7. **`UPDATE_ROLLBACK_FAILED`:** follow [README › Toolkit changes and troubleshooting](../../../README.md#toolkit-changes-and-troubleshooting) and [operator setup](../../../infra/bootstrap/README.md#prepare-freeze-and-execute): find the denied rollback action, and continue the rollback with the recovery operator. Don't start a new release until the stack is `UPDATE_ROLLBACK_COMPLETE`.
+
+---
+
+## Part A — Code changes (this worktree, branch `worktree-synth-feature-flags`)
+
+### Task 1: `definePortfolioApp()` and the check-only fixture in config
+
+**Files:**
+
+- Create: `infra/lib/portfolio-app.ts`
+- Modify: `infra/bin/app.ts` (everything after `const app = new App();` moves out, except the build-existence check)
+- Modify: `infra/lib/config.ts` (fixture constants, `synthFixture`, the `messageExpiration` comment at lines 24–26)
+- Modify: `infra/lib/portfolio-stack.ts` (marker metadata)
+- Create: `infra/test/fake-builds.ts` (move `fakeBuilds()` out of `portfolio-stack.test.ts:19-37`)
+- Modify: `infra/test/portfolio-stack.test.ts` (import `fakeBuilds`)
+- Create: `infra/test/portfolio-app.test.ts`
+
+**Interfaces:**
+
+- Produces (`config.ts`): `export const SYNTH_FIXTURE_CONTEXT = 'portfolio-synth-fixture'`, `export const SYNTH_FIXTURE_HOSTED_ZONE_ID = 'Z0123456789ABCDEFGHIJ'`, `export const SYNTH_FIXTURE_ACCOUNT = '000000000000'`. `PortfolioConfig.synthFixture?: boolean`.
+- Produces (`portfolio-app.ts`): `export function definePortfolioApp(app: App, builds: { siteDistPath: string; contactCodePath: string }): PortfolioStack`. It reads `PORTFOLIO_VALIDATION` and `PORTFOLIO_BOOTSTRAP_QUALIFIER` from `process.env`, and keeps the qualifier check, boundary, synthesizer, stack id and `Tags.of(app).add('project', 'portfolio')` exactly as `bin/app.ts` has them today. It doesn't load `.env` (that stays in `bin/app.ts`).
+- Produces (`test/fake-builds.ts`): `export function fakeBuilds(): { siteDistPath: string; contactCodePath: string }`, unchanged.
+
+- [ ] **Step 1: Write the failing tests** in `infra/test/portfolio-app.test.ts`. Use `vi.stubEnv` for `HOSTED_ZONE_ID`, `CDK_DEFAULT_ACCOUNT`, `PORTFOLIO_VALIDATION` and `PORTFOLIO_BOOTSTRAP_QUALIFIER` in each test, with `afterEach(() => vi.unstubAllEnvs())`. The context is `{ portfolio: <cdk.json context.portfolio> }`, read from `resolve(__dirname, '../cdk.json')`, plus each test's extras. Assemble with `app.synth().getStackByName(id)`.
+  - `it('synthesizes the production stack through the toolkit roles with the project tag')`: `HOSTED_ZONE_ID=ZREALZONE0000000000`, `CDK_DEFAULT_ACCOUNT=123456789012`. Expect `artifact.assumeRoleArn` to be `'arn:${AWS::Partition}:iam::123456789012:role/portfolio-portfolio-prepare-us-east-1'`, `artifact.tags` to equal `{ project: 'portfolio' }`, `artifact.environment` to be `'aws://123456789012/us-east-1'`, and `artifact.template.Metadata?.PortfolioSynthFixture` to be undefined.
+  - `it('still requires a hosted zone ID without the check-only context')`: `HOSTED_ZONE_ID=''`. Expect `definePortfolioApp` to throw `/hostedZoneId is required/`.
+  - `it('fills a missing hosted zone ID and marks the template in check-only synth')`: context `'portfolio-synth-fixture': 'true'`, `HOSTED_ZONE_ID=''`. Expect `loadConfig(app).domain?.hostedZoneId` to be `SYNTH_FIXTURE_HOSTED_ZONE_ID` and `template.Metadata.PortfolioSynthFixture` to be `true`. The `AWS::Route53::RecordSet` `HostedZoneId` is `'Z0123456789ABCDEFGHIJ'`.
+  - `it('pins the fixture account even when CDK_DEFAULT_ACCOUNT is set')`: fixture context, `CDK_DEFAULT_ACCOUNT=123456789012`. Expect `artifact.environment` to be `'aws://000000000000/us-east-1'`.
+  - `it('keeps a configured hosted zone ID in check-only synth')`: fixture context, `HOSTED_ZONE_ID=ZREALZONE0000000000`. Expect the record set `HostedZoneId` to be `'ZREALZONE0000000000'`.
+  - `it('treats only true as the check-only switch')`: context value `'false'`, then `'yes'`, with `HOSTED_ZONE_ID=''`. Both throw `/hostedZoneId is required/`.
+  - `it('builds the isolated validation stack with the portval qualifier')`: `PORTFOLIO_VALIDATION=true`, no zone. Expect stack id `PortfolioSecurityValidationStack`, no `AWS::Route53::RecordSet`, and `assumeRoleArn` ending in `role/portfolio-portval-prepare-us-east-1`.
+
+- [ ] **Step 2: Run them and see them fail**
+
+Run: `pnpm --filter @portfolio/infra exec vitest run test/portfolio-app.test.ts`
+Expected: FAIL, cannot resolve `../lib/portfolio-app`.
+
+- [ ] **Step 3: Implement**
+  - `config.ts`: `synthFixture = [true, 'true'].includes(app.node.tryGetContext(SYNTH_FIXTURE_CONTEXT))`. `account: synthFixture ? SYNTH_FIXTURE_ACCOUNT : env.CDK_DEFAULT_ACCOUNT`. `hostedZoneId: env.HOSTED_ZONE_ID || ctx.domain.hostedZoneId || (synthFixture ? SYNTH_FIXTURE_HOSTED_ZONE_ID : '')`. Return `synthFixture`. Replace the two conflicting JSDoc blocks on `messageExpiration` (lines 24–25) with one: `/** Expire contact messages under messages/ after 180 days and noncurrent versions after 7 (default on; PORTFOLIO_MESSAGE_EXPIRATION=false keeps them). */`. Document the three constants: "check-only synth (`pnpm check`); never in a release, see verifyRelease".
+  - `portfolio-stack.ts`: when `config.synthFixture`, set `this.templateOptions.metadata = { ...this.templateOptions.metadata, PortfolioSynthFixture: true }`.
+  - `portfolio-app.ts` and `bin/app.ts` as in Interfaces. `bin/app.ts` keeps the `.env` load, the `repoRoot` paths and the missing-build error, then calls `definePortfolioApp(app, { siteDistPath, contactCodePath })`.
+
+- [ ] **Step 4: Run them and see them pass**
+
+Run: `pnpm --filter @portfolio/infra test`
+Expected: PASS, 35 tests (28 + 7).
+
+- [ ] **Step 5: The strict synth still works (local)**
+
+Run: `HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ CDK_DEFAULT_ACCOUNT=000000000000 pnpm synth`
+Expected: success, with no `PortfolioSynthFixture` in `infra/cdk.out/PortfolioStack.template.json`. Byte equality with `main`'s template is checked in Task 3 Step 4, once the diff tool exists.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add infra/lib/portfolio-app.ts infra/bin/app.ts infra/lib/config.ts infra/lib/portfolio-stack.ts infra/test/fake-builds.ts infra/test/portfolio-stack.test.ts infra/test/portfolio-app.test.ts
+git commit -m "refactor(infra): define the app in lib and add a check-only synth fixture"
+```
+
+### Task 2: `pnpm check` uses `synth:check`; releases stay strict and refuse fixtures
+
+**Files:**
+
+- Modify: `infra/package.json` (add `"synth:check": "cdk synth --quiet --output cdk.check.out --context portfolio-synth-fixture=true"`)
+- Modify: `turbo.json` (add `@portfolio/infra#synth:check`: same `dependsOn` and `env` as `@portfolio/infra#synth`, `outputs: ["cdk.check.out/**"]`)
+- Modify: `package.json` (`check` runs `turbo run typecheck test build synth:check`; add `"synth:check": "turbo run synth:check"`)
+- Modify: `.gitignore`, `.prettierignore` (`**/cdk.check.out`), `.oxlintrc.json` (`"**/cdk.check.out/**"`)
+- Modify: `.github/workflows/ci.yml` (remove the `env:` block with `CDK_DEFAULT_ACCOUNT` and `HOSTED_ZONE_ID` from "Check repository")
+- Modify: `.github/workflows/deploy.yml` (add `- run: pnpm synth` between `- run: pnpm check` and "Package and fingerprint the release assembly")
+- Modify: `scripts/release-assembly.mjs` (`verifyRelease`, after the transform check)
+- Modify: `scripts/deploy-assembly.test.mjs`, `scripts/deploy-workflow.test.mjs`
+- Modify: `README.md` (Development table rows for `pnpm synth` and `pnpm check`; new row `pnpm synth:check`), `.env.example` (`HOSTED_ZONE_ID` comment), `ROADMAP.md` (#16 ✅)
+
+**Interfaces:**
+
+- Consumes: Task 1's context key, fixture zone and marker.
+- Produces: `verifyRelease` throws `Error('Release assembly was synthesized by the check-only fixture target.')` when `template.Metadata?.PortfolioSynthFixture` is truthy or the serialized template contains `Z0123456789ABCDEFGHIJ`. Keep the constant in the script with a comment pointing at `SYNTH_FIXTURE_HOSTED_ZONE_ID`.
+
+- [ ] **Step 1: Write the failing tests**
+  - `deploy-assembly.test.mjs`, `test('refuses assemblies synthesized by the check-only fixture target')`: build `fixture(t)`, overwrite `source/stack.template.json` with `{ Metadata: { PortfolioSynthFixture: true }, Resources: {} }`, `createRelease`, then `assert.throws(() => verifyRelease(release, expected), /check-only fixture/)`. Repeat with a fresh fixture whose template is `{ Resources: { R: { Type: 'AWS::Route53::RecordSet', Properties: { HostedZoneId: 'Z0123456789ABCDEFGHIJ' } } } }`.
+  - `deploy-workflow.test.mjs`, `test('pnpm check synthesizes only the check-only target, and CI needs no synth settings')`: the root `package.json` `scripts.check` matches `/\bsynth:check\b/` and doesn't match `/\bsynth(?!:)\b/`. `infra/package.json` `scripts['synth:check']` contains `--context portfolio-synth-fixture=true` and `--output cdk.check.out`. `scripts.synth` doesn't match `/fixture/`. `ci.yml` doesn't match `/HOSTED_ZONE_ID|CDK_DEFAULT_ACCOUNT/`.
+  - `deploy-workflow.test.mjs`, `test('release builds package a strict synth, never check-only output')`: in `deploy.yml`, `indexOf('run: pnpm check') < indexOf('run: pnpm synth\n')` (allow `\r\n`) `< indexOf('release-assembly.mjs create infra/cdk.out')`, and the source doesn't match `/synth-fixture|synth:check|cdk\.check\.out/`.
+
+- [ ] **Step 2: Run them and see them fail**
+
+Run: `pnpm test:tools`
+Expected: the three new tests FAIL, and the other 35 pass.
+
+- [ ] **Step 3: Implement** the file changes listed above. README: `pnpm synth` "Strict synth to `infra/cdk.out` (the release input); needs `HOSTED_ZONE_ID` when a domain is configured". `pnpm check` "… synth via `synth:check`: fixture zone and account, output `infra/cdk.check.out`; releases refuse it". `.env.example`: `# Needed by pnpm synth for the custom domain. pnpm check uses a fixture when empty.`
+
+- [ ] **Step 4: Run them and see them pass, then the settings-free check**
+
+```sh
+pnpm test:tools                                                   # 38 pass
+env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check           # passes; no .env in the worktree
+grep -c PortfolioSynthFixture infra/cdk.check.out/PortfolioStack.template.json   # 1
+env -u HOSTED_ZONE_ID pnpm synth; echo "exit=$?"                  # exit=1, "domain.hostedZoneId is required"
+HOSTED_ZONE_ID=ZREALZONE0000000000 CDK_DEFAULT_ACCOUNT=123456789012 pnpm synth
+grep -c PortfolioSynthFixture infra/cdk.out/PortfolioStack.template.json         # 0
+```
+
+Known failure: if Turbo replays a cached `synth:check` that is missing `cdk.check.out`, the `outputs` glob is wrong. Fix `turbo.json`, don't add `--force` to scripts.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add infra/package.json turbo.json package.json .gitignore .prettierignore .oxlintrc.json .github/workflows/ci.yml .github/workflows/deploy.yml scripts/release-assembly.mjs scripts/deploy-assembly.test.mjs scripts/deploy-workflow.test.mjs README.md .env.example ROADMAP.md
+git commit -m "build: run a settings-free check-only synth and keep release synth strict"
+```
+
+### Task 3: Template-diff tool and the flag-decision harness (no flag changes)
+
+**Files:**
+
+- Create: `infra/scripts/template-diff.ts`, `infra/test/template-diff.test.ts`
+- Create: `infra/test/flag-decisions.ts`, `infra/test/feature-flags.test.ts`
+- Modify: `infra/tsconfig.json` (`"include": ["bin", "lib", "scripts", "test"]`)
+
+**Interfaces:**
+
+- Produces (`scripts/template-diff.ts`): `export interface TemplateChange { op: '+' | '-' | '~'; path: string; before?: unknown; after?: unknown }`, `export function templateDiff(before: unknown, after: unknown): TemplateChange[]`, `export function formatChange(change: TemplateChange): string` (returns `` `${op} ${path}` ``). Plain objects recurse. Arrays and scalars compare as whole values (one `~` at the array's path). Paths are JSON Pointers: `/`-joined, with `~` escaped as `~0` and `/` as `~1`. Results are sorted by path. CLI (`tsx scripts/template-diff.ts <before.json> <after.json>`): prints `No changes.`, or for each change `formatChange(c)` followed by indented `before:`/`after:` JSON. Always exits 0 on valid input.
+- Produces (`test/flag-decisions.ts`): `export type FlagBatch = 'core' | 'used-modules' | 'unused-modules' | 'partition-literals'`. `export const FLAG_BATCHES: Record<FlagBatch, string[]>` (all empty in this task). `export const REJECTED_FLAGS: Record<string, { value: false; reason: string }>` (empty). `export const EXPECTED_CHANGES: Record<FlagBatch | 'rejected', string[]>` (all `[]`). `export function decidedValue(flag: string): unknown` returns `REJECTED_FLAGS[flag].value` or `CURRENTLY_RECOMMENDED_FLAGS[flag]`.
+- Produces (`feature-flags.test.ts`): `synthPortfolio(context: Record<string, unknown>, validation: boolean): { template: unknown; tags: Record<string, string> }`. It uses `definePortfolioApp(new App({ context: { ...context, 'portfolio-synth-fixture': 'true' }, analyticsReporting: true }), fakeBuilds())`, with `vi.stubEnv('PORTFOLIO_VALIDATION', String(validation))`.
+
+- [ ] **Step 1: Write the failing tests**
+  - `template-diff.test.ts`: `it('reports added, removed and changed paths')` with `{a:1,b:{c:2}}` → `{b:{c:3},d:4}` gives `['- /a', '~ /b/c', '+ /d']`. `it('treats arrays as whole values')`: `{s:[1,2]}` → `{s:[2,1]}` gives `['~ /s']`. `it('escapes keys as JSON Pointer')`: key `'@aws-cdk/core:x'` gives the path `/@aws-cdk~1core:x`. `it('returns nothing for equal documents')`.
+  - `feature-flags.test.ts`. Use `cdkContext`, the parsed `infra/cdk.json` `context`.
+    - `it('decides each flag at most once, and only flags aws-cdk-lib recommends')`: the batch lists and the `REJECTED_FLAGS` keys don't overlap, and each is a key of `CURRENTLY_RECOMMENDED_FLAGS`.
+    - `it('configures every decided flag in cdk.json at its decided value')`.
+    - `it('leaves undecided recommended flags unconfigured')`.
+    - `it.each` over every `FlagBatch` plus `'rejected'`, × `[false, true]` validation: `'%s batch changes the template exactly as reviewed (validation=%s)'`. `formatChange` over `templateDiff(synthPortfolio(withoutBatch, v).template, synthPortfolio(cdkContext, v).template)` equals `EXPECTED_CHANGES[batch]`, where `withoutBatch` is `cdkContext` minus the batch's keys.
+    - `it('keeps the project tag on the stack')`: `tags` equals `{ project: 'portfolio' }` in both configs.
+
+- [ ] **Step 2: Run them and see them fail**
+
+Run: `pnpm --filter @portfolio/infra exec vitest run test/template-diff.test.ts test/feature-flags.test.ts`
+Expected: FAIL, cannot resolve `../scripts/template-diff`.
+
+- [ ] **Step 3: Implement** the three modules as in Interfaces.
+
+- [ ] **Step 4: Run them and see them pass, then the refactor parity check from Task 1**
+
+Run: `pnpm --filter @portfolio/infra test`
+Expected: PASS (35 from Task 1, plus 4 diff tests and the harness tests).
+
+The parity check: `git diff main --stat -- infra/cdk.json` is empty at this point. Compare the strict template from `main`'s build with this branch's. To get `main`'s template, synthesize it once in a temporary detached worktree in the scratch directory (`git worktree add "$TMPDIR/main-wt" main && cd "$TMPDIR/main-wt" && pnpm install --frozen-lockfile --prefer-offline && HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ CDK_DEFAULT_ACCOUNT=000000000000 pnpm synth`). Then run `pnpm --filter @portfolio/infra exec tsx scripts/template-diff.ts "$TMPDIR/main-wt/infra/cdk.out/PortfolioStack.template.json" "$PWD/infra/cdk.out/PortfolioStack.template.json"` after the same strict synth here.
+Expected: `No changes.` Remove the temporary worktree afterwards with `git worktree remove "$TMPDIR/main-wt"`.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add infra/scripts/template-diff.ts infra/test/template-diff.test.ts infra/test/flag-decisions.ts infra/test/feature-flags.test.ts infra/tsconfig.json
+git commit -m "test(infra): pin feature-flag template changes per batch"
+```
+
+### Batch procedure (Tasks 4–7)
+
+Each batch task follows these steps. The agent runs all of them locally; none needs credentials.
+
+1. **Before snapshot** (real builds, both configs):
+
+```sh
+pnpm synth:check && cp infra/cdk.check.out/PortfolioStack.template.json "$TMPDIR/before.prod.json" && cp infra/cdk.check.out/manifest.json "$TMPDIR/before.prod.manifest.json"
+PORTFOLIO_VALIDATION=true pnpm synth:check && cp infra/cdk.check.out/PortfolioSecurityValidationStack.template.json "$TMPDIR/before.val.json"
+```
+
+2. **Failing test:** add the batch's flags to `FLAG_BATCHES[<batch>]` (and any rejections to `REJECTED_FLAGS`) and its `EXPECTED_CHANGES`. Run `pnpm --filter @portfolio/infra test`. Expected: FAIL in "configures every decided flag in cdk.json at its decided value".
+3. **Edit `infra/cdk.json`:** add each flag at `decidedValue(flag)`, keeping the existing keys first.
+4. **Tests pass:** run `pnpm --filter @portfolio/infra test`.
+5. **After snapshot and diff:**
+
+```sh
+pnpm synth:check
+pnpm --filter @portfolio/infra exec tsx scripts/template-diff.ts "$TMPDIR/before.prod.json" "$PWD/infra/cdk.check.out/PortfolioStack.template.json"
+pnpm --filter @portfolio/infra exec tsx scripts/template-diff.ts "$TMPDIR/before.prod.manifest.json" "$PWD/infra/cdk.check.out/manifest.json"
+PORTFOLIO_VALIDATION=true pnpm synth:check
+pnpm --filter @portfolio/infra exec tsx scripts/template-diff.ts "$TMPDIR/before.val.json" "$PWD/infra/cdk.check.out/PortfolioSecurityValidationStack.template.json"
+```
+
+Expected: both template diffs print exactly the batch's `EXPECTED_CHANGES`, or `No changes.` for an empty list. The manifest diff only shows `/artifacts/aws-cdk-lib~1feature-flag-report/…` paths, plus `stackTemplateAssetObjectUrl` and the template asset key when the template changed. Anything else means stop and follow the protocol.
+
+6. **CLI cross-check:** `pnpm --filter @portfolio/infra exec cdk flags --unstable=flags -c portfolio-synth-fixture=true | grep -c '<unset>'` must print the task's expected count.
+7. **Gate and commit:** `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check`, then commit `infra/cdk.json` and `infra/test/flag-decisions.ts` (and any code the task names).
+
+### Task 4: Batch 1a, core flags (zero template change)
+
+**Files:** `infra/cdk.json`, `infra/test/flag-decisions.ts`, `infra/lib/portfolio-app.ts` (stack `tags`)
+
+- `FLAG_BATCHES.core`: `@aws-cdk/core:annotationsInValidationReport`, `@aws-cdk/core:aspectPrioritiesMutating`, `@aws-cdk/core:cfnIncludeRejectComplexResourceUpdateCreatePolicyIntrinsics`, `@aws-cdk/core:defaultCrossStackReferences` (`"weak"`), `@aws-cdk/core:explicitStackTags`, `@aws-cdk/core:includePrefixInUniqueNameGeneration`, `@aws-cdk/core:target-partitions` (`["aws","aws-cn"]`), `@aws-cdk/core:validateAgainstDefaultRules`, `@aws-cdk/core:validateSnapshotRemovalPolicy`. `EXPECTED_CHANGES.core = []`.
+- `REJECTED_FLAGS['@aws-cdk/core:enableAdditionalMetadataCollection'] = { value: false, reason: 'Expands CDK usage telemetry; no functional benefit; would modify CDKMetadata in every release.' }` (open question 3).
+- Code: in `definePortfolioApp`, pass `tags: { project: 'portfolio' }` to `PortfolioStack` and keep `Tags.of(app).add('project', 'portfolio')` for resources. Without it, "keeps the project tag on the stack" fails as soon as `explicitStackTags` is on. That's the intended red step.
+- Step 6 expected `<unset>` count: **72**.
+- Known failure: `validateAgainstDefaultRules` makes CloudFormation rule findings synth errors. If synth fails, paste the finding. Fix the resource, not the flag. If it's a false positive, raise it as a new open question.
+- Commit: `feat(infra): adopt the core CDK feature flags with explicit stack tags`
+
+### Task 5: Batch 1b, flags for modules this stack uses or #10 will use (zero template change)
+
+**Files:** `infra/cdk.json`, `infra/test/flag-decisions.ts`
+
+- `FLAG_BATCHES['used-modules']`: `@aws-cdk/aws-cloudfront:defaultFunctionRuntimeV2_0`, `@aws-cdk/aws-cloudfront:defaultViewerProtocolPolicyRedirectToHttps`, `@aws-cdk/aws-cloudwatch-actions:changeLambdaPermissionLogicalIdForLambdaAction`, `@aws-cdk/aws-iam:importedRoleStackSafeDefaultPolicyName`, `@aws-cdk/aws-iam:importedUserAndGroupStackSafeDefaultPolicyName`, `@aws-cdk/aws-iam:oidcRejectUnauthorizedConnections`, `@aws-cdk/aws-lambda:createNewPoliciesWithAddToRolePolicy` (`false`), `@aws-cdk/aws-route53-targets:userPoolDomainNameMethodWithoutCustomResource`, `@aws-cdk/aws-s3:keepNotificationInImportedBucket` (`false`), `@aws-cdk/aws-s3:publicAccessBlockedByDefault`, `@aws-cdk/aws-s3:serverAccessLogsUseBucketPolicy`, `@aws-cdk/aws-s3:setUniqueReplicationRoleName`, `@aws-cdk/aws-sns-subscriptions:restrictSqsDescryption`. `EXPECTED_CHANGES['used-modules'] = []`.
+- `REJECTED_FLAGS['@aws-cdk/aws-lambda:useCdkManagedLogGroup'] = { value: false, reason: 'Adds /aws/lambda/<BucketDeployment fn> log group: already exists, and outside the execution policy\'s ${AppStackName}-* log-group scope.' }` (open question 5). `EXPECTED_CHANGES.rejected = []`.
+- Step 6 expected `<unset>` count: **60**.
+- Commit: `feat(infra): adopt CDK feature flags for the modules the stack uses`
+
+### Task 6: Batch 1c, flags for modules the stack doesn't use (zero template change)
+
+**Files:** `infra/cdk.json`, `infra/test/flag-decisions.ts`
+
+- `FLAG_BATCHES['unused-modules']`, all `true` except the two marked: `@aws-cdk-containers/ecs-service-extensions:enableDefaultLogDriver`, `@aws-cdk/aws-apigateway:authorizerChangeDeploymentLogicalId`, `@aws-cdk/aws-apigateway:disableCloudWatchRole`, `@aws-cdk/aws-apigateway:logGroupDestinationArnWithoutWildcard`, `@aws-cdk/aws-apigateway:requestValidatorUniqueId`, `@aws-cdk/aws-appsync:appSyncGraphQLAPIScopeLambdaPermission`, `@aws-cdk/aws-appsync:useArnForSourceApiAssociationIdentifier`, `@aws-cdk/aws-autoscaling:generateLaunchTemplateInsteadOfLaunchConfig`, `@aws-cdk/aws-batch:defaultToAL2023`, `@aws-cdk/aws-codedeploy:removeAlarmsFromDeploymentGroup`, `@aws-cdk/aws-codepipeline-actions:useNewDefaultBranchForCodeCommitSource`, `@aws-cdk/aws-codepipeline:crossAccountKeyAliasStackSafeResourceName`, `@aws-cdk/aws-codepipeline:crossAccountKeysDefaultValueToFalse`, `@aws-cdk/aws-codepipeline:defaultPipelineTypeToV2`, `@aws-cdk/aws-dynamodb:resourcePolicyPerReplica`, `@aws-cdk/aws-dynamodb:retainTableReplica`, `@aws-cdk/aws-ec2:bastionHostUseAmazonLinux2023ByDefault`, `@aws-cdk/aws-ec2:ebsDefaultGp3Volume`, `@aws-cdk/aws-ec2:ec2SumTImeoutEnabled`, `@aws-cdk/aws-ec2:launchTemplateDefaultUserData`, `@aws-cdk/aws-ec2:requirePrivateSubnetsForEgressOnlyInternetGateway`, `@aws-cdk/aws-ec2:restrictDefaultSecurityGroup`, `@aws-cdk/aws-ec2:uniqueImdsv2TemplateName`, `@aws-cdk/aws-ecs-patterns:secGroupsDisablesImplicitOpenListener`, `@aws-cdk/aws-ecs-patterns:uniqueTargetGroupId`, `@aws-cdk/aws-ecs:arnFormatIncludesClusterName`, `@aws-cdk/aws-ecs:disableExplicitDeploymentControllerForCircuitBreaker`, `@aws-cdk/aws-ecs:reduceEc2FargateCloudWatchPermissions`, `@aws-cdk/aws-ecs:removeDefaultDeploymentAlarm`, `@aws-cdk/aws-ecs:removeEmptyLoadBalancers`, `@aws-cdk/aws-efs:denyAnonymousAccess`, `@aws-cdk/aws-efs:mountTargetOrderInsensitiveLogicalId`, `@aws-cdk/aws-eks:defaultToAL2023`, `@aws-cdk/aws-eks:nodegroupNameAttribute`, `@aws-cdk/aws-eks:useNativeOidcProvider`, `@aws-cdk/aws-elasticloadbalancingV2:albDualstackWithoutPublicIpv4SecurityGroupRulesDefault`, `@aws-cdk/aws-elasticloadbalancingv2:networkLoadBalancerWithSecurityGroupByDefault`, `@aws-cdk/aws-elasticloadbalancingv2:usePostQuantumTlsPolicy`, `@aws-cdk/aws-events:eventsTargetQueueSameAccount`, `@aws-cdk/aws-events:requireEventBusPolicySid`, `@aws-cdk/aws-kms:aliasNameRef`, `@aws-cdk/aws-kms:applyImportedAliasPermissionsToPrincipal`, `@aws-cdk/aws-kms:reduceCrossAccountRegionPolicyScope`, `@aws-cdk/aws-lambda-nodejs:sdkV3ExcludeSmithyPackages`, `@aws-cdk/aws-lambda-nodejs:useLatestRuntimeVersion`, `@aws-cdk/aws-opensearchservice:enableOpensearchMultiAzWithStandby`, `@aws-cdk/aws-rds:auroraClusterChangeScopeOfInstanceParameterGroupWithEachParameters`, `@aws-cdk/aws-rds:databaseProxyUniqueResourceName`, `@aws-cdk/aws-rds:preventRenderingDeprecatedCredentials`, `@aws-cdk/aws-rds:setCorrectValueForDatabaseInstanceReadReplicaInstanceResourceId`, `@aws-cdk/aws-redshift:columnId`, `@aws-cdk/aws-route53-patterns:useDistribution`, `@aws-cdk/aws-route53-patters:useCertificate`, `@aws-cdk/aws-secretsmanager:useAttachedSecretResourcePolicyForSecretTargetAttachments`, `@aws-cdk/aws-signer:signingProfileNamePassedToCfn`, `@aws-cdk/aws-stepfunctions-tasks:enableEmrServicePolicyV2`, `@aws-cdk/aws-stepfunctions-tasks:fixRunEcsTaskPolicy`, `@aws-cdk/aws-stepfunctions:useDistributedMapResultWriterV2`, `@aws-cdk/custom-resources:logApiResponseDataPropertyTrueDefault` (`false`), `@aws-cdk/customresources:installLatestAwsSdkDefault` (`false`), `@aws-cdk/s3-notifications:addS3TrustKeyPolicyForSnsSubscriptions`. That's 61. `EXPECTED_CHANGES['unused-modules'] = []`.
+- Step 6 expected `<unset>` count: **1** (`enablePartitionLiterals`).
+- Commit: `feat(infra): adopt CDK feature flags for modules the stack doesn't use`
+
+**After Task 6:** Batches 1a–1c can merge as one PR (with Tasks 1–3) with no release: the deployed template is unchanged. Record this in the PR description, together with the Step 5 outputs.
+
+### Task 7: Batch 2, partition literals (template change; released alone via Part B)
+
+**Precondition:** open question 4 is answered "adopt". If it's "reject", add the flag to `REJECTED_FLAGS` (value `false`, with the reason) instead. The expected changes are then `[]`, there's no release, and Part B is skipped.
+
+**Files:** `infra/cdk.json`, `infra/test/flag-decisions.ts`, `infra/test/feature-flags.test.ts`, `README.md`, `ROADMAP.md`
+
+- `FLAG_BATCHES['partition-literals'] = ['@aws-cdk/core:enablePartitionLiterals']`.
+- `EXPECTED_CHANGES['partition-literals']` (same in both configs, on today's stack):
+  - `~ /Resources/ContactFunctionServiceRole191540C4/Properties/PermissionsBoundary`
+  - `~ /Resources/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265/Properties/PermissionsBoundary`
+  - `~ /Resources/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRoleDefaultPolicy88902FDF/Properties/PolicyDocument/Statement`
+- New test: `it('leaves no recommended flag undecided')`. Every key of `CURRENTLY_RECOMMENDED_FLAGS` is in a batch or in `REJECTED_FLAGS`.
+- In the Step 5 diff, each `after:` value must equal the `before:` value with `{"Fn::Join":["",["arn:",{"Ref":"AWS::Partition"},…]]}` resolved to `arn:aws…`, and no other text changed. The agent checks this by eye on the printed JSON and quotes the three before/after pairs in the PR description.
+- If #10 has merged first, the diff will also list its ARNs (for example the SNS topic policy's `aws:SourceArn`). Stop: show the operator the extra lines, and only add them to `EXPECTED_CHANGES` after explicit approval.
+- Docs: README gets a short "CDK feature flags" note under Notes & decisions: decisions live in `infra/test/flag-decisions.ts`, a new recommended flag fails `pnpm check` until it's decided, and the batch procedure is in this plan. ROADMAP #17 is ✅ after Part B (or after this task if rejected).
+- Step 6 expected `<unset>` count: **0**. The only rows `cdk flags` still lists are the two rejected flags (User `false`).
+- Commit: `feat(infra): adopt CDK partition literals (template change, release alone)`
+
+---
+
+## Part B — Release Batch 2 (operator runs and pastes results back; agent validates)
+
+Run this only if Task 7 adopted the flag, its PR merged, and `main` has no other unreleased infra change. The agent checks the last condition from the pasted change set in B3. Each step lists **Operator commands**, **What to paste**, the **Agent check** and **Known failure modes**. Steps marked GATE need an explicit "GO" from the operator after the agent's check passes.
+
+### B0: Pre-flight (read-only, admin)
+
+**Operator commands:**
+
+```sh
+aws cloudformation describe-stacks --stack-name PortfolioStack --profile admin --region us-east-1 \
+  --query 'Stacks[0].[StackStatus,LastUpdatedTime]' --output text
+aws cloudformation describe-stacks --stack-name PortfolioToolkit --profile admin --region us-east-1 \
+  --query "Stacks[0].Parameters[?ParameterKey=='FreezeAssets'].ParameterValue" --output text
+for t in AWS::IAM::Role AWS::IAM::Policy; do
+  aws cloudformation describe-type --type RESOURCE --type-name "$t" --profile admin --region us-east-1 --query Schema --output text \
+    | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(process.argv[1],JSON.stringify(j.handlers?.update?.permissions??null))})" "$t"
+done
+```
+
+**Paste:** all output.
+
+**Agent check:** the stack is `UPDATE_COMPLETE` or `CREATE_COMPLETE`, and `FreezeAssets` is `false`. Compare each update-handler action with `portfolio-execution-policy.json` (`BoundedWorkloadRoles`, `WorkloadRolePolicies`, `LambdaBasicLoggingPolicy`). The resolved property values don't change, so the handlers should only read and re-put. List any handler action the policy lacks, and assess whether an identical-value update would call it. If it plausibly could, and that includes `iam:DeleteRolePermissionsBoundary`: **STOP**, and switch to rejecting the flag. A failed update's rollback would make the same call and end in `UPDATE_ROLLBACK_FAILED`.
+
+### B1: Build the release
+
+**Operator commands:** README › Releasing step 1, unchanged:
+
+```sh
+gh workflow run deploy.yml --ref main -f target=production -f origin-stage=signed -f expire-messages=true
+sleep 10
+run_id=$(gh run list --workflow deploy.yml --limit 1 --json databaseId -q '.[0].databaseId')
+gh run watch "$run_id" --exit-status
+commit=$(gh run view "$run_id" --json headSha -q .headSha)
+assembly_sha256=$(gh run view "$run_id" --log | grep -o 'Assembly SHA-256: [a-f0-9]\{64\}' | head -1 | cut -d' ' -f3)
+release_dir=~/portfolio-releases/$run_id
+gh run download "$run_id" -n "portfolio-assembly-$commit" -D "$release_dir"
+echo "$run_id $commit $assembly_sha256 $release_dir"
+grep -c PortfolioSynthFixture "$release_dir"/assembly/PortfolioStack.template.json
+```
+
+**Paste:** the `echo` line, the `grep -c` result and the `gh run watch` tail.
+
+**Agent check:** `commit` is the Task 7 merge commit on `main`, the run succeeded, and `grep -c` printed `0`.
+**Known failure modes:** the workflow fails at `pnpm synth` with `hostedZoneId is required` (the `HOSTED_ZONE_ID` repository variable is missing): set it with `gh variable set`, and don't change code. It fails at "Package and fingerprint" with `check-only fixture`: a fixture got into strict synth, so stop and debug Task 2.
+
+### B2: Prepare the change set (prepare profile)
+
+**Operator commands:** README › Releasing step 2:
+
+```sh
+eval "$(aws configure export-credentials --profile portfolio-prepare --format env)"
+pnpm release:prepare "$release_dir" "$commit" "$run_id" "$assembly_sha256"; echo "exit=$?"
+unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION
+```
+
+**Paste:** the full output, including `Prepared change set: <arn>` and `exit=`. Then set `change_set_arn=<arn>`.
+**Agent check:** `exit=0`. The `current credentials could not be used to assume … Proceeding anyway` and `Bootstrap stack outdated` notices are expected (README troubleshooting table). `exit=2` (SES identity) means STOP.
+
+### B3: Change-set review (GATE)
+
+**Operator commands:**
+
+```sh
+aws cloudformation describe-change-set --change-set-name "$change_set_arn" --profile portfolio-execute --region us-east-1 \
+  --output json --query '{Status:Status,ExecutionStatus:ExecutionStatus,Changes:Changes}' > "$release_dir/change-set.json"
+cat "$release_dir/change-set.json"
+```
+
+**Paste:** the whole JSON.
+
+**Agent check:** save it to the scratchpad, then list the rows:
+
+```sh
+node -e "const c=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));console.log(c.Status,c.ExecutionStatus);for(const {ResourceChange:r} of c.Changes)console.log([r.Action,r.ResourceType,r.LogicalResourceId,r.Replacement,(r.Details||[]).map(d=>d.Target.Attribute+':'+(d.Target.Name||'')+':'+d.Target.RequiresRecreation).join(',')].join(' '))" change-set.json
+```
+
+Expected: `CREATE_COMPLETE AVAILABLE` and exactly three rows, in any order:
+
+- `Modify AWS::IAM::Role ContactFunctionServiceRole191540C4 False Properties:PermissionsBoundary:Never`
+- `Modify AWS::IAM::Role CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265 False Properties:PermissionsBoundary:Never`
+- `Modify AWS::IAM::Policy CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRoleDefaultPolicy88902FDF False Properties:PolicyDocument:Never`
+
+Any other row means STOP and classify it per the protocol:
+
+- `Custom::CDKBucketDeployment`, `AWS::Lambda::*` or `AWS::CloudFront::*` rows mean `main` carries other unreleased changes.
+- An `AWS::CDK::Metadata` row means `aws-cdk-lib` changed since the last release.
+- Any `Replacement` other than `False`, any `Remove`/`Add`/`Import`, or a missing row are all stops.
+
+The agent then asks the operator for GO.
+
+### B4: Freeze and verify assets (GATE)
+
+**Operator commands** (admin). These use the live toolkit template, so a `toolkit.mjs` change on `main` that isn't deployed yet (#11–#13) can't ride along:
+
+```sh
+aws cloudformation get-template --stack-name PortfolioToolkit --profile admin --region us-east-1 \
+  --query TemplateBody --output json > "$TMPDIR/toolkit-live.json"
+aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$TMPDIR/toolkit-live.json" \
+  --capabilities CAPABILITY_NAMED_IAM --parameter-overrides FreezeAssets=true --profile admin --region us-east-1
+AWS_PROFILE=admin pnpm release:verify "$release_dir" "$commit" "$run_id" "$assembly_sha256" "$change_set_arn"; echo "exit=$?"
+```
+
+**Paste:** all output.
+**Agent check:** the deploy prints `Successfully created/updated stack - PortfolioToolkit`, and verify prints `Verified … frozen objects … change-set asset references for <arn>` with `exit=0`. Anything else means don't execute: unfreeze (B7 command) and prepare a fresh release. The agent asks for GO.
+
+### B5: Execute (execute profile)
+
+**Operator commands:**
+
+```sh
+export AWS_PROFILE=portfolio-execute AWS_REGION=us-east-1
+aws cloudformation describe-change-set --change-set-name "$change_set_arn" --output table \
+  --query 'Changes[].ResourceChange.[Action,ResourceType,LogicalResourceId,Replacement]'
+aws cloudformation execute-change-set --change-set-name "$change_set_arn"
+aws cloudformation wait stack-update-complete --stack-name PortfolioStack; echo "exit=$?"
+unset AWS_PROFILE AWS_REGION
+```
+
+**Paste:** all output.
+**Agent check:** the table matches B3, and `exit=0`.
+**Known failure modes:** if `wait` fails, paste the README step 3 failed-events query output (`describe-stack-events … --profile admin`).
+
+- `cdk-portfolio-cfn-exec-role … is not authorized to perform: iam:<Action>` means the IAM handler needs an action the scoped policy doesn't allow. Check whether the stack reached `UPDATE_ROLLBACK_COMPLETE`. Don't widen the policy: revert the flag (protocol step 6) and release again.
+- `UPDATE_ROLLBACK_FAILED`: protocol step 7.
+
+### B6: Verify (admin, read-only, then the smoke checks)
+
+**Operator commands:**
+
+```sh
+for id in ContactFunctionServiceRole191540C4 CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265; do
+  role=$(aws cloudformation describe-stack-resource --stack-name PortfolioStack --logical-resource-id "$id" --profile admin --region us-east-1 \
+    --query StackResourceDetail.PhysicalResourceId --output text)
+  aws iam get-role --role-name "$role" --profile admin --query 'Role.PermissionsBoundary.PermissionsBoundaryArn' --output text
+done
+```
+
+Then run the README › Releasing step 4 checks (`curl` the site, the IAM-only function URL returns `403`) and send one message through the live contact form.
+
+**Paste:** all output and whether exactly one owner email arrived.
+**Agent check:** both roles print `arn:aws:iam::<account>:policy/portfolio-portfolio-workload-boundary`, the site returns `200 …/about`, the function URL `403`, and exactly one email arrived.
+
+### B7: Reopen publication (admin)
+
+```sh
+aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$TMPDIR/toolkit-live.json" \
+  --capabilities CAPABILITY_NAMED_IAM --parameter-overrides FreezeAssets=false --profile admin --region us-east-1
+```
+
+**Paste:** the output. **Agent check:** `Successfully created/updated stack - PortfolioToolkit`. Then record the run ID, commit, assembly SHA-256 and change-set ARN in the PR or ROADMAP #17 entry, and mark #17 ✅.
+
+**Rollback after a successful execute:** if B6 fails, follow protocol step 6 (revert the flag via a PR) and repeat B1–B7. The expected B3 rows are then the same three, in reverse.
+
+---
+
+## Repo facts that refine the roadmap
+
+- `cdk flags` lists 82 unconfigured flags, as the ROADMAP says, but `aws-cdk-lib` 2.278.0 recommends 86 that `cdk.json` doesn't set. The CLI hides four whose recommended value (`false`) is already the default. This plan decides all 86.
+- The existing infra tests construct `new App()` without the `cdk.json` context, so no current test has ever exercised the configured flags. Task 3's harness is the first one that does.
+- `cdk.json` still sets `@aws-cdk/aws-cloudfront:defaultSecurityPolicyTLSv1.2_2021`, a v1-era flag that is no longer in the recommended set (v2 already behaves as `true`). It's harmless and left alone.
+- Taking every recommended value blindly would break a release: `useCdkManagedLogGroup` adds a log group that already exists and that the execution policy doesn't allow.
+- Only the production release path needs `HOSTED_ZONE_ID`. The validation target synthesizes with `domain: null`, and `deploy.yml` already refuses a production build without it.
