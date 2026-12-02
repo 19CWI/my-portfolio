@@ -27,7 +27,7 @@ import { MAILER, MESSAGE_STORE } from './ports';
       inject: [CONTACT_CONFIG],
       useFactory: (config: ContactConfig) =>
         config.mode === 'aws'
-          ? new SesMailer(new SESv2Client({}), config.senderEmail)
+          ? new SesMailer(new SESv2Client({}), config.senderEmail, config.sesConfigurationSet)
           : new ConsoleMailer(),
     },
   ],
