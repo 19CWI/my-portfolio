@@ -43,7 +43,8 @@ export function loadConfig(app: App): PortfolioConfig {
   }
   return {
     account: env.CDK_DEFAULT_ACCOUNT,
-    region: env.CDK_DEFAULT_REGION || ctx.region || 'us-east-1',
+    // Not CDK_DEFAULT_REGION: the CLI fills it from the host's AWS defaults. Change it in cdk.json.
+    region: ctx.region || 'us-east-1',
     originStage: originStage as PortfolioConfig['originStage'],
     messageExpiration: expiration === 'true',
     domain: ctx.domain

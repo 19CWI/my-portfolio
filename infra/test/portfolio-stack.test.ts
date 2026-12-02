@@ -409,6 +409,21 @@ describe('loadConfig', () => {
       else process.env.PORTFOLIO_MESSAGE_EXPIRATION = previous;
     }
   });
+
+  it('targets the pinned region, not the CLI default region of the machine running synth', () => {
+    // The CDK CLI sets CDK_DEFAULT_REGION from the host's AWS defaults (an AWS-hosted CI runner
+    // reports its own region), so it must not decide where the stack deploys.
+    const previous = process.env.CDK_DEFAULT_REGION;
+    try {
+      process.env.CDK_DEFAULT_REGION = 'us-west-2';
+      const pinned = new App({ context: { portfolio: { region: 'us-east-1' } } });
+      expect(loadConfig(pinned).region).toBe('us-east-1');
+      expect(loadConfig(new App()).region).toBe('us-east-1');
+    } finally {
+      if (previous === undefined) delete process.env.CDK_DEFAULT_REGION;
+      else process.env.CDK_DEFAULT_REGION = previous;
+    }
+  });
 });
 
 describe('spaRewriteCode', () => {
