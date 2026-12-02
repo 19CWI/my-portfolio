@@ -118,7 +118,8 @@ Media paths are relative to `/assets/`.
 
 Production runs as `PortfolioStack` in `us-east-1`, deployed through the custom `PortfolioToolkit`
 bootstrap stack ([operator setup](infra/bootstrap/README.md)). GitHub never holds AWS credentials.
-It builds a fingerprinted release from `main`. On your workstation, the **prepare** role publishes
+It builds a fingerprinted release from `main`, with Lambda and site directories already zipped, so
+the fingerprint covers the exact archives AWS receives. On your workstation, the **prepare** role publishes
 its assets and creates a CloudFormation change set. A separate **execute** role reviews and applies
 that change set. Pull requests targeting `main` run CI.
 

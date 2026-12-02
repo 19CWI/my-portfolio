@@ -85,8 +85,9 @@ repository.
   in a read-only administrator session. [It](../../scripts/verify-release-assets.mjs) exits nonzero
   unless the bucket policy holds the unconditional deny for all principals on the resolved release
   bucket, the change-set template equals the reviewed template, every Lambda code, layer and
-  BucketDeployment source it reads is in the release manifest, and every frozen object matches the
-  assembly. Don't execute after a failure.
+  BucketDeployment source it reads is in the release manifest, and every frozen object has the
+  SHA-256 of its release file. The GitHub build zips directory assets into the fingerprinted
+  release, so the publisher uploads those exact archives. Don't execute after a failure.
 - Review the entire change set from the execute session. Approve any managed SES identity removal
   or replacement explicitly. Apply only the reviewed ARN. Wait for the application stack and run
   the smoke checks before the toolkit administrator reopens publication for the next release.
