@@ -13,6 +13,11 @@ export interface ContactConfig {
   ownerEmail: string;
   /** From address for all emails. Must be a verified SES identity. */
   senderEmail: string;
+  /**
+   * SES configuration set named on every send. Required in Lambda: without it SES applies the
+   * sender identity's default set, which the function's role is not allowed to use.
+   */
+  sesConfigurationSet?: string;
 }
 
 export function loadContactConfig(): ContactConfig {
@@ -31,5 +36,8 @@ export function loadContactConfig(): ContactConfig {
     messagesBucket: requireEnv('MESSAGES_BUCKET'),
     ownerEmail,
     senderEmail: process.env.SENDER_EMAIL || ownerEmail,
+    sesConfigurationSet: isLambda()
+      ? requireEnv('SES_CONFIGURATION_SET')
+      : process.env.SES_CONFIGURATION_SET || undefined,
   };
 }

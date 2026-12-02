@@ -89,6 +89,7 @@ describe('contact Lambda Function URL', () => {
     vi.stubEnv('MESSAGES_BUCKET', 'fixture-bucket');
     vi.stubEnv('OWNER_EMAIL', 'owner@example.com');
     vi.stubEnv('SENDER_EMAIL', 'sender@example.com');
+    vi.stubEnv('SES_CONFIGURATION_SET', 'fixture-config-set');
     vi.stubEnv('AUTO_REPLY_ENABLED', 'true');
     ({ handler } = await import('./main.js'));
   });
@@ -135,6 +136,7 @@ describe('contact Lambda Function URL', () => {
     expect(notification.input).toMatchObject({
       Destination: { ToAddresses: ['owner@example.com'] },
       ReplyToAddresses: [valid.email],
+      ConfigurationSetName: 'fixture-config-set',
     });
   });
 

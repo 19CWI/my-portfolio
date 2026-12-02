@@ -5,12 +5,14 @@ export class SesMailer implements Mailer {
   constructor(
     private readonly ses: SESv2Client,
     private readonly from: string,
+    private readonly configurationSet?: string,
   ) {}
 
   async send(email: OutgoingEmail): Promise<void> {
     await this.ses.send(
       new SendEmailCommand({
         FromEmailAddress: this.from,
+        ConfigurationSetName: this.configurationSet,
         Destination: { ToAddresses: [email.to] },
         ReplyToAddresses: email.replyTo ? [email.replyTo] : undefined,
         Content: {
