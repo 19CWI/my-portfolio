@@ -134,17 +134,22 @@ test('the stack execution role manages only <stack>- configuration sets', () => 
   const execution = statements('CloudFormationExecutionRole');
   const sets = execution.find((statement) => statement.Sid === 'ContactConfigurationSet');
   assert.ok(sets, 'ContactConfigurationSet statement is required');
-  for (const action of [
+  // Update and rollback need every Put*Options action, even ones this stack does not set today.
+  assert.deepEqual(sets.Action.toSorted(), [
     'ses:CreateConfigurationSet',
-    'ses:GetConfigurationSet',
-    'ses:DescribeConfigurationSet',
-    'ses:PutConfigurationSetDeliveryOptions',
     'ses:DeleteConfigurationSet',
+    'ses:DescribeConfigurationSet',
+    'ses:GetConfigurationSet',
+    'ses:PutConfigurationSetArchivingOptions',
+    'ses:PutConfigurationSetDeliveryOptions',
+    'ses:PutConfigurationSetReputationOptions',
+    'ses:PutConfigurationSetSendingOptions',
+    'ses:PutConfigurationSetSuppressionOptions',
+    'ses:PutConfigurationSetTrackingOptions',
+    'ses:PutConfigurationSetVdmOptions',
     'ses:TagResource',
     'ses:UntagResource',
-  ]) {
-    assert.ok(sets.Action.includes(action), action);
-  }
+  ]);
   assert.ok(sets.Action.every((action) => !action.includes('*')));
   for (const resource of [sets.Resource].flat()) {
     assert.ok(resource['Fn::Sub'].endsWith(':configuration-set/${AppStackName}-*'));
