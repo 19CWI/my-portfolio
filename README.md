@@ -79,16 +79,17 @@ Copy [.env.example](.env.example) to `.env` at the repo root (gitignored) to cus
 The frontend, CDK app, backend dev server, and media script read this file. Shell values take precedence.
 AWS profiles and credentials belong in the shell or AWS configuration.
 
-| Variable               | What it does                                                                                                                |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `VITE_SITE_URL`        | Public origin for canonical links and the sitemap, for example `https://example.com`.                                       |
-| `VITE_ASSETS_BASE_URL` | Base URL for media, defaulting to `/assets`. Point it at a deployed site to use its media during development.               |
-| `PORT`                 | Local contact service port (default `3000`). Update the Vite `/api` proxy if you change it.                                 |
-| `SITE_NAME`            | Name used in local email subjects and bodies (default `Portfolio`). The deployed service takes `siteName` from CDK context. |
-| `OWNER_EMAIL`          | Local notification recipient. Required when `MESSAGES_BUCKET` is set.                                                       |
-| `SENDER_EMAIL`         | Local notification sender. Defaults to the owner when using AWS.                                                            |
-| `MESSAGES_BUCKET`      | Opts local development into real S3 and SES calls using the `MessagesBucketName` stack output.                              |
-| `PORTFOLIO_STACK`      | Stack whose outputs identify the site bucket and distribution for media publishing (default `PortfolioStack`).              |
+| Variable                | What it does                                                                                                                                           |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `VITE_SITE_URL`         | Public origin for canonical links and the sitemap, for example `https://example.com`.                                                                  |
+| `VITE_ASSETS_BASE_URL`  | Base URL for media, defaulting to `/assets`. Point it at a deployed site to use its media during development.                                          |
+| `PORT`                  | Local contact service port (default `3000`). Update the Vite `/api` proxy if you change it.                                                            |
+| `SITE_NAME`             | Name used in local email subjects and bodies (default `Portfolio`). The deployed service takes `siteName` from CDK context.                            |
+| `OWNER_EMAIL`           | Local notification recipient. Required when `MESSAGES_BUCKET` is set.                                                                                  |
+| `SENDER_EMAIL`          | Local notification sender. Defaults to the owner when using AWS.                                                                                       |
+| `MESSAGES_BUCKET`       | Opts local development into real S3 and SES calls using the `MessagesBucketName` stack output.                                                         |
+| `SES_CONFIGURATION_SET` | Optional SES configuration set for local AWS sends, for example `PortfolioStack-contact-mail`. The deployed Lambda requires it, and the stack sets it. |
+| `PORTFOLIO_STACK`       | Stack whose outputs identify the site bucket and distribution for media publishing (default `PortfolioStack`).                                         |
 
 ### Prerendering & SEO
 

@@ -348,6 +348,15 @@ Detach or delete it only in a separate change, after the SES operator has:
 - [ ] checked its event destinations (`get-configuration-set-event-destinations`);
 - [ ] agreed a validation send for each affected sender.
 
+**Done 2026-12-02, after the rollout:**
+
+- [x] Identity defaults: the domain identity and the one email-address identity both used `my-first-configuration-set`. No other identities.
+- [x] Workloads: the only Lambda functions are the contact function, which names `PortfolioStack-contact-mail` explicitly, and the BucketDeployment handler, which doesn't send mail. The repository has no references to the old set.
+- [x] Event destinations: none. No tags. Only reputation metrics were enabled.
+- [x] Validation send: the contact form.
+
+Both identity defaults were cleared with `put-email-identity-configuration-set-attributes` (no set name). The empty `my-first-configuration-set` is kept, so this is reversible: reattach it with `--configuration-set-name my-first-configuration-set`.
+
 ---
 
 ## Security review dispositions

@@ -25,6 +25,7 @@
         "MESSAGES_BUCKET",
         "OWNER_EMAIL",
         "SENDER_EMAIL",
+        "SES_CONFIGURATION_SET",
         "VITE_*",
         "AWS_*"
       ]

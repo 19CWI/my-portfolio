@@ -1,5 +1,5 @@
 import { SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { SesMailer } from './ses-mailer';
 
 describe('SesMailer', () => {
@@ -10,6 +10,8 @@ describe('SesMailer', () => {
   const sent = () => (send.mock.calls[0][0] as unknown as SendEmailCommand).input;
 
   afterEach(() => send.mockClear());
+  // The spy patches the shared SESv2Client prototype; put it back for other suites in this worker.
+  afterAll(() => send.mockRestore());
 
   it('sends through the configured configuration set', async () => {
     await new SesMailer(new SESv2Client({}), 'sender@example.com', 'Stack-contact-mail').send(
