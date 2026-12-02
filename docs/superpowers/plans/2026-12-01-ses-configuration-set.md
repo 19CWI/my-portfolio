@@ -1,0 +1,308 @@
+# Stack-Owned SES Configuration Set Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** The contact Lambda sends owner notifications through an SES configuration set that `PortfolioStack` creates and its role is scoped to, so an out-of-stack default (`my-first-configuration-set`) can no longer cause `AccessDenied` on `ses:SendEmail`.
+
+**Architecture:** `ContactService` creates an `AWS::SES::ConfigurationSet` named `<stack>-contact-mail` and passes its name to the Lambda as `SES_CONFIGURATION_SET`. `SesMailer` sets `ConfigurationSetName` on every `SendEmail`, which overrides any default the identity has. The Lambda role, the `WorkloadBoundary` and the CloudFormation execution policy in `PortfolioToolkit` each allow that set (pattern `configuration-set/${AppStackName}-*`). Ops order: merge → redeploy `PortfolioToolkit` → build → prepare → execute → verify → optional cleanup.
+
+**Tech Stack:** AWS CDK v2 (`aws-cdk-lib/aws-ses`), `@aws-sdk/client-sesv2`, NestJS, Vitest, `node:test`, hand-written CloudFormation for the toolkit.
+
+**Spec:** No separate spec. The incident and decisions come from the session that produced this plan:
+the CloudWatch log for request `940cfc18-de11-4a0a-b508-1acabcaa9aca` (2026-12-01) shows `ses:SendEmail` denied on
+`arn:aws:ses:us-east-1:<account>:configuration-set/my-first-configuration-set`. The role only allows `identity/*`.
+
+## Global Constraints
+
+- Configuration set name: `` `${Stack.of(this).stackName}-contact-mail` `` (e.g. `PortfolioStack-contact-mail`, at most 64 chars). It must match `configuration-set/${AppStackName}-*`.
+- Lambda env var: `SES_CONFIGURATION_SET`. Required when running in Lambda (`isLambda()`), optional for local `aws` mode (`pnpm dev` with `MESSAGES_BUCKET`).
+- Keep the existing `ses:SendEmail` conditions as they are everywhere: `StringEquals ses:FromAddress = SenderEmail`, `ForAllValues:StringEquals ses:Recipients = OwnerEmail`, `Null ses:Recipients = false`.
+- Grant a single configuration-set ARN in the Lambda role, never `configuration-set/*`. The toolkit uses the `${AppStackName}-*` pattern, like its log groups, functions and web ACL.
+- Delivery option `TlsPolicy: REQUIRE`. No event destinations (YAGNI).
+- Don't change the SES identity resources: the prepare script's exit code 2 (SES identity removal/replacement) must not trigger.
+- Full gate before each commit: `pnpm check` from the repo root.
+
+## Review Focus
+
+1. **Lambda started without `SES_CONFIGURATION_SET`** (e.g. an old env or a manual console edit): config load must throw at startup, naming the variable. It must not send without a set and quietly fall back to the identity default. Covered: Task 1, `contact.config.spec.ts`.
+2. **Local `pnpm dev` with `MESSAGES_BUCKET` and no set:** it must keep working and send without `ConfigurationSetName`. Covered: Task 1, `ses-mailer.spec.ts` "omits the set when not configured".
+3. **Validation stack (`PortfolioSecurityValidationStack`):** the set name must fall inside the validation toolkit's `${AppStackName}-*` pattern. Covered: Task 2, named-resources test extended.
+4. **CloudFormation needs an action the execution policy omits** (create succeeds, update or delete later fails into `UPDATE_ROLLBACK_FAILED`): the action list must come from the resource schema's create, read, update and delete handlers, not from memory. Covered: Task 3 Step 1 (operator command) and test.
+5. **Toolkit deployed after the app, or not at all:** the boundary would deny `SendEmail` on the new set, and the same `AccessDenied` would return under a new name. Covered: ordering in Part B (B1 before B3) and smoke check B5.
+
+---
+
+## Part A — Code changes (this worktree, branch `worktree-ses-configuration-set`)
+
+### Task 1: Backend sends through the configured set
+
+**Files:**
+
+- Modify: `backend/apps/contact/src/contact.config.ts`
+- Modify: `backend/apps/contact/src/adapters/ses-mailer.ts`
+- Modify: `backend/apps/contact/src/contact.module.ts:65`
+- Create: `backend/apps/contact/src/contact.config.spec.ts`
+- Create: `backend/apps/contact/src/adapters/ses-mailer.spec.ts`
+- Modify: `backend/apps/contact/src/contact.lambda.spec.ts` (env stubs ~line 88, assertion ~line 135)
+
+**Interfaces:**
+
+- Produces: `ContactConfig.sesConfigurationSet?: string`. `new SesMailer(ses: SESv2Client, from: string, configurationSet?: string)`. Env var `SES_CONFIGURATION_SET`, consumed by Task 2.
+
+- [ ] **Step 1: Write failing tests**
+
+`ses-mailer.spec.ts` (spy on `SESv2Client.prototype.send`, resolving `{ $metadata: {} }`):
+
+- `it('sends through the configured configuration set')`: `new SesMailer(client, 'sender@example.com', 'Stack-contact-mail').send({...})`. Expect `input.ConfigurationSetName === 'Stack-contact-mail'` and `input.FromEmailAddress === 'sender@example.com'`.
+- `it('omits the set when not configured')`: no third argument. Expect `input` not to have the property `ConfigurationSetName`.
+
+`contact.config.spec.ts` (use `vi.stubEnv`, and `vi.unstubAllEnvs()` in `afterEach`):
+
+- `it('requires SES_CONFIGURATION_SET inside Lambda')`: set `AWS_LAMBDA_FUNCTION_NAME=contact`, `MESSAGES_BUCKET`, `OWNER_EMAIL`, and stub `SES_CONFIGURATION_SET` to `''`. Expect `loadContactConfig` to throw `/SES_CONFIGURATION_SET/`.
+- `it('reads the set inside Lambda')`: same, with `SES_CONFIGURATION_SET=Stack-contact-mail`. Expect `sesConfigurationSet` to be `'Stack-contact-mail'`.
+- `it('leaves the set optional for local aws mode')`: stub `AWS_LAMBDA_FUNCTION_NAME` to `''`, set `MESSAGES_BUCKET` and `OWNER_EMAIL`. Expect `mode` to be `'aws'` and `sesConfigurationSet` to be undefined.
+
+`contact.lambda.spec.ts`: add `vi.stubEnv('SES_CONFIGURATION_SET', 'fixture-config-set')` in `beforeAll`. Add `ConfigurationSetName: 'fixture-config-set'` to the existing `toMatchObject`.
+
+- [ ] **Step 2: Run them and see them fail**
+
+Run: `pnpm --filter @portfolio/backend exec vitest run apps/contact`
+Expected: the new mailer and config tests fail, and the Lambda spec fails because `ConfigurationSetName` is missing.
+
+- [ ] **Step 3: Implement**
+
+- `contact.config.ts`: in the `aws` branch, set `sesConfigurationSet: isLambda() ? requireEnv('SES_CONFIGURATION_SET') : process.env.SES_CONFIGURATION_SET || undefined`. Document the field in `ContactConfig`, and say why it is mandatory in Lambda (an identity default set would otherwise apply and be denied).
+- `ses-mailer.ts`: add an optional third constructor parameter `configurationSet?: string`. Set `ConfigurationSetName: this.configurationSet` in `SendEmailCommand` (the SDK drops `undefined`; the "omits" test checks this).
+- `contact.module.ts`: `new SesMailer(new SESv2Client({}), config.senderEmail, config.sesConfigurationSet)`.
+
+- [ ] **Step 4: Run them and see them pass**
+
+Run: `pnpm --filter @portfolio/backend exec vitest run apps/contact`
+Expected: all pass.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add backend/apps/contact
+git commit -m "fix(contact): send owner notifications through an explicit SES configuration set"
+```
+
+### Task 2: `ContactService` creates the set and scopes the role to it
+
+**Files:**
+
+- Modify: `infra/lib/constructs/contact-service.ts`
+- Test: `infra/test/portfolio-stack.test.ts` (tests at ~lines 140, 167, 319)
+
+**Interfaces:**
+
+- Consumes: env var `SES_CONFIGURATION_SET` (Task 1).
+- Produces: `AWS::SES::ConfigurationSet` named `<stack>-contact-mail`, which Task 3's toolkit pattern must match.
+
+- [ ] **Step 1: Write failing tests**
+
+- In `'runs the contact Lambda on Node 24 / arm64 …'`: add `SES_CONFIGURATION_SET: { Ref: Match.stringLikeRegexp('^ContactMailConfigurationSet') }` to the env `objectLike`.
+- New `it('creates a TLS-required configuration set for contact mail')`: `template.hasResourceProperties('AWS::SES::ConfigurationSet', { Name: 'TestStack-contact-mail', DeliveryOptions: { TlsPolicy: 'REQUIRE' } })` and `resourceCountIs('AWS::SES::ConfigurationSet', 1)`.
+- In `'requires every recipient to match the owner …'`: add `Resource` to the matched statement. It must include the existing identity ARN (`arn:aws:ses:<region>:<account>:identity/*`) and `arn:aws:ses:<region>:<account>:configuration-set/TestStack-contact-mail`, and no `configuration-set/*`. Use `config.region`/`config.account`. If CDK renders the name as a token, assert with `Fn::Join` containing the `Ref`.
+- In `'names CloudFront functions and the web ACL within the execution policy pattern'`: add `named.hasResourceProperties('AWS::SES::ConfigurationSet', { Name: stackName + '-contact-mail' })` and assert the name is at most 64 chars.
+
+- [ ] **Step 2: Run them and see them fail**
+
+Run: `pnpm --filter @portfolio/infra exec vitest run`
+Expected: the four changed or new assertions fail.
+
+- [ ] **Step 3: Implement in `contact-service.ts`**
+
+- Import `ConfigurationSet, ConfigurationSetTlsPolicy` from `aws-cdk-lib/aws-ses`.
+- Before the Function: `const mailConfig = new ConfigurationSet(this, 'MailConfigurationSet', { configurationSetName: `${Stack.of(this).stackName}-contact-mail`, tlsPolicy: ConfigurationSetTlsPolicy.REQUIRE })`. The logical ID becomes `ContactMailConfigurationSet…`.
+- Env: `SES_CONFIGURATION_SET: mailConfig.configurationSetName`.
+- Policy `resources`: add `` `arn:aws:ses:${region}:${account}:configuration-set/${mailConfig.configurationSetName}` ``. Update the least-privilege comment: SES authorizes `SendEmail` against both the identity and the configuration set.
+- Update the class doc comment to mention the configuration set.
+
+- [ ] **Step 4: Run them and see them pass**
+
+Run: `pnpm --filter @portfolio/infra exec vitest run && pnpm synth`
+Expected: tests pass and synth succeeds.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add infra/lib/constructs/contact-service.ts infra/test/portfolio-stack.test.ts
+git commit -m "feat(infra): provision the contact SES configuration set and scope SendEmail to it"
+```
+
+### Task 3: `PortfolioToolkit` allows the set (boundary and execution policy)
+
+**Files:**
+
+- Modify: `infra/bootstrap/toolkit.mjs:84-89` (boundary)
+- Modify: `infra/bootstrap/portfolio-execution-policy.json` (new statement after `ManagedEmailIdentities`)
+- Modify: `infra/bootstrap/README.md:40-42` (one clause)
+- Test: `infra/bootstrap/policy.test.mjs`
+
+**Interfaces:**
+
+- Consumes: the name pattern `<AppStackName>-contact-mail` (Task 2).
+
+- [ ] **Step 1 (operator, YOU run): get CloudFormation's required permissions**
+
+```sh
+aws cloudformation describe-type --type RESOURCE --type-name AWS::SES::ConfigurationSet \
+  --region us-east-1 --profile admin --query Schema --output text \
+  | node -e "const s=JSON.parse(require('fs').readFileSync(0));console.log(JSON.stringify(s.handlers,null,2))"
+```
+
+Paste the output back. The action list in Step 4 is the union of the `create`, `read`, `update` and `delete` permissions, all of which act on a configuration-set ARN. Leave out `list`: it needs `Resource: "*"` and CloudFormation doesn't call it for stack operations. Expected roughly: `ses:CreateConfigurationSet`, `ses:GetConfigurationSet`, `ses:DescribeConfigurationSet`, `ses:PutConfigurationSet*Options`, `ses:DeleteConfigurationSet`, and tag actions. The command output is authoritative.
+
+- [ ] **Step 2: Write failing tests in `policy.test.mjs`**
+
+- `test('the workload boundary allows SendEmail through the stack configuration set only')`: find the `WorkloadBoundary` statement whose `Action` is `ses:SendEmail`. Its `Resource` `Fn::Sub` values are exactly `…:identity/*` and `…:configuration-set/${AppStackName}-*`. Its `Condition` deep-equals the three existing conditions (refs `SenderEmail`/`OwnerEmail`).
+- `test('the stack execution role manages only <stack>- configuration sets')`: the statement with `Sid === 'ContactConfigurationSet'` includes `ses:CreateConfigurationSet` and `ses:DeleteConfigurationSet`. Every `Resource` ends with `:configuration-set/${AppStackName}-*`. `Action` has no `*` wildcard, and no other execution statement grants a `ses:*ConfigurationSet*` action.
+
+- [ ] **Step 3: Run them and see them fail**
+
+Run: `pnpm test:tools`
+Expected: both new tests fail.
+
+- [ ] **Step 4: Implement**
+
+- `toolkit.mjs` boundary: change the `ses:SendEmail` resource to `[arn('ses', 'identity/*'), arn('ses', 'configuration-set/${AppStackName}-*')]`. Update the comment: SES also authorizes the configuration set named in the request.
+- `portfolio-execution-policy.json`: add `{"Sid": "ContactConfigurationSet", "Effect": "Allow", "Action": [<Step 1 union, sorted>], "Resource": [{"Fn::Sub": "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${AppStackName}-*"}]}`.
+- `README.md`: extend "The first deployment surfaced … now in the policy." to also name the contact configuration set.
+
+- [ ] **Step 5: Run the gate**
+
+Run: `pnpm test:tools && pnpm check`
+Expected: all green.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add infra/bootstrap
+git commit -m "feat(toolkit): allow the stack's SES configuration set in the boundary and execution policy"
+```
+
+### Task 4: Review, push and merge
+
+- [ ] Request a whole-branch review (superpowers:requesting-code-review) and fix any findings.
+- [ ] Push the branch and open a PR to `main`. CI must pass.
+- [ ] Merge. The release workflow builds only from `main` (`--ref main`).
+
+---
+
+## Part B — Stack changes, in the required order (operator runs, results pasted back)
+
+The order matters. The toolkit changes only add permissions, so they're safe with the current app, but the new app needs them. Deploying the app first fails: either the change set can't create the set (execution policy), or sends are denied by the boundary.
+
+### B0: Pre-flight
+
+- [ ] Confirm the toolkit's current parameters, especially `FreezeAssets` (it must be `false` to prepare):
+
+```sh
+aws cloudformation describe-stacks --stack-name PortfolioToolkit --profile admin --region us-east-1 \
+  --query "Stacks[0].Parameters[?ParameterKey!='OwnerEmail' && ParameterKey!='SenderEmail']" --output table
+```
+
+- [ ] Record where the stray default comes from (used in B6):
+
+```sh
+aws sesv2 get-email-identity --email-identity "$SENDER_EMAIL" --profile admin --region us-east-1 \
+  --query '{ConfigurationSet:ConfigurationSetName,Type:IdentityType}'
+```
+
+If the sender is verified through its domain, run the same command for the domain identity too.
+
+### B1: Redeploy `PortfolioToolkit` (admin profile)
+
+- [ ] On up-to-date `main`:
+
+```sh
+node infra/bootstrap/toolkit.mjs "$TMPDIR/toolkit.json"
+aws cloudformation get-template --stack-name PortfolioToolkit --profile admin --region us-east-1 \
+  --query TemplateBody --output json > "$TMPDIR/toolkit-live.json"
+diff <(node -e "console.log(JSON.stringify(JSON.parse(require('fs').readFileSync(process.argv[1])),null,2))" "$TMPDIR/toolkit-live.json") "$TMPDIR/toolkit.json"
+```
+
+Expected diff: only the boundary `ses:SendEmail` resource and the new `ContactConfigurationSet` statement.
+
+- [ ] Deploy. Unlisted parameters keep their values; add `--parameter-overrides FreezeAssets=false` only if B0 showed `true`.
+
+```sh
+aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$TMPDIR/toolkit.json" \
+  --capabilities CAPABILITY_NAMED_IAM --profile admin --region us-east-1
+```
+
+Expected: `Successfully created/updated stack - PortfolioToolkit`.
+
+- [ ] Verify the live boundary:
+
+```sh
+arn=$(aws iam list-policies --scope Local --profile admin \
+  --query "Policies[?PolicyName=='portfolio-portfolio-workload-boundary'].[Arn,DefaultVersionId]" --output text)
+aws iam get-policy-version --policy-arn "$(cut -f1 <<<"$arn")" --version-id "$(cut -f2 <<<"$arn")" --profile admin \
+  --query "PolicyVersion.Document.Statement[?Action=='ses:SendEmail'].Resource"
+```
+
+Expected: both `identity/*` and `configuration-set/PortfolioStack-*`.
+
+### B2: Build the release
+
+- [ ] Run the release workflow from `main` exactly as in [README › Releasing step 1](../../../README.md#releasing). Record `run_id`, `commit`, `assembly_sha256` and `release_dir`.
+
+### B3: Prepare the change set (prepare profile)
+
+- [ ] README › Releasing step 2 (`pnpm release:prepare …`). Record `change_set_arn`.
+- [ ] Inspect it (execute profile):
+
+```sh
+aws cloudformation describe-change-set --change-set-name "$change_set_arn" --profile portfolio-execute --region us-east-1 --output table \
+  --query 'Changes[].ResourceChange.[Action,ResourceType,LogicalResourceId,Replacement]'
+```
+
+Expected: `Add AWS::SES::ConfigurationSet ContactMailConfigurationSet…`, and `Modify` on the contact `AWS::Lambda::Function` (`Replacement: False`) and its `AWS::IAM::Policy`. There must be no `Remove`, no `Replacement: True`, and no change to `AWS::SES::EmailIdentity`. The prepare script must not have exited with code 2. Other changes in the list mean `main` has unrelated commits; review those separately.
+
+### B4: Execute (execute profile)
+
+- [ ] Optionally freeze assets first ([freeze procedure](../../../infra/bootstrap/README.md#prepare-freeze-and-execute)), then README › Releasing step 3: `execute-change-set` followed by `wait stack-update-complete`.
+- [ ] If it fails, paste the failed-events query output from README step 3. An `is not authorized to perform ses:…ConfigurationSet…` failure means Task 3's action list is missing an action: add it with a test and repeat B1.
+
+### B5: Verify
+
+- [ ] The set exists with TLS required:
+
+```sh
+aws sesv2 get-configuration-set --configuration-set-name PortfolioStack-contact-mail --profile admin --region us-east-1 \
+  --query '{Name:ConfigurationSetName,Tls:DeliveryOptions.TlsPolicy}'
+```
+
+- [ ] The Lambda has the variable (`$fn` as in README › Releasing step 4):
+
+```sh
+aws lambda get-function-configuration --function-name "$fn" --profile admin --region us-east-1 \
+  --query Environment.Variables.SES_CONFIGURATION_SET
+```
+
+- [ ] README step 4 smoke checks, then send one message from the live contact form. The owner receives exactly one email, and the log has `Stored message …` with no `Owner notification failed`:
+
+```sh
+aws logs tail "$(aws lambda get-function-configuration --function-name "$fn" --profile admin --query LoggingConfig.LogGroup --output text)" \
+  --since 10m --profile admin --region us-east-1 | grep -E 'Stored message|notification failed'
+```
+
+### B6: Optional cleanup of the console default
+
+Do this only after B5 passes. The Lambda no longer depends on the default, but leaving it in place lets it quietly govern any future sender that omits a set.
+
+- [ ] Check that nothing else relies on it (event destinations or other senders):
+
+```sh
+aws sesv2 get-configuration-set-event-destinations --configuration-set-name my-first-configuration-set --profile admin --region us-east-1
+```
+
+- [ ] Detach it from each identity found in B0. Leaving out `--configuration-set-name` clears the default:
+
+```sh
+aws sesv2 put-email-identity-configuration-set-attributes --email-identity "<identity from B0>" --profile admin --region us-east-1
+```
+
+- [ ] Optional, if B6's first check shows nothing depends on it: `aws sesv2 delete-configuration-set --configuration-set-name my-first-configuration-set --profile admin --region us-east-1`. Send one more contact-form message to confirm delivery.
