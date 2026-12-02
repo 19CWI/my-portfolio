@@ -149,6 +149,7 @@ function contactWebAcl(scope: Construct) {
 export class StaticSite extends Construct {
   readonly bucket: Bucket;
   readonly distribution: Distribution;
+  readonly webAcl?: CfnWebACL;
 
   constructor(scope: Construct, id: string, props: StaticSiteProps) {
     super(scope, id);
@@ -207,9 +208,10 @@ export class StaticSite extends Construct {
         })
       : OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER;
 
+    this.webAcl = props.signedOrigin ? contactWebAcl(this) : undefined;
     this.distribution = new Distribution(this, 'Distribution', {
       comment: 'Portfolio SPA',
-      webAclId: props.signedOrigin ? contactWebAcl(this).attrArn : undefined,
+      webAclId: this.webAcl?.attrArn,
       defaultRootObject: 'index.html',
       httpVersion: HttpVersion.HTTP2_AND_3,
       priceClass: PriceClass.PRICE_CLASS_100,
