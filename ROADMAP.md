@@ -12,14 +12,12 @@ launch content and post-launch operations.
 
 ### P0 — Finish the security release
 
-1. 🔜 **Deploy the contact Lambda fix and verify delivery.** The first release crashed on startup
-   (Node.js 24 rejects callback-style handlers), so the contact form returns 502 until the update
-   with the fix is executed. Then confirm one synthetic submission yields one owner email.
-2. 🔜 **Delete the leftover old site bucket** `portfoliostack-sitesitebucket7ca177d5-hlj08wnax3vj`
-   (from the deleted stack; holds only the old public pages).
-3. 📋 **Close out the review.** Check each finding against its tests and live evidence (WAF limits
-   and rule priority under load, unsigned origin rejection, lifecycle rules). Record the deployed
-   commit and change-set ARNs, and update the plan checkboxes.
+1. ✅ **Contact Lambda fix deployed and delivery verified.** One synthetic submission produced exactly one owner email.
+2. ✅ **Removed the retained old site bucket** `portfoliostack-sitesitebucket7ca177d5-hlj08wnax3vj`.
+   The account inventory shows zero matches and the public homepage still returns HTTP 200.
+3. 📋 **Close out the review.** The [release evidence](docs/superpowers/plans/2026-12-01-security-audit-remediation.md#close-out-evidence-2026-12-02)
+   records the deployed commit and change sets. WAF behavior under load and unsigned-origin
+   rejection still need observations attributable to the deployment.
 
 ### P1 — Launch
 
@@ -147,7 +145,7 @@ The initial scaffold in this repository.
 - ✅ Automated axe checks on every route (light + dark) + focus management on route change
 - 📋 Manual screen-reader pass and in-browser contrast measurement (#5)
 
-## Phase 1.5 — Security audit remediation 🔜 (merged and deployed 2026-12-01; close-out pending)
+## Phase 1.5 — Security audit remediation 🔜 (deployed; live close-out evidence pending)
 
 Findings from the [2026-11-30 differential review](docs/security-audits/PORTFOLIO_DIFFERENTIAL_REVIEW_2026-11-30.md).
 A finding closes after its live evidence is recorded (#3).
@@ -158,8 +156,10 @@ A finding closes after its live evidence is recorded (#3).
 - ✅ M-01 — Visitor auto-reply removed; SES sends restricted to the owner. The old Lambda was
   deleted with its stack.
 - ✅ M-02 — Contact form disabled until hydration, explicit POST, `<noscript>` hint
-- 🔜 M-03 — WAF per-IP (10/min) + aggregate (60/min) limits; IAM-signed Lambda function URL origin;
-  no public HTTP API. Deployed; unsigned origin requests return 403. Contact delivery waits on #1.
+- 🔜 M-03 — Verified live WAF configuration and rule order (per-IP 10/min, aggregate 60/min),
+  an IAM-authenticated Lambda URL with CloudFront signing, and the absence of a stack-managed
+  HTTP API. Contact delivery is verified. WAF behavior under load and unsigned-origin rejection
+  remain unverified for this deployment.
 - ✅ L-01 — IP/user agent no longer stored; messages expire after 180 days (noncurrent after 7)
 - ✅ L-02 — Dev media server contained to its canonical root (symlinks/junctions rejected)
 - ✅ L-03 — Asset publishing from an explicit manifest, no symlink following, prune opt-in

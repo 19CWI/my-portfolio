@@ -27,16 +27,14 @@ Operator rollout style follows
 
 ## Open questions (operator decides before the task that needs it)
 
-| #   | Question                                                                                                                                                                                                                                                       | Default if you don't answer                                                                     | Needed by |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | --------- |
-| Q1  | The aggregate (`CONSTANT`, 60/min) limit can only be exercised with traffic from about seven or more source IPs. Accept the live web ACL configuration plus the CDK test as its evidence, or provision a distributed test (validation stack or several hosts)? | Configuration evidence only; the gap is written into the record.                                | Task 4    |
-| Q2  | The per-IP burst (Task 4, Step 5) deliberately blocks your own IP from `/api/*` for a few minutes. If the rule priority were wrong, it could also trip the aggregate rule and block **every** visitor's contact form for a few minutes. Run it in production?  | Yes, at a quiet time, after the synthetic submission.                                           | Task 4    |
-| Q3  | Change-set ARNs contain the AWS account ID. Record them in git as `arn:aws:cloudformation:us-east-1:<account>:changeSet/…` (as the SES plan and the README's "keep your account ID out of git" do), or verbatim?                                               | Redact to `<account>`.                                                                          | Task 6    |
-| Q4  | Several remediation-plan boxes describe paths that were superseded when the stack was deleted and recreated (Releases 1–3 of Task 4, the isolated validation stack). Tick them with an "N/A — superseded" note, or leave them unticked with the note?          | Tick with a bold **N/A (superseded)** note, so the checklist reads closed.                      | Task 6    |
-| Q5  | `TODO.md` is committed with an older text, and your main checkout has an uncommitted rewrite. This plan edits the committed file on its branch. Should the branch adopt your uncommitted text first?                                                           | Yes: paste your current text into the branch first, then remove the finished items.             | Task 6    |
-| Q6  | If the old site bucket holds anything under `assets/` (it may have your earlier media), copy it locally before deletion?                                                                                                                                       | Yes, to `~/portfolio-old-site-assets/` (outside the repo).                                      | Task 5    |
-| Q7  | Teardown of `~/.portfolio-migration`: reinstall the pinned CDK CLI per README (step 3 of the workstation setup, integrity-checked) or move the existing extracted copy?                                                                                        | Reinstall per README into `~/portfolio-cdk-cli`.                                                | Task 7    |
-| Q8  | `.env.prod` (gitignored, unread) and the merged remote branch `fix/security-audit` plus the empty `.worktrees/security-audit` folder: clean them up as part of this plan?                                                                                      | Yes for the branch and folder; `.env.prod` only after you inspect its keys (Task 7) and decide. | Task 7    |
+| #   | Question                                                                                                                                                                                                                                              | Default if you don't answer                                                           | Needed by |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | --------- |
+| Q1  | Are prior validation records available for the signed-origin rejection, WAF limits and rule priority that ROADMAP #3 asks to verify?                                                                                                                  | Record available evidence and leave any unverified behavior open.                     | Task 4    |
+| Q4  | Several remediation-plan boxes describe paths that were superseded when the stack was deleted and recreated (Releases 1–3 of Task 4, the isolated validation stack). Tick them with an "N/A — superseded" note, or leave them unticked with the note? | Tick with a bold **N/A (superseded)** note, so the checklist reads closed.            | Task 6    |
+| Q5  | `TODO.md` is committed with an older text, and your main checkout has an uncommitted rewrite. Should the branch use a copy of your rewrite for the records update?                                                                                    | Update the branch's committed version and preserve the main checkout's local rewrite. | Task 6    |
+| Q6  | Does the old site bucket contain assets or older versions you want to retain? If so, which versions should the backup include?                                                                                                                        | Pause before deletion until the operator confirms retention and any backup.           | Task 5    |
+| Q7  | Teardown of `~/.portfolio-migration`: reinstall the pinned CDK CLI per README (step 3 of the workstation setup, integrity-checked) or move the existing extracted copy?                                                                               | Reinstall per README into `~/portfolio-cdk-cli`.                                      | Task 7    |
+| Q8  | Which migration leftovers can the operator remove after preserving the release records and artifacts?                                                                                                                                                 | Retain each target pending explicit approval.                                         | Task 7    |
 
 ## Facts found while writing this plan (2026-12-02, `main` = `<pre-purge commit>`)
 
@@ -78,33 +76,29 @@ either source.
 
 ## Global Constraints
 
-- Region `us-east-1` on every AWS call. Profiles: `admin` for reads, toolkit deploys and bucket
+- Use region `us-east-1` for release and inventory commands. Profiles: `admin` for reads, toolkit deploys and bucket
   deletion; `portfolio-prepare` only for `pnpm release:prepare`; `portfolio-execute` only for
   `describe-change-set` / `execute-change-set` / `wait`. Never the root user (the `default` profile
   signs in as root: never omit `--profile`).
-- The agent never runs `aws`, never pushes, never merges and never opens a PR. It may run repo
-  commands, `git`, read-only `gh` (`run view`, `run list`, `secret list`, `variable list`) and
-  side-effect-free `curl` against `https://iwamototech.ca` (GETs, and POSTs that are rejected
-  before the Lambda runs, as listed in Task 4).
+- The agent runs repo commands, read-only GitHub checks and GET requests for public site pages.
+  The operator runs AWS commands and submits the one synthetic contact request in Task 3.
 - Operator commands run in **one Git Bash session** from the up-to-date main checkout
   (`C:/Users/iwamo/Development/personal/portfolio`, which has the root `.env` that
   `release:prepare`, `release:verify` and `assets:sync` read). If the session is lost, rerun Task 1
   Step 2 (read-only) to restore the variables.
-- Only **one** real contact submission in the whole plan (Task 3). Every other request to
-  `/api/contact` must be rejected before the Lambda runs.
+- Task 4 uses deployed configuration, repository assertions and previously recorded evidence.
 - Execute only the change-set ARN that was reviewed, frozen and verified (README › Releasing step 3).
-  `FreezeAssets` goes back to `false` only after Task 3 passes.
-- Committed records never contain the account ID, email addresses or message contents. Before
-  committing, the agent runs `git diff --cached | grep -nE '[0-9]{12}'` (any hit must be a run ID, SHA or UUID) and reads
-  the staged diff for addresses (`closeout@example.com` is the only one allowed).
+  Reopen publication after Task 3 passes or after resolving a failed release or previous freeze.
+- Redact account IDs, private email addresses and message contents in pasted output and committed
+  records. Use `<account>` in ARNs, keeping the change-set name and ID. Inspect the staged diff
+  for account IDs and addresses before committing.
 - Gates are explicit: a step marked **STOP/GO** waits for the operator to type `go` after the
   agent states what will happen and why the evidence supports it.
 
 ## Error-resolution protocol (applies to every operator step)
 
-1. **Stop.** On any non-zero exit, unexpected output or a value the step's "Expected" doesn't
-   cover, the operator runs nothing further and pastes the **full** output (command included). Don't
-   retry, don't "try the next step".
+1. **Stop.** On any unexpected exit or output, pause and share the command and its diagnostic
+   output with account IDs, private addresses, and message data redacted.
 2. **Classify (agent).** Put the failure in one class:
 
    | Class                           | Typical signature                                                                                                            | First response                                                                                                                                                       |
@@ -112,7 +106,7 @@ either source.
    | Auth / credentials              | `ExpiredToken`, `Unable to locate credentials`, `The security token included in the request is invalid`, `aws login` prompts | `aws login --profile admin`, then `aws sts get-caller-identity --profile admin` (ARN must be `:user/…` or an assumed role, never `:root`). Re-export operator creds. |
    | Permission denied by toolkit    | `cdk-portfolio-cfn-exec-role… is not authorized`, `portfolio-portfolio-prepare-… is not authorized`                          | README › Toolkit changes and troubleshooting table. A code change (policy + `policy.test.mjs` test) and a toolkit redeploy, never an ad-hoc IAM edit.                |
    | Freeze state                    | `AccessDenied` on `PutObject` to `cdk-portfolio-assets-…` while preparing; or `release:verify` "freeze" failure              | `FreezeAssets` is in the wrong state for the phase. Read it (Task 1 Step 3) before changing it.                                                                      |
-   | Change-set failure              | change set `FAILED`, "didn't contain changes", prepare exit 1 or 2                                                           | Exit 2 = SES identity removal/replacement: stop, never execute. "No changes" = Branch A. Other: read `StatusReason`.                                                 |
+   | Change-set failure              | change set `FAILED`, "didn't contain changes", prepare exit 1 or 2                                                           | Exit 2 = SES identity removal/replacement: stop. For "no changes", reconcile the live deployment against Task 1. For other failures, read `StatusReason`.            |
    | Stack update failure / rollback | `wait stack-update-complete` fails; `UPDATE_ROLLBACK_COMPLETE` / `UPDATE_ROLLBACK_FAILED`                                    | Run the failed-events query (README › Releasing step 3). `UPDATE_ROLLBACK_FAILED`: infra/bootstrap/README › Prepare, freeze and execute (recovery operator).         |
    | Drift / unexpected state        | toolkit template ≠ rendered `main` template; stack not `*_COMPLETE`; bucket tag names a live stack                           | Stop. Explain which commit or manual change caused it before anything else.                                                                                          |
    | Throttling                      | `Throttling`, `Rate exceeded`, `TooManyRequestsException`                                                                    | Read-only calls: wait 30 s and rerun once. Mutating calls: never rerun blindly; first read the resulting state.                                                      |
@@ -132,7 +126,8 @@ either source.
      fix (code + new release) and re-preparing the **previous** release from its local download
      (README › Releasing steps 2–3 with the old `release_dir`, `commit`, `run_id`,
      `assembly_sha256`). The workflow can't rebuild an old commit.
-   - Bucket deletion has no rollback: that's why Task 5 has two gates and an optional backup.
+   - Bucket deletion is irreversible. Task 5 verifies the old bucket and records the retention
+     decision before asking for approval.
 
 ---
 
@@ -145,14 +140,11 @@ either source.
 2. **Declaring #1 done from a stale deployment.** "The form works" isn't the criterion; Task 1 ties
    the live change set to a commit that contains `<pre-purge commit>`, and Task 3 ties one response `id` to
    exactly one `Stored message` log line and one email.
-3. **A wrong body hash reaching the Lambda.** The backend has no hash check of its own (only the
-   Lambda URL's SigV4 check does it), so Task 4 sends `{}` with a wrong hash: `403` proves rejection at
-   the origin; `400` would mean the Lambda ran (a finding), and `{}` guarantees no side effects either
-   way.
-4. **WAF rate rules that look fine in config but never block.** A rule whose metrics stay empty sits
-   silently. Task 4 needs `429`s in the burst **and** `BlockedRequests` > 0 under `ContactRateIP`,
-   with none under `ContactRateCONSTANT` (priority evidence) and no Lambda invocations during the
-   burst.
+3. **Origin restrictions.** Task 4 matches the live Lambda URL auth, CloudFront origin access
+   control and function policy against the repository assertions. Prior observations count as live
+   evidence when they can be tied to the current deployment.
+4. **WAF enforcement and rule ordering.** Task 4 verifies the attached ACL configuration and
+   checks historical data. Each claim about behavior under load needs its own evidence.
 5. **Executing a change set whose assets could still change.** Task 2 keeps the README order:
    prepare → freeze → `release:verify` exit 0 → execute → Task 3 → reopen.
 
@@ -162,13 +154,14 @@ either source.
 
 **Files:** none.
 
-- [ ] **Step 1:** In this worktree: `pnpm install --frozen-lockfile --prefer-offline`, then
-      `HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ pnpm check`.
+- [ ] **Step 1:** In this worktree, use the existing dependencies. Install if needed with
+      `pnpm.cmd install --frozen-lockfile --prefer-offline`. In PowerShell, set
+      `$env:HOSTED_ZONE_ID = 'Z0123456789ABCDEFGHIJ'` and run `pnpm.cmd check` in the same session.
       Expected: exit 0; `ℹ pass 35` (tools), infra `28 passed`, backend `21 passed`, frontend `64 passed`.
-- [ ] **Step 2:** `git fetch origin && git log --oneline -1 origin/main`. If `origin/main` moved past
-      `<pre-purge commit>`, list the new commits; any that touch `infra/`, `backend/`, `frontend/`,
-      `packages/` or `infra/bootstrap/` change what Branch B would deploy (for example the alarms
-      plan, which needs a toolkit redeploy first). Report them before Task 1.
+- [ ] **Step 2:** Check the linked worktree, `HEAD` and cached `origin/main` locally. This first
+      worktree keeps its existing base. During the release inventory, establish the actual GitHub
+      `main` SHA through a read-only GitHub query and review changes to the release inputs before
+      any Branch B build. Use that SHA for Tasks 1 and 2.
 
 ---
 
@@ -176,18 +169,20 @@ either source.
 
 **Files:** none.
 
-- [ ] **Step 1 (OPERATOR): identity.**
+- [x] **Step 1 (OPERATOR): identity.**
 
 ```sh
-export AWS_PAGER='' AWS_REGION=us-east-1
+export AWS_PAGER='' AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1
 cd C:/Users/iwamo/Development/personal/portfolio && git status --short && git log --oneline -1
 aws sts get-caller-identity --profile admin --query Arn --output text
 ```
 
-Expected: only `TODO.md` (and `.claude/worktrees/`) in status; HEAD = `origin/main`; ARN ends in
-`:user/<name>` or is an assumed role, never `:root`. Paste back.
+Confirm the `admin` identity is an IAM user or assumed role in the expected production account.
+Compare the account against the production release setting locally and report the match, with
+the ARN redacted. Record the main checkout's SHA and status. Changes to release inputs or a
+checkout behind the reviewed GitHub SHA require review before Task 2.
 
-- [ ] **Step 2 (OPERATOR): stack, outputs and contact function.** These variables are reused by later tasks.
+- [x] **Step 2 (OPERATOR): stack, outputs and contact function.** These variables are reused by later tasks.
 
 ```sh
 aws cloudformation describe-stacks --stack-name PortfolioStack --profile admin \
@@ -205,32 +200,46 @@ log_group=$(aws lambda get-function-configuration --function-name "$fn" --profil
 echo "fn=$fn log_group=$log_group distribution=$distribution_id site=$site_bucket messages=$messages_bucket"
 ```
 
-Expected: status `CREATE_COMPLETE` or `UPDATE_COMPLETE`; `ChangeSet` an ARN whose name is
-`portfolio-<12 hex>-<run id>-<8 hex>` (the format `scripts/prepare-release.mjs` uses); runtime
-`nodejs24.x`; `EnvKeys` contains `SES_CONFIGURATION_SET` and nothing with `AUTO_REPLY`; every echoed
-variable non-empty and not `None`.
+Expected steady state: status `CREATE_COMPLETE` or `UPDATE_COMPLETE`, runtime `nodejs24.x`, and
+nonempty function, log group, distribution and bucket outputs. Record the live change-set name,
+runtime, code hash and environment keys for Step 5. The desired release uses the
+`portfolio-<12 hex>-<run id>-<8 hex>` name format, sets `SES_CONFIGURATION_SET`, and has no
+`AUTO_REPLY` keys. Older results are evidence for Step 5.
 
-- [ ] **Step 3 (OPERATOR): toolkit state and drift.**
+- [x] **Step 3 (OPERATOR): toolkit state and drift.**
 
 ```sh
 aws cloudformation describe-stacks --stack-name PortfolioToolkit --profile admin \
   --query "Stacks[0].{Status:StackStatus,Updated:LastUpdatedTime,Params:Parameters[?ParameterKey!='OwnerEmail' && ParameterKey!='SenderEmail']}" --output json
-node infra/bootstrap/toolkit.mjs "$TMPDIR/toolkit.json"
+release_tmp=$(mktemp -d)
+node infra/bootstrap/toolkit.mjs "$release_tmp/toolkit.json"
 aws cloudformation get-template --stack-name PortfolioToolkit --profile admin \
-  --query TemplateBody --output json > "$TMPDIR/toolkit-live.json"
-diff <(node -e "console.log(JSON.stringify(JSON.parse(require('fs').readFileSync(process.argv[1])),null,2))" "$TMPDIR/toolkit-live.json") "$TMPDIR/toolkit.json" && echo TOOLKIT-MATCHES
+  --query TemplateBody --output json > "$release_tmp/toolkit-live.json"
+node -e 'const assert = require("node:assert/strict"); const fs = require("node:fs"); const read = path => { const value = JSON.parse(fs.readFileSync(path, "utf8")); return typeof value === "string" ? JSON.parse(value) : value }; assert.deepEqual(read(process.argv[1]), read(process.argv[2])); console.log("TOOLKIT-MATCHES")' "$release_tmp/toolkit-live.json" "$release_tmp/toolkit.json"
 ```
 
-Expected: `FreezeAssets` = `false`, and `TOOLKIT-MATCHES`. Paste the parameters (they contain the
+Expected: `FreezeAssets` = `false`, and `TOOLKIT-MATCHES`. Share the redacted parameters (they contain the
 account ID; the agent doesn't copy it into the repo).
 
-- [ ] **Step 4 (OPERATOR): every executed change set since the recreation, and local release downloads.**
+- [x] **Step 4 (OPERATOR): every executed change set since the recreation, and local release downloads.**
 
 ```sh
 aws cloudtrail lookup-events --profile admin \
   --lookup-attributes AttributeKey=EventName,AttributeValue=ExecuteChangeSet \
   --start-time 2026-12-01T00:00:00Z --query 'Events[].CloudTrailEvent' --output json \
-  | node -e "for (const e of JSON.parse(require('fs').readFileSync(0))) { const j = JSON.parse(e); console.log(j.eventTime, j.errorCode ?? 'OK', j.requestParameters?.changeSetName, j.userIdentity?.arn) }"
+  > "${release_tmp:?Run Task 1 Step 3 to initialize release_tmp}/execute-change-sets.json" &&
+node.exe -e '
+  const events = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+  for (const entry of events) {
+    const event = JSON.parse(entry);
+    const changeSet = event.requestParameters?.changeSetName
+      ?.replace(/^arn:[^:]+:cloudformation:[^:]+:[0-9]{12}:changeSet\//, "");
+    if (!/^portfolio-[a-f0-9]{12}-[0-9]+-[a-f0-9]{8}(?:\/[a-f0-9-]+)?$/.test(changeSet ?? "")) continue;
+    const identity = event.userIdentity;
+    const role = identity?.arn?.match(/:assumed-role\/([^/]+)\//)?.[1] ?? "unidentified";
+    console.log(event.eventTime, event.errorCode ?? "OK", changeSet, role);
+  }
+' "$release_tmp/execute-change-sets.json"
 grep -h 'Prepared change set\|Commit ' ~/.portfolio-migration/prepare-*.log 2>/dev/null
 ls -d ~/portfolio-releases/* ~/.portfolio-migration/release-* 2>/dev/null
 aws cloudformation list-stacks --profile admin \
@@ -238,51 +247,65 @@ aws cloudformation list-stacks --profile admin \
   --query 'StackSummaries[].[StackName,StackStatus]' --output text
 ```
 
-Expected: one `OK` line per release executed since 2026-12-01, each by
-`assumed-role/portfolio-portfolio-execute-us-east-1/…`; the first release's ARN in the prepare log;
-only `PortfolioStack` and `PortfolioToolkit` among the stacks (a `PortfolioSecurityValidation*`
-stack means validation resources still need cleanup: add it to Task 6's records as an open item).
+Keep the downloaded event JSON local. Share only matched portfolio lines and check them against
+the configured execution role, successful stack completion and local prepare records. An accepted
+request alone does not prove deployment succeeded. For any portfolio validation stack, record
+its observed status for follow-up.
 
-- [ ] **Step 5 (AGENT): decide the branch.** From the live `ChangeSet` name take `<commit12>` and
-      `<run>`. Run `gh run view <run> --json headSha,conclusion,createdAt` and check `headSha` starts
-      with `<commit12>`. Then:
+- [x] **Step 5 (AGENT): decide the branch.** From the live `ChangeSet` name take `<commit12>` and
+      `<run>`. Run `gh run view <run> --json headSha,conclusion,createdAt,workflowName,headBranch,event`.
+      Check the full SHA against the prefix and confirm a successful manual release build from
+      `main`. Correlate the recorded execution, its final stack status and the active Lambda
+      configuration with the prepare record or reviewed release artifact when available. Then:
 
 ```sh
 git merge-base --is-ancestor <pre-purge commit> <headSha> && echo HAS-LAMBDA-FIX
 git merge-base --is-ancestor <pre-purge commit> <headSha> && echo HAS-SES-SET
-git diff --name-only <headSha> origin/main -- backend frontend infra packages pnpm-lock.yaml package.json
+git diff --name-only <headSha> <reviewed-main-sha>
 ```
 
-**Branch A (verify only)** when both ancestors print and every listed file is a test, spec,
-README or `infra/bootstrap/` file (none of those change the release assembly; `infra/bootstrap/`
-changes are covered by Step 3's drift check). **Branch B (release)** otherwise, or when the
-stack's `ChangeSet` is missing. Write the decision, the live commit, run ID and redacted ARN into
-the session notes; Task 6 records them.
+**Branch A (verify only)** when the active deployment is tied to a successful main release
+containing both fixes and its configuration matches the intended signed origin, SES settings and
+retention. A newer revision alone does not require a release for ROADMAP #1.
+
+**Branch B (release)** when the inventory establishes that a required fix or setting is missing.
+Review changes in build and packaging inputs, including the workflow, `scripts/` and workspace
+configuration, and verify production inputs before authorizing Task 2. If the current deployment
+cannot be attributed to a reviewed release, record the gap and pause for an operator decision
+using the available release records. Record the active commit, run ID and redacted ARN where
+verified. Task 6 retains those records.
+
+**Decision (2026-12-02): Branch A.** The completed stack update matches a successful `main`
+release containing both fixes. The live Lambda code digest matches the reviewed artifact.
+The operator confirmed the live signed origin, SES configuration set and contact retention.
 
 Also curl, no credentials: `curl -sL -o /dev/null -w '%{http_code} %{url_effective}\n' https://iwamototech.ca/`
 → `200 https://iwamototech.ca/about`.
 
 **Known failure modes**
 
-| Symptom                 | Meaning / fix                                                                                                                                                      |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| ARN ends in `:root`     | Wrong profile. Stop; README › One-time workstation setup step 1.                                                                                                   |
-| `FreezeAssets` = `true` | A previous release never reopened publication. Branch A: reopen with SES plan B5's command after Task 3. Branch B: reopen before preparing.                        |
-| No `TOOLKIT-MATCHES`    | Toolkit drift. If the diff is exactly a merged, reviewed `infra/bootstrap/` change, redeploy per SES plan B1 (a STOP/GO gate). Anything else: stop and explain it. |
-| `ChangeSet` is `null`   | The stack wasn't last changed through a change set. Treat as Branch B and record it as a finding.                                                                  |
-| `lookup-events` empty   | CloudTrail event history covers 90 days, so empty means the region or profile is wrong. Rerun with `--region us-east-1` explicitly.                                |
+| Symptom                 | Meaning / fix                                                                                                                                                                                                          |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ARN ends in `:root`     | Wrong profile. Stop; README › One-time workstation setup step 1.                                                                                                                                                       |
+| `FreezeAssets` = `true` | Establish why publication is frozen and check for pending or in-progress changes. On Branch A, reopen after Task 3 passes. On Branch B, reconcile the previous release and obtain approval to reopen before preparing. |
+| No `TOOLKIT-MATCHES`    | Toolkit drift. If the diff is exactly a merged, reviewed `infra/bootstrap/` change, redeploy per SES plan B1 (a STOP/GO gate). Anything else: stop and explain it.                                                     |
+| `ChangeSet` is `null`   | Check the execution history, stack events and retained release records for provenance. If unresolved, record the gap.                                                                                                  |
+| `lookup-events` empty   | Check the account, region and time range. Use stack events and retained release records if the event history does not cover the rollout.                                                                               |
 
 ---
 
 ## Task 2 (operator; Branch B only): release the Lambda fix
 
-**Files:** none. Skip entirely on Branch A and tick it with "N/A (Branch A)".
+**Files:** none.
+
+**Disposition:** N/A (Branch A). The active release already contains the Lambda fix.
 
 - [ ] **Step 1 (OPERATOR): build.** README › Releasing step 1, verbatim
       (`gh workflow run deploy.yml --ref main -f target=production -f origin-stage=signed -f expire-messages=true` …).
-      Paste `run_id`, `commit`, `assembly_sha256`, `release_dir`. Agent: `commit` = `origin/main`
-      head from Task 0, run conclusion `success`.
-- [ ] **Step 2 (OPERATOR): prepare.** README › Releasing step 2, verbatim. Paste the whole output.
+      Paste `run_id`, `commit`, `assembly_sha256`, `release_dir`. Verify `commit` equals the
+      reviewed GitHub `main` SHA and the run conclusion is `success`. Re-review if `main` advanced.
+- [ ] **Step 2 (OPERATOR): prepare.** README › Releasing step 2, verbatim. Share the output with
+      the account ID and private addresses redacted. Keep the exact change-set ARN locally.
       Expected: `Prepared change set: <arn>`, `Commit <commit> · Run <run_id> · Assembly SHA-256 <digest>`,
       exit 0. Save `change_set_arn`.
 - [ ] **Step 3 (OPERATOR): inspect** (execute profile):
@@ -292,22 +315,22 @@ aws cloudformation describe-change-set --change-set-name "$change_set_arn" --pro
   --query 'Changes[].ResourceChange.[Action,ResourceType,LogicalResourceId,Replacement]'
 ```
 
-Agent expected: every row explained by the Task 1 Step 5 file list (at least `Modify
-  AWS::Lambda::Function ContactFunction…`, `Replacement: False`), no `Remove`, no
-`Replacement True` or `Conditional`, nothing on `AWS::SES::EmailIdentity`, `AWS::S3::Bucket` or
-`AWS::CloudFront::Distribution` replacement.
+Explain each row using the reviewed release inputs and identified fix. For a missing Lambda
+code update, expect an in-place contact function modification. Pause for review on any
+`Remove`, `Replacement: True` or `Replacement: Conditional` row.
 
 - [ ] **Step 4 — STOP/GO: freeze.** Agent summarizes the change set and asks for `go`. Then:
 
 ```sh
-aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$TMPDIR/toolkit.json" \
+aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$release_tmp/toolkit.json" \
   --capabilities CAPABILITY_NAMED_IAM --parameter-overrides FreezeAssets=true --profile admin
 AWS_PROFILE=admin pnpm release:verify "$release_dir" "$commit" "$run_id" "$assembly_sha256" "$change_set_arn"; echo "exit=$?"
 ```
 
 Expected: `Successfully created/updated stack - PortfolioToolkit`, then
 `Verified N frozen objects in cdk-portfolio-assets-… and M change-set asset references for <arn>`
-and `exit=0`. Anything else: don't execute; reopen and prepare a fresh release.
+and `exit=0`. On failure, stop before executing and diagnose the freeze or verification
+problem. Review the disposition of this change set before reopening publication.
 
 - [ ] **Step 5 — STOP/GO: execute.** Agent re-checks: verify exit 0, the ARN matches Step 2, the
       Step 3 table is unchanged. On `go`, README › Releasing step 3's execute block for the recorded
@@ -320,21 +343,22 @@ aws logs tail "$log_group" --since 30m --profile admin \
   | grep -E 'Missing required environment variable|Runtime\.|ERROR' ; echo "matches=$?"
 ```
 
-Expected: `matches=1` (grep found nothing). A match is a lost or failed request: record it (see
-the SES plan's L-02 disposition) and continue only if it predates the update.
+Check that the log read itself succeeded. Use timestamps to distinguish pre-update entries
+from runtime errors after the update. Record post-update failures for diagnosis before the smoke
+submission.
 
 **Known failure modes**
 
-| Symptom                                                     | Meaning / fix                                                                                                                         |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Workflow fails in `pnpm check`                              | `gh run view "$run_id" --log-failed`; a repo fix through a PR, then rebuild. Never edit the artifact.                                 |
-| `Release assembly digest does not match`                    | Download again (README troubleshooting table).                                                                                        |
-| Prepare exit 2                                              | The change set removes or replaces an SES identity. Stop; never execute it.                                                           |
-| Prepare: `The submitted information didn't contain changes` | Nothing to deploy: switch to Branch A and record why Task 1 thought otherwise.                                                        |
-| `is not authorized to perform` at prepare or execute        | Toolkit gap: README troubleshooting rows; code change with a `policy.test.mjs` test, toolkit redeploy, then a fresh release.          |
-| `release:verify` nonzero                                    | Don't execute. Paste output; reopen (`FreezeAssets=false`) and prepare again.                                                         |
-| `wait stack-update-complete` fails                          | README › Releasing step 3 failed-events query; stack rolled back to the previous release. Reopen publication after diagnosis.         |
-| `UPDATE_ROLLBACK_FAILED`                                    | infra/bootstrap/README › Prepare, freeze and execute: fix the denied rollback action, `continue-update-rollback` with the admin path. |
+| Symptom                                                     | Meaning / fix                                                                                                                                               |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Workflow fails in `pnpm check`                              | `gh run view "$run_id" --log-failed`; a repo fix through a PR, then rebuild. Never edit the artifact.                                                       |
+| `Release assembly digest does not match`                    | Download again (README troubleshooting table).                                                                                                              |
+| Prepare exit 2                                              | The change set removes or replaces an SES identity. Stop; never execute it.                                                                                 |
+| Prepare: `The submitted information didn't contain changes` | Return to Task 1 and reconcile the desired change with the observed live state before assigning a branch.                                                   |
+| `is not authorized to perform` at prepare or execute        | Toolkit gap: README troubleshooting rows; code change with a `policy.test.mjs` test, toolkit redeploy, then a fresh release.                                |
+| `release:verify` nonzero                                    | Stop before executing. Diagnose the failure and review the change-set disposition before reopening publication.                                             |
+| `wait stack-update-complete` fails                          | Inspect the actual stack status and failed events per README › Releasing step 3. Verify the rollback outcome before deciding whether to reopen publication. |
+| `UPDATE_ROLLBACK_FAILED`                                    | infra/bootstrap/README › Prepare, freeze and execute: fix the denied rollback action, `continue-update-rollback` with the admin path.                       |
 
 ---
 
@@ -342,61 +366,38 @@ the SES plan's L-02 disposition) and continue only if it predates the update.
 
 **Files:** none.
 
-- [ ] **Step 1 (AGENT): side-effect-free probes** (rejected by the `ContactGuard` viewer function,
-      `infra/lib/constructs/static-site.ts:87-94`, before any origin request):
+- [x] **Step 1 (AGENT): preflight.** After Task 1 confirms Branch A or Task 2 completes, verify
+      the public contact page loads and the expected distribution is deployed. Record the
+      release provenance alongside the submission evidence.
 
-```sh
-curl -s -o /dev/null -w '%{http_code}\n' https://iwamototech.ca/api/contact                         # 405
-curl -s -o /dev/null -w '%{http_code}\n' -X POST https://iwamototech.ca/api/other -d '{}'            # 404
-curl -s -o /dev/null -w '%{http_code}\n' -X POST https://iwamototech.ca/api/contact \
-  -H 'content-type: application/json' --data-binary '{}'                                            # 400 (no hash)
-```
+- [x] **Step 2 (OPERATOR): submit once through the public contact form.** Use synthetic data,
+      a unique subject such as `Security release closeout <UTC timestamp>`, and a controlled
+      sender address distinct from the owner inbox. Include Unicode in the message to
+      exercise the normal browser path. Record the UTC time and the HTTP status and `id`
+      from the contact response in the browser network panel. Expect `200` with
+      `{"ok":true,"id":"<uuid>"}`. Pause if the outcome is uncertain.
 
-- [ ] **Step 2 (OPERATOR): the one real submission.** Run once. Don't rerun on failure (protocol).
+- [x] **Step 3 (OPERATOR): correlate the stored record.** Search the function's log group
+      from the recorded submission time for the exact response UUID. Expect exactly one
+      `Stored message <uuid> at <key>` and no `Owner notification failed` line for that UUID.
+      Use the object key from that line to inspect only the matching record and share just
+      its field names. Expect `["email","id","message","name","receivedAt","subject"]`.
+      Keep unrelated requests and their data out of the record.
 
-```sh
-body=$(jq -acn '{name: "Release closeout", email: "closeout@example.com", subject: "Security release closeout", message: "Synthetic submission for ROADMAP #1.\nUnicode: caf\u00e9 \u2713", website: ""}' | tr -d '\r')
-hash=$(printf '%s' "$body" | sha256sum | cut -d' ' -f1)
-submitted_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-curl -s -w '\n%{http_code}\n' -X POST https://iwamototech.ca/api/contact \
-  -H 'content-type: application/json' -H "x-amz-content-sha256: $hash" --data-binary "$body"
-echo "$submitted_at"
-```
+- [x] **Step 4 (OPERATOR): confirm delivery.** Check that exactly one owner notification
+      carries the unique subject and that its Reply-To matches the synthetic sender.
+      Confirm zero messages with that subject at the controlled sender address. Report the
+      counts and whether Reply-To matched, keeping both addresses private.
 
-Expected: `{"ok":true,"id":"<uuid>"}` then `200`. (`-a` keeps the body ASCII, with the Unicode as
-JSON escapes, so the Windows console can't alter the bytes between hashing and sending.)
+- [x] **Step 5 (AGENT): verdict.** Mark ROADMAP #1 complete after Steps 2–4 pass. A response
+      alone does not verify delivery because the Lambda records a successful store before
+      attempting SES and logs send failures separately.
 
-- [ ] **Step 3 (OPERATOR): logs and stored record.** Wait one minute, then:
+- [ ] **Step 6 (OPERATOR, if `FreezeAssets` is true): reopen publication** per SES plan B5
+      after Step 5 passes. If the smoke check failed, resolve the release disposition
+      before changing the freeze state.
 
-```sh
-aws logs tail "$log_group" --since 15m --profile admin \
-  | grep -E 'Stored message|notification failed|Missing required environment variable|Runtime\.|ERROR'
-key=$(aws logs tail "$log_group" --since 15m --profile admin | grep -o 'Stored message [^ ]* at [^ ]*' | tail -1 | awk '{print $5}')
-aws s3 cp "s3://$messages_bucket/$key" - --profile admin | jq -c 'keys'
-```
-
-Expected: exactly one `Stored message <uuid> at messages/2026/12/…` whose `<uuid>` equals the
-Step 2 `id`; no other matches; keys `["email","id","message","name","receivedAt","subject"]` (no
-IP or user agent: L-01 live evidence).
-
-- [ ] **Step 4 (OPERATOR): inbox.** Within 10 minutes the owner inbox has **exactly one**
-      notification for "Security release closeout" (check spam too), with Reply-To
-      `closeout@example.com`. Reply "one email" or the count you see.
-- [ ] **Step 5 (AGENT): verdict.** #1 is done when Steps 2–4 all match.
-- [ ] **Step 6 (OPERATOR, only if `FreezeAssets` is `true`, from Task 2 or as found in Task 1):
-      reopen publication** with SES plan B5's command (admin profile, `FreezeAssets=false`).
-      Expected: `Successfully created/updated stack - PortfolioToolkit`. Never before Step 5 passes.
-
-**Known failure modes**
-
-| Symptom                                    | Meaning / fix                                                                                                                                             |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `502`                                      | The Lambda crashes at startup: the fix isn't live. Read `aws logs tail "$log_group" --since 30m`; go back to Task 1 Step 5.                               |
-| `500` / "Something went wrong"             | App error after start: logs. `Missing required environment variable: SES_CONFIGURATION_SET` = configuration and code out of step (SES plan L-02).         |
-| `403` on the valid submission              | Hash mismatch between `printf` and the bytes sent (CRLF). Check `printf '%s' "$body" \| od -c \| tail -2`; nothing was stored. Then one retry is allowed. |
-| `429`                                      | Your IP is rate limited (a recent burst). Wait 5 minutes; nothing was stored.                                                                             |
-| `200`, log has `Owner notification failed` | Stored but not mailed: SES. `AccessDenied` naming a configuration set → SES plan; `MessageRejected` → identity verification / sandbox.                    |
-| Two emails, or two `Stored message` lines  | M-01 regression or a duplicate request. Stop; compare request IDs in the log before anything else.                                                        |
+      **Disposition:** N/A. Task 1 confirmed publication was already open.
 
 ---
 
@@ -404,20 +405,20 @@ IP or user agent: L-01 live evidence).
 
 **Files:** none (evidence goes into Task 6).
 
-- [ ] **Step 1 (AGENT): repo evidence.** In this worktree, run and keep the result lines:
+- [x] **Step 1 (AGENT): repo evidence.** In this worktree, run and keep the result lines:
 
 | Finding | Command                                                                                                                                                                                   | Expected                                                                                                                                                                                          |
 | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | H-01    | `node --test scripts/deploy-workflow.test.mjs scripts/deploy-assembly.test.mjs scripts/release-packaging.test.mjs scripts/verify-release-assets.test.mjs infra/bootstrap/policy.test.mjs` | all pass, including `manual releases are main-only, publish artifacts and have no AWS access`                                                                                                     |
 | M-01    | `pnpm --filter @portfolio/backend test contact.service` and `pnpm --filter @portfolio/infra test -t "recipient"`                                                                          | 5 passed (includes `sends only the owner notification with a stale auto-reply setting`); 1 passed, 27 skipped (`requires every recipient to match the owner and requires the recipient key`)      |
 | M-02    | `pnpm --filter @portfolio/frontend test prerender ContactForm`                                                                                                                            | 2 files, 20 passed, including `disables native contact submission in the prerendered page`, `hashes the exact UTF-8 JSON body in production`, `sends no request when the production digest fails` |
-| M-03    | `pnpm --filter @portfolio/infra test -t "rate limits                                                                                                                                      | canonical POST"`and`pnpm --filter @portfolio/backend test contact.lambda`                                                                                                                         | 2 passed, 26 skipped (`attaches IP and aggregate API rate limits in that order`, `only admits canonical POST /api/contact with a body hash at the viewer`); `accepts a UTF-8 Function URL request without starting a local listener` passes |
+| M-03    | `pnpm.cmd --filter @portfolio/infra test -t "rate limits"`, `pnpm.cmd --filter @portfolio/infra test -t "canonical POST"`, and `pnpm.cmd --filter @portfolio/backend test contact.lambda` | `attaches IP and aggregate API rate limits in that order`, `only admits canonical POST /api/contact with a body hash at the viewer`, and the three contact Lambda tests pass.                     |
 | L-01    | `pnpm --filter @portfolio/infra test -t "expires messages"`                                                                                                                               | `expires messages, noncurrent versions, and empty delete markers under messages/ only` passes                                                                                                     |
 | L-02    | `pnpm --filter @portfolio/frontend test localMedia` (on this Windows host the junction fixture runs here: the remediation plan's "separate junction check")                               | 7 passed                                                                                                                                                                                          |
 | L-03    | `node --test scripts/assets-sync.test.mjs`                                                                                                                                                | 5 tests pass, including `does not follow directory links in the publication tree`                                                                                                                 |
 | L-04    | `pnpm --filter @portfolio/backend test bootstrap`                                                                                                                                         | passes (`127.0.0.1`, IPv4)                                                                                                                                                                        |
 
-- [ ] **Step 2 (AGENT): M-02 live markup** (no credentials):
+- [x] **Step 2 (AGENT): M-02 live markup** (no credentials):
 
 ```sh
 curl -s https://iwamototech.ca/contact/ | grep -oE 'method="post"|<fieldset disabled=""|<noscript>Enable JavaScript[^<]*'
@@ -425,21 +426,23 @@ curl -s https://iwamototech.ca/contact/ | grep -oE 'method="post"|<fieldset disa
 
 Expected: all three, the same as the local build (`frontend/dist/contact/index.html`).
 
-- [ ] **Step 3 (OPERATOR): M-03 origin and wrong hash.**
+- [x] **Step 3 (OPERATOR): M-03 deployed ingress configuration.** Read the Lambda URL
+      configuration and the function resource policy. Verify `AWS_IAM` and confirm both
+      Lambda invocation permissions are restricted to CloudFront and the current distribution.
+      Inspect the deployed distribution's `/api/*` target and assigned origin access control
+      for Lambda with SigV4 signing enabled. Confirm the current stack lists no API Gateway HTTP
+      API resources and check any retained inventory of the old ingress against AWS. Compare
+      with the CDK assertions in `infra/test/portfolio-stack.test.ts`.
 
-```sh
-url=$(aws lambda get-function-url-config --function-name "$fn" --profile admin --query FunctionUrl --output text)
-curl -s -o /dev/null -w 'direct %{http_code}\n' -X POST "${url%/}/api/contact" -d '{}'
-zeros=$(printf '0%.0s' {1..64})
-curl -s -o /dev/null -w 'wrong-hash %{http_code}\n' -X POST https://iwamototech.ca/api/contact \
-  -H 'content-type: application/json' -H "x-amz-content-sha256: $zeros" --data-binary '{}'
-aws lambda get-function-url-config --function-name "$fn" --profile admin --query AuthType --output text
-```
+      Record the date, release and observation from any existing unsigned-origin rejection
+      evidence for this deployment. If it cannot be attributed to the current ingress
+      configuration, record the behavior as unverified. Keep endpoint and policy output private
+      and share only the relevant redacted checks.
 
-Expected: `direct 403`, `wrong-hash 403`, `AWS_IAM`. A `wrong-hash 400` means the Lambda ran on a
-bad hash: a live M-03 finding (no side effects, because `{}` fails validation).
+      **Evidence gap:** No unsigned-origin rejection observation attributable to the current
+      deployment has been supplied. Runtime rejection remains unverified.
 
-- [ ] **Step 4 (OPERATOR): M-03 web ACL configuration and association.**
+- [x] **Step 4 (OPERATOR): M-03 web ACL configuration and association.**
 
 ```sh
 aws cloudfront get-distribution-config --id "$distribution_id" --profile admin --query DistributionConfig.WebACLId --output text
@@ -453,50 +456,24 @@ Expected: the distribution's `WebACLId` equals the listed ARN; rules `ContactRat
 `IP`, limit 10, window 60, code 429; `ContactRateCONSTANT` priority 1, `CONSTANT`, limit 60, window
 60, code 429; path `/api/` (the CLI may print it base64-encoded as `L2FwaS8=`).
 
-- [ ] **Step 5 — STOP/GO (OPERATOR): per-IP burst and rule priority.** Needs Q2 = yes and Task 3 done
-      at least 5 minutes earlier. About 100 rejected requests in about a minute from one IP. With
-      priority 0 on the IP rule, the aggregate rule never sees the blocked ones, so it stays under
-      60; with the priorities reversed it would see all 100 and block.
+- [ ] **Step 5 (OPERATOR): historical WAF metrics.** If the operator has a dated observation
+      from the current deployment or a prior validation record, retrieve its per-rule
+      `BlockedRequests` time series from `AWS/WAFV2`. Discover the active metric
+      dimensions with `list-metrics` and use those exact dimensions for the query.
+      Record the UTC window, deployment, environment, ACL, rule and count. Compare with
+      existing contact Lambda invocation counts for the same window when relevant.
 
-```sh
-start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-for i in $(seq 1 100); do
-  curl -s -o /dev/null -w '%{http_code}\n' -X POST https://iwamototech.ca/api/contact \
-    -H 'content-type: application/json' -H "x-amz-content-sha256: $zeros" --data-binary '{}'
-  sleep 0.4
-done | sort | uniq -c
-echo "start=$start end=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-```
+- [x] **Step 6 (AGENT): evaluate M-03 evidence.** Record the attached ACL, priorities and
+      scope as configuration evidence. Historical metrics alone indicate which rules
+      blocked requests. A claim about behavior under load also needs a correlated observation
+      of the request mix, expected behavior and response statuses. A missing series leaves
+      the behavior unverified. Keep any such gap open in Task 6.
 
-Expected: only `403` and `429`, with at least 10 `403` and the majority `429` (WAF enforcement is
-approximate and takes some seconds). No `200`, `400` or `5xx`.
+      **Result:** The operator confirmed the ACL association, scope, rule priorities and limits.
+      WAF behavior under load and unsigned-origin rejection remain open pending attributable
+      observations.
 
-- [ ] **Step 6 (OPERATOR): metrics, 5–10 minutes after the burst.**
-
-```sh
-aws cloudwatch list-metrics --namespace AWS/WAFV2 --metric-name BlockedRequests --profile admin --output json
-for rule in ContactRateIP ContactRateCONSTANT; do
-  echo "== $rule"
-  aws cloudwatch get-metric-statistics --namespace AWS/WAFV2 --metric-name BlockedRequests \
-    --dimensions Name=WebACL,Value=ContactWebAcl Name=Rule,Value=$rule \
-    --start-time "$start" --end-time "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --period 60 --statistics Sum \
-    --profile admin --query 'Datapoints[].[Timestamp,Sum]' --output text
-done
-aws cloudwatch get-metric-statistics --namespace AWS/Lambda --metric-name Invocations \
-  --dimensions Name=FunctionName,Value="$fn" --start-time "$start" --end-time "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  --period 60 --statistics Sum --profile admin --query 'Datapoints[].[Timestamp,Sum]' --output text
-curl -s -o /dev/null -w 'after %{http_code}\n' -X POST https://iwamototech.ca/api/contact \
-  -H 'content-type: application/json' -H "x-amz-content-sha256: $zeros" --data-binary '{}'
-```
-
-Agent: the `get-metric-statistics` dimensions must match `list-metrics` exactly (`WebACL` is the
-ACL's metric name `ContactWebAcl`, rule names are the rules' metric names). If `list-metrics`
-shows another dimension set (for example an extra `Region`), rewrite `--dimensions` to match and
-ask for a rerun. Expected: `ContactRateIP` sums to roughly the `429` count; `ContactRateCONSTANT`
-prints nothing; Lambda `Invocations` prints nothing (no request reached the function); `after 403`
-once the block expires (rerun the last curl every minute if it's still `429`).
-
-- [ ] **Step 7 (OPERATOR): L-01 lifecycle and versioning.**
+- [x] **Step 7 (OPERATOR): L-01 lifecycle and versioning.**
 
 ```sh
 aws s3api get-bucket-lifecycle-configuration --bucket "$messages_bucket" --profile admin --output json
@@ -507,7 +484,7 @@ Expected: two `Enabled` rules on prefix `messages/` (shown as `Filter.Prefix` or
 with `Expiration.Days` 180 and `NoncurrentVersionExpiration.NoncurrentDays` 7, one with
 `Expiration.ExpiredObjectDeleteMarker` true; versioning `Enabled`.
 
-- [ ] **Step 8 (OPERATOR): M-01 recipient scope and H-01 operator boundary.**
+- [x] **Step 8 (OPERATOR): M-01 recipient scope and H-01 operator boundary.**
 
 ```sh
 role=$(aws lambda get-function-configuration --function-name "$fn" --profile admin --query Role --output text); role=${role##*/}
@@ -528,27 +505,31 @@ sim portfolio-portfolio-prepare-us-east-1 cloudformation:ExecuteChangeSet
 sim portfolio-portfolio-execute-us-east-1 cloudformation:ExecuteChangeSet cloudformation:CreateChangeSet cloudformation:UpdateStack
 ```
 
-Expected: one `ses:SendEmail` statement with resources `identity/*` and
-`configuration-set/PortfolioStack-contact-mail` and condition keys `ForAllValues:StringEquals`,
-`Null`, `StringEquals`; no OIDC provider (`oidc-done` alone); both stacks `… does not exist`;
-principals `role/portfolio-preparer` and `role/portfolio-executor` respectively; prepare
+Inspect the full relevant policy locally, including the workload boundary. Verify that the
+`ses:SendEmail` resources are the identity pattern and exact
+`configuration-set/PortfolioStack-contact-mail`, the required recipient is the configured owner
+and the required sender matches the release setting. Share the matches without printing private
+addresses. Confirm the former portfolio GitHub IAM role and stacks no longer exist. If a
+GitHub OIDC provider is present, inspect the relevant role trust policies for portfolio access.
+Confirm the prepare and execute role principals match the toolkit's configured operator ARNs and
+the simulations show prepare
 `ExecuteChangeSet implicitDeny`; execute `ExecuteChangeSet allowed`, `CreateChangeSet implicitDeny`,
 `UpdateStack implicitDeny`.
 
-- [ ] **Step 9 (AGENT): H-01 GitHub side.**
+- [x] **Step 9 (AGENT): H-01 GitHub side.**
       `gh secret list`, `gh secret list --env prod`, `gh variable list --json name -q '.[].name'`.
-      Expected: no secrets; variables `HOSTED_ZONE_ID`, `PORTFOLIO_AWS_ACCOUNT`, `VITE_SITE_URL`
-      (optionally `PORTFOLIO_BOOTSTRAP_QUALIFIER`), nothing starting with `AWS_`.
+      Confirm former AWS deploy secrets are absent and workflow permissions match the
+      credential-free boundary. Check the expected release variables by name. An unrelated
+      variable or secret needs review only if it affects this boundary.
 
 **Known failure modes**
 
-| Symptom                                                             | Meaning / fix                                                                                                                                                     |
-| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Burst shows no `429`                                                | Check Step 4's association first. Then the metrics: rule counted but didn't block = action; nothing counted = scope-down. Live finding: record, don't patch here. |
-| `ContactRateCONSTANT` has blocks                                    | Priority or scope problem, and all visitors were briefly blocked. Live finding; stop the evidence work and plan a fix.                                            |
-| Lambda `Invocations` during the burst                               | Requests reached the origin (Step 3 should have shown it). Correlate with log request IDs.                                                                        |
-| `simulate-principal-policy` `AccessDenied`                          | `admin` lacks `iam:SimulatePrincipalPolicy`; record the trust-policy evidence instead and note the gap.                                                           |
-| `get-bucket-lifecycle-configuration` `NoSuchLifecycleConfiguration` | The release was built with `expire-messages=false`. L-01 stays open; the next release must use `-f expire-messages=true`.                                         |
+| Symptom                                                                     | Meaning / fix                                                                                                 |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Live ACL configuration differs from the intended configuration              | Verify the distribution association and release before attributing the gap. Record the difference for review. |
+| Historical metrics are missing or cannot be tied to the observed requests   | Record the available configuration evidence and leave the live behavior unverified.                           |
+| `simulate-principal-policy` returns `AccessDenied`                          | Record the trust-policy evidence and which permission checks remain unverified.                               |
+| `get-bucket-lifecycle-configuration` returns `NoSuchLifecycleConfiguration` | Keep L-01 open and check the release inputs and current bucket identity.                                      |
 
 ---
 
@@ -556,71 +537,181 @@ principals `role/portfolio-preparer` and `role/portfolio-executor` respectively;
 
 **Files:** none.
 
-- [ ] **Step 1 (OPERATOR): identify, read-only.**
+- [x] **Step 1 (OPERATOR): identify, read-only.** In `us-east-1` with profile `admin`, verify
+      the IAM caller is in the expected production account from Task 1. Record the current
+      `PortfolioStack` stack ID, the `SiteBucketName` output and the deployed distribution ID.
+      Inspect `portfoliostack-sitesitebucket7ca177d5-hlj08wnax3vj` by its exact name. Confirm
+      the expected bucket owner, region, versioning, CloudFormation stack tag and access
+      policy, along with object, version and delete-marker counts. Keep the object inventory
+      private. If the bucket is absent, verify the account and absence before marking #2
+      done. Treat access or lookup failures as unresolved.
+
+      Start in the same Git Bash session, where `acct` is the account checked in Task 4 Step 8.
+      Share the confirmation line, location and versioning status, or a redacted error.
 
 ```sh
-old=portfoliostack-sitesitebucket7ca177d5-hlj08wnax3vj
-echo "live site bucket: $site_bucket"
-aws s3api head-bucket --bucket "$old" --profile admin && echo EXISTS
-aws s3api get-bucket-tagging --bucket "$old" --profile admin --output text
-aws cloudformation describe-stacks --stack-name PortfolioStack --profile admin --query 'Stacks[0].StackId' --output text
-aws s3api get-bucket-versioning --bucket "$old" --profile admin --output text
-aws s3api list-object-versions --bucket "$old" --profile admin --output json \
-  --query '{versions:length(Versions || `[]`),markers:length(DeleteMarkers || `[]`),assets:Versions[?starts_with(Key,`assets/`)].Key}'
-aws s3api get-bucket-policy --bucket "$old" --profile admin --query Policy --output text
-```
-
-Expected: `$old` ≠ `$site_bucket`; the tag `aws:cloudformation:stack-id` names a stack ID **different**
-from the live `StackId` (the deleted stack); versioning `Enabled`; counts printed. If the bucket
-doesn't exist (`404`/`Not Found`): #2 is already done; record it and skip to Task 6.
-
-- [ ] **Step 2 (AGENT): gate check.** All of: the exact name differs from `$site_bucket`; the
-      tag's stack ID differs from the live one (or there is no tag and the creation predates the
-      live stack's `Created`); the bucket policy grants nothing to a live distribution. List the
-      `assets/` keys for Q6.
-- [ ] **Step 3 (OPERATOR, only if Q6 = yes and assets exist): backup.**
-
-```sh
-aws s3 sync "s3://$old/assets" ~/portfolio-old-site-assets --profile admin
-```
-
-- [ ] **Step 4 — STOP/GO: empty and delete.** The agent restates the bucket name, version and marker
-      counts and the Step 2 results. On `go`:
-
-```sh
-if [ -z "$site_bucket" ] || [ "$old" = "$site_bucket" ]; then echo "REFUSING: live or unknown site bucket"; else
-batch=$(cygpath -m "$TMPDIR")/delete-batch.json
-while :; do
-  aws s3api list-object-versions --bucket "$old" --max-items 500 --profile admin --output json \
-    | jq -c '{Objects: ([.Versions[]?, .DeleteMarkers[]?] | map({Key, VersionId})), Quiet: true}' | tr -d '\r' > "$batch"
-  count=$(jq '.Objects | length' < "$batch" | tr -d '\r')
-  echo "deleting $count"
-  [ "${count:-0}" -gt 0 ] || break
-  aws s3api delete-objects --bucket "$old" --delete "file://$batch" --profile admin --output json \
-    | jq -c '{errors: (.Errors // [] | length)}'
-done
-aws s3api delete-bucket --bucket "$old" --profile admin && echo DELETED
+old_bucket='portfoliostack-sitesitebucket7ca177d5-hlj08wnax3vj'
+bucket_read_args=(--profile admin --region us-east-1 --no-cli-pager)
+if account_now=$(aws sts get-caller-identity "${bucket_read_args[@]}" --query Account --output text) &&
+   [[ "$account_now" =~ ^[0-9]{12}$ && "$account_now" == "${acct:-}" ]] &&
+   current_site=$(aws cloudformation describe-stacks --stack-name PortfolioStack "${bucket_read_args[@]}" \
+     --query "Stacks[0].Outputs[?OutputKey=='SiteBucketName'].OutputValue | [0]" --output text) &&
+   [[ -n "$current_site" && "$current_site" != None && "$current_site" != "$old_bucket" ]]; then
+  echo "Account matches; the current site bucket differs from the old bucket."
+  aws s3api head-bucket --bucket "$old_bucket" --expected-bucket-owner "$account_now" "${bucket_read_args[@]}" > /dev/null &&
+    aws s3api get-bucket-location --bucket "$old_bucket" --expected-bucket-owner "$account_now" "${bucket_read_args[@]}" \
+      --query LocationConstraint --output json &&
+    aws s3api get-bucket-versioning --bucket "$old_bucket" --expected-bucket-owner "$account_now" "${bucket_read_args[@]}" \
+      --query Status --output json
+else
+  echo "Stop: the expected account or distinct current site bucket could not be verified."
 fi
 ```
 
-(Same loop as the migration script's `delete_bucket`, which already worked on this workstation.
-The `if` guard refuses when `$site_bucket` is empty (lost session: rerun Task 1 Step 2) or equal to
-the old name. `REFUSING` means stop.)
-Expected: decreasing `deleting N` lines with `{"errors":0}`, then `deleting 0`, then `DELETED`.
+      The location query returns `null` for `us-east-1`. Confirm bucket lineage, distribution
+      relationship, policy and inventory counts before asking for a retention decision.
 
-- [ ] **Step 5 (OPERATOR): confirm.**
-      `aws s3api head-bucket --bucket "$old" --profile admin` → `Not Found` (404), and
-      `curl -sL -o /dev/null -w '%{http_code}\n' https://iwamototech.ca/` (agent too) → `200`.
+- [x] **Step 2 (AGENT): gate check.** Confirm the target differs from the current site bucket,
+      belongs to the deleted stack and has no relationship to the current CloudFront
+      distribution. Reconcile a missing tag with the deleted stack's resource inventory before
+      continuing. A shared name prefix, older creation date or missing tag alone is insufficient.
 
-**Known failure modes**
+      **Verified:** The bucket owner and `us-east-1` location match, and versioning is enabled.
+      Exactly one deleted `PortfolioStack` inventory lists the exact bucket as `DELETE_SKIPPED`.
+      The deployed distribution uses the current bucket, and the old bucket has no bucket policy.
+      The old bucket holds 19 current objects, including two under `assets/`, with zero
+      noncurrent versions and zero delete markers.
 
-| Symptom                             | Meaning / fix                                                                                                                              |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `{"errors":N>0}`                    | Paste the errors (`--output json` without the `jq`). `AccessDenied`: bucket policy or wrong profile. Don't rerun the loop until explained. |
-| `BucketNotEmpty` on `delete-bucket` | Something still writes or versions were missed. Rerun Step 1's counts; repeat the loop only if the new objects are explained.              |
-| `MFA Delete` error                  | The bucket has MFA delete: it needs the root user's MFA device. Stop and decide with the operator.                                         |
-| `cygpath: command not found`        | Not Git Bash. Use `batch=C:/Users/<you>/AppData/Local/Temp/delete-batch.json`.                                                             |
-| Tag names the live stack            | **It's the live bucket.** Stop. ROADMAP #2's name is wrong; report it.                                                                     |
+- [x] **Step 3 (OPERATOR): retention decision.** Confirm whether to retain any assets or older
+      versions. If keeping former current versions, verify a backup against the approved
+      inventory. If retaining historical versions, back up those explicit version IDs, then
+      verify they are recoverable. A normal S3 sync covers current objects. Record the
+      operator's decision before asking to delete anything.
+
+      **Decision:** The operator declined a backup for the 19 current objects in
+      `portfoliostack-sitesitebucket7ca177d5-hlj08wnax3vj`, including both assets.
+
+- [x] **Step 4 — STOP/GO (OPERATOR): empty and delete.** Restate the exact bucket, its
+      region and ownership match, the current live bucket identity, the version and
+      delete-marker counts, and the retention decision. Immediately before the first deletion,
+      verify the `admin` caller and owner again in `us-east-1` and reread the live stack's
+      `SiteBucketName` and stack ID. Stop if they differ from the reviewed values or any check
+      fails. Use the exact old name, `--profile admin`, `--region us-east-1` and
+      `--expected-bucket-owner` on bucket operations that support it. Keep the account ID local.
+
+      List a batch of up to 500 object versions and delete markers. Require a successful
+      list and parse, and review the keys and version IDs in the batch before calling
+      `delete-objects`. Require both a successful command exit and an empty `Errors`
+      array; an HTTP success can still include per-object errors. Stop on a failure,
+      preserve the response and reinspect the remaining versions before retrying.
+      Repeat only while the verified inventory decreases. After successful listings
+      confirm zero current objects, versions and markers, recheck account, region,
+      ownership and the live bucket identity before calling `delete-bucket`.
+
+      **Decision:** The operator approved permanent removal of the exact old bucket and its 19
+      reviewed objects with no backup.
+
+      In the same Git Bash session, generate and review the deletion payload locally. This block
+      only reads AWS resources.
+
+```sh
+bucket_read_args=(--profile admin --region us-east-1 --no-cli-pager)
+check_old_bucket() {
+  local caller stack site location versioning
+  [[ "$old_bucket" == portfoliostack-sitesitebucket7ca177d5-hlj08wnax3vj &&
+     "$acct" =~ ^[0-9]{12}$ && "$account_now" == "$acct" &&
+     -n "$current_site" && "$current_site" != None && "$current_site" != "$old_bucket" &&
+     "$live_stack" == "arn:aws:cloudformation:us-east-1:$acct:stack/PortfolioStack/"* ]] || return 1
+  caller=$(aws sts get-caller-identity "${bucket_read_args[@]}" --query Account --output text) &&
+    [[ "$caller" == "$acct" ]] &&
+    stack=$(aws cloudformation describe-stacks --stack-name PortfolioStack "${bucket_read_args[@]}" --query 'Stacks[0].StackId' --output text) &&
+    [[ "$stack" == "$live_stack" ]] &&
+    site=$(aws cloudformation describe-stacks --stack-name PortfolioStack "${bucket_read_args[@]}" \
+      --query "Stacks[0].Outputs[?OutputKey=='SiteBucketName'].OutputValue | [0]" --output text) &&
+    [[ "$site" == "$current_site" ]] &&
+    aws s3api head-bucket --bucket "$old_bucket" --expected-bucket-owner "$acct" "${bucket_read_args[@]}" > /dev/null &&
+    location=$(aws s3api get-bucket-location --bucket "$old_bucket" --expected-bucket-owner "$acct" "${bucket_read_args[@]}" --query LocationConstraint --output json) &&
+    [[ "$location" == null ]] &&
+    versioning=$(aws s3api get-bucket-versioning --bucket "$old_bucket" --expected-bucket-owner "$acct" "${bucket_read_args[@]}" --query Status --output text) &&
+    [[ "$versioning" == Enabled ]]
+}
+read_old_bucket_versions() {
+  aws s3api list-object-versions --bucket "$old_bucket" --expected-bucket-owner "$acct" "${bucket_read_args[@]}" \
+    --query '{Versions:Versions[].{Key:Key,VersionId:VersionId,IsLatest:IsLatest},DeleteMarkers:DeleteMarkers}' --output json
+}
+old_bucket_delete_payload() {
+  node.exe -e '
+    const {readFileSync} = require("node:fs");
+    const {Versions: versions, DeleteMarkers: markers} = JSON.parse(readFileSync(process.argv[1], "utf8"));
+    if (!Array.isArray(versions) || versions.length !== 19 || (markers ?? []).length !== 0 ||
+        versions.some(v => v.IsLatest !== true || typeof v.Key !== "string" || !v.Key ||
+          typeof v.VersionId !== "string" || !v.VersionId) ||
+        versions.filter(v => v.Key.startsWith("assets/")).length !== 2 ||
+        new Set(versions.map(v => v.Key)).size !== 19) {
+      throw new Error("Inventory differs from the reviewed 19 current objects and 2 assets");
+    }
+    const objects = versions.map(({Key, VersionId}) => ({Key, VersionId}));
+    objects.sort((left, right) => left.Key.localeCompare(right.Key));
+    console.log(JSON.stringify({Objects: objects, Quiet: false}, null, 2));
+  ' "$1"
+}
+if check_old_bucket && old_delete_tmp=$(mktemp -d) &&
+   read_old_bucket_versions > "$old_delete_tmp/versions.json" &&
+   old_bucket_delete_payload "$old_delete_tmp/versions.json" > "$old_delete_tmp/reviewed.json"; then
+  cat "$old_delete_tmp/reviewed.json"
+else
+  old_delete_tmp=''
+  echo 'Stop: bucket identity or inventory did not match.'
+fi
+```
+
+      Review all 19 key and version ID pairs from the first block. After the local review, run the
+      next block in the same shell. It compares the fresh inventory with the reviewed payload and
+      deletes only those versions. Keep the payload and S3 response local.
+
+```sh
+if [[ -n "${old_delete_tmp:-}" && -s "$old_delete_tmp/reviewed.json" ]] &&
+   check_old_bucket &&
+   read_old_bucket_versions > "$old_delete_tmp/fresh-versions.json" &&
+   old_bucket_delete_payload "$old_delete_tmp/fresh-versions.json" > "$old_delete_tmp/fresh.json" &&
+   cmp -s "$old_delete_tmp/reviewed.json" "$old_delete_tmp/fresh.json" &&
+   payload_path=$(cygpath -m "$old_delete_tmp/reviewed.json") &&
+   AWS_CLI_FILE_ENCODING=UTF-8 MSYS2_ARG_CONV_EXCL='file://' aws s3api delete-objects \
+     --bucket "$old_bucket" --expected-bucket-owner "$acct" "${bucket_read_args[@]}" \
+     --delete "file://$payload_path" --output json > "$old_delete_tmp/delete-result.json" &&
+   node.exe -e '
+     const result = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+     const errors = result.Errors ?? [];
+     if (!Array.isArray(errors) || errors.length || (result.Deleted ?? []).length !== 19) {
+       throw new Error("S3 did not confirm all 19 version deletions. Inspect the response locally.");
+     }
+     console.log("S3 confirmed 19 version deletions and zero errors.");
+   ' "$old_delete_tmp/delete-result.json" &&
+   read_old_bucket_versions > "$old_delete_tmp/remaining.json" &&
+   node.exe -e '
+     const remaining = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+     if ((remaining.Versions ?? []).length || (remaining.DeleteMarkers ?? []).length) {
+       throw new Error("Versions or delete markers remain. Stop.");
+     }
+   ' "$old_delete_tmp/remaining.json" &&
+   current_count=$(aws s3api list-objects-v2 --bucket "$old_bucket" --expected-bucket-owner "$acct" \
+     "${bucket_read_args[@]}" --query 'length(Contents || `[]`)' --output json) &&
+   [[ "$current_count" == 0 ]] &&
+   check_old_bucket &&
+   aws s3api delete-bucket --bucket "$old_bucket" --expected-bucket-owner "$acct" "${bucket_read_args[@]}"; then
+  echo 'Old site bucket deletion succeeded.'
+else
+  echo 'Stop: a recheck or deletion failed. Review the local response before retrying.'
+fi
+```
+
+- [x] **Step 5 (OPERATOR): confirm.** Verify the exact bucket is now absent from the
+      expected account and that the production site's public homepage still returns
+      `200`. Record both results.
+
+      **Verified:** S3 confirmed 19 version deletions with zero errors and removed the
+      bucket. The account inventory returned zero matches. The public homepage returned
+      HTTP 200 after deletion.
 
 ---
 
@@ -629,55 +720,53 @@ Expected: decreasing `deleting N` lines with `{"errors":0}`, then `deleting 0`, 
 **Files:**
 
 - Modify: `docs/superpowers/plans/2026-12-01-security-audit-remediation.md` (checkboxes; new `## Close-out evidence (2026-12-0X)` section before `## Review follow-up`)
-- Modify: `ROADMAP.md` (P0 #1–#3; Phase 1.5 heading and M-03 line)
+- Modify: `ROADMAP.md` (P0 #1–#3 and Phase 1.5 to reflect verified status)
 - Modify: `TODO.md` (per Q5)
-- Modify: `docs/superpowers/plans/2026-12-01-ses-configuration-set.md` (B0–B5 boxes, only if Task 1 shows its rollout was the live or an executed release)
+- Modify: `docs/superpowers/plans/2026-12-01-ses-configuration-set.md` (B0–B5 boxes backed by
+  records from the rollout)
 
-- [ ] **Step 1: evidence section.** One table row per finding: finding, repo evidence (Task 4
+- [x] **Step 1: evidence section.** One table row per finding: finding, repo evidence (Task 4
       Step 1 test names), live evidence (the exact observed values from Tasks 3–5), status
       (Closed / Open with reason). Then a **Releases** table, one row per executed change set
       from Task 1 Step 4 (and Task 2 if run): date, commit (full SHA from `gh run view`), run ID,
-      assembly SHA-256 (when known), change-set ARN redacted per Q3, outcome. Note the aggregate-limit
-      evidence per Q1 and the 180-day retention decision (fact 7).
-- [ ] **Step 2: checkboxes.** Tick each box whose evidence is in Step 1. Defaults per Q4:
+      assembly SHA-256 (when known), change-set ARN with the account redacted, outcome. Record gaps
+      per finding, the under-load evidence per Q1 and the 180-day retention decision (fact 7).
+- [x] **Step 2: checkboxes.** Check each box only when its stated work is evidenced. For an obsolete
+      path, document what superseded it and apply the operator's Q4 decision. Use these checks:
 
-| Section                             | Disposition                                                                                                                                                                                                                                    |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Release preparation (5 items)       | 1, 3: done (migration inventory; `deploy-workflow.test.mjs`). 2: done via Task 4 Step 8 env keys and the stack recreation. 4: N/A (no existing stack was kept). 5: done with the note that the final stack went live directly; cite Tasks 3–4. |
-| Task 1 H-01 (8 items)               | Done, citing tests and Task 4 Steps 8–9; the validation rollback rehearsal is N/A unless Task 1 Step 4 found a validation stack.                                                                                                               |
-| Task 2 M-01, Task 3 M-02, Tasks 5–8 | Done (tests + Tasks 3, 4).                                                                                                                                                                                                                     |
-| Task 4 M-03                         | Assertions item and the validation-metrics item: done with Task 4 Steps 3–6 (aggregate per Q1). Releases 1–3: **N/A (superseded)**: fresh stack at `signed`.                                                                                   |
-| Final verification                  | Items 1–3: done. Item 4 (before publication) and item 5 (`prod` environment): stay unticked; they belong to ROADMAP #7/#8.                                                                                                                     |
+| Section                          | Disposition                                                                                                                                                                               |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Release preparation and H-01     | Check execution and trust evidence against the required release boundary. Look for an actual rollback rehearsal record before marking it performed.                                       |
+| M-01, M-02 and L-01 through L-04 | Check each item against the corresponding test, local check and rollout evidence where required.                                                                                          |
+| M-03                             | The three migration releases were superseded by the fresh stack at `signed`. Leave behavior under load or signed-origin rejection open when Tasks 4 Steps 3–6 lack attributable evidence. |
+| Final verification               | Verify items 1–3 individually. Items 4–5 belong to ROADMAP #7 and #8.                                                                                                                     |
 
-- [ ] **Step 3: ROADMAP.** P0 #1 and #2 → ✅ with a one-line result; #3 → ✅ linking the evidence
-      section; the P0 intro and "Outstanding work" paragraph no longer say the form returns 502.
-      Phase 1.5 heading → `✅ (closed 2026-12-0X)`, M-03 line → ✅ without "waits on #1". Any open
-      item from Task 4 becomes a new ranked item instead.
-- [ ] **Step 4: TODO.md.** Per Q5, remove the finished deployment and records items; keep media,
-      account hygiene and anything Task 7 leaves undone.
-- [ ] **Step 5: verify and commit.**
+- [x] **Step 3: ROADMAP.** Update P0 #1 and #2 independently when Tasks 3 and 5 verify completion.
+      Link the evidence section from #3 and keep #3 and Phase 1.5 open while a required finding
+      lacks evidence. Update the 502 statement and M-03 line to reflect the observed behavior.
+- [x] **Step 4: TODO.md.** Per Q5, update the branch copy for completed items. Leave the local
+      rewrite in the main checkout untouched.
+- [x] **Step 5: verify and commit.**
 
-```sh
-pnpm format:check
-grep -c '^- \[ \]' docs/superpowers/plans/2026-12-01-security-audit-remediation.md   # expect 2
-HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ pnpm check
-git add ROADMAP.md TODO.md docs/superpowers/plans/
-git diff --cached | grep -nE '[0-9]{12}' ; echo "grep-exit=$?"   # every hit must be a run ID, SHA or UUID, never the account ID
-git commit -m "docs: close out the 2026-11-30 security review with live evidence"
-```
+Run Task 0's PowerShell check and `git diff --check`. Verify that remaining unchecked items
+match the recorded gaps and publication follow-ups. Stage the reviewed records by exact path.
+Inspect the staged diff for private data, then commit with a message that reflects the verified
+status.
 
 The agent doesn't push. The operator reviews and opens the PR.
 
 ---
 
-## Task 7 (operator; agent checks): migration teardown and local cleanup
+## Task 7 (operator): migration teardown and local cleanup
 
 **Why here:** `~/.portfolio-migration` and `scripts/migrate-fresh-deploy.sh` exist only to perform
 the migration this release finishes; the folder holds the pinned CDK CLI that `PORTFOLIO_CDK_CLI`
 may point at, the first release's prepare log (Task 1's records source), and possibly a backup of
 old contact messages (personal data). Removing them is the last step of the same release, and it
-must come after Task 6 has copied the records out. `.env.prod`, the merged `fix/security-audit`
-branch and the empty `.worktrees/security-audit` folder are leftovers of the same security work.
+must come after Task 6 has copied the records out. Include `.env.prod`, the merged
+`fix/security-audit` branch, the legacy `.worktrees/security-audit` folder, the
+`.claude/worktrees/ses-configuration-set` worktree and the migration script's local Git
+exclude entry in the inventory. Record cleanup status separately from ROADMAP #1–#3.
 **Out of scope:** root-user MFA and other account hygiene (not part of the release; keep it in
 `TODO.md`), publishing media (#4), narrowing toolkit IDs (#11).
 
@@ -685,31 +774,29 @@ branch and the empty `.worktrees/security-audit` folder are leftovers of the sam
       `grep '^PORTFOLIO_CDK_CLI=' .env` (prints a path only). If it points into
       `.portfolio-migration`, reinstall per README › One-time workstation setup step 3 into
       `~/portfolio-cdk-cli` (integrity must equal the lockfile entry), set `PORTFOLIO_CDK_CLI` to
-      the new absolute `package/bin/cdk`, and check `node "$PORTFOLIO_CDK_CLI" --version` →
-      `2.1149.0 …`.
-- [ ] **Step 2 (OPERATOR): what else is in the folder.**
-      `ls ~/.portfolio-migration; du -sh ~/.portfolio-migration/messages-backup 2>/dev/null`.
-      If `messages-backup` exists, it's personal data from the old stack: decide to delete it
-      (default) or move it to encrypted storage.
-- [ ] **Step 3 — STOP/GO (OPERATOR): delete.** Agent confirms Task 6 is committed, the live
-      release's download isn't inside the folder (fact 8; move it to `~/portfolio-releases/` first if
-      it is), and Step 1 passed. Then:
-
-```sh
-rm -rf ~/.portfolio-migration
-rm scripts/migrate-fresh-deploy.sh
-sed -i '\#^/scripts/migrate-fresh-deploy.sh$#d' .git/info/exclude
-```
-
-- [ ] **Step 4 (OPERATOR, per Q8): `.env.prod`.** `cut -d= -f1 .env.prod` (keys only) and paste.
-      Agent: `git grep -n 'env.prod'` finds no reader in the repo (none on `<pre-purge commit>`), so unless the
-      keys show a use outside the repo, it's unused; delete it, and rotate any AWS key it held
-      (`AWS_ACCESS_KEY_ID` present → deactivate that key in IAM).
-- [ ] **Step 5 (OPERATOR, per Q8): branch and folder.**
-      `git branch -r --merged origin/main | grep fix/security-audit` must print it; then
-      `git push origin --delete fix/security-audit`, and remove `.worktrees/security-audit` once no
-      program has it open (`rmdir .worktrees/security-audit .worktrees`).
-- [ ] **Step 6 (AGENT): confirm.** `pnpm release:prepare` isn't run here; instead check the operator's
-      pasted `node "$PORTFOLIO_CDK_CLI" --version` and `git status --short` in the main checkout
-      (no `scripts/migrate-fresh-deploy.sh`). Update `TODO.md` on this branch if Step 4 or 5 was
-      deferred, then `git commit -m "docs: record the migration teardown"` (no push).
+      the new absolute `package/bin/cdk`, and verify that exact path reports the pinned version
+      documented in the README.
+- [ ] **Step 2 (OPERATOR): inventory.** Identify prepare logs, release downloads and any
+      message backup without opening or sharing contact records. Preserve the verified live and
+      rollback assemblies and their provenance outside the migration folder. Confirm the
+      operator's retention decision for any message backup.
+- [ ] **Step 3 (OPERATOR): disposition.** With the records and release artifacts preserved, decide
+      cleanup for each target. Recheck that the current remote `fix/security-audit` tip is merged
+      into GitHub `main` before approving branch removal. Confirm the exact legacy folder is
+      empty, unused and absent from the linked worktree list before approving folder removal.
+      Before approving removal of `.claude/worktrees/ses-configuration-set`, confirm its exact
+      path and branch in `git worktree list`, that its current tip is merged into GitHub `main`,
+      and that it is clean and unused. Check for untracked files and any local-only release
+      files the operator needs to preserve.
+      Inspect `.env.prod` locally for references and credential dependencies. Resolve credential
+      rotation separately if there are keys that still need it.
+- [ ] **Step 4 — STOP/GO (OPERATOR): approved removals.** Remove only the exact paths and remote
+      branch approved in Step 3. Remove the migration script's exact exclude entry after its
+      file has been removed and any dependency checked. Use Git's worktree removal for the
+      approved SES worktree by exact path. Leave parent folders, the queued worktrees and the
+      main checkout's `TODO.md` rewrite in place.
+- [ ] **Step 5 (AGENT): verify and record.** Record what was removed, retained or deferred for
+      each target, including the message backup. Verify approved local removals by exact path,
+      the approved SES worktree removal against the linked worktree list, approved branch
+      removal with a read-only remote check, and the commit and digest of each retained release
+      artifact. Keep unresolved cleanup in the branch's records.
