@@ -82,7 +82,7 @@ export class ContactService extends Construct {
     const ownerEmail = mailbox('Owner');
     const senderEmail = mailbox('Sender');
 
-    // Named within the toolkit's configuration-set/<stack>-* execution and boundary patterns.
+    // The toolkit's execution policy and workload boundary allow exactly this name.
     const mailConfig = new ConfigurationSet(this, 'MailConfigurationSet', {
       configurationSetName: `${Stack.of(this).stackName}-contact-mail`,
       tlsPolicy: ConfigurationSetTlsPolicy.REQUIRE,

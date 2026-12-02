@@ -111,16 +111,18 @@ test('viewer functions and the web ACL are scoped to the explicit <stack>- names
   );
 });
 
+// The exact set ContactService creates. Configuration sets share an account-wide namespace, so a
+// <stack>-* prefix could reach sets other workloads own.
+const contactMailSet =
+  'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${AppStackName}-contact-mail';
+
 test('the workload boundary allows SendEmail through the stack configuration set only', () => {
   const send = resources.WorkloadBoundary.Properties.PolicyDocument.Statement.find(
     (statement) => statement.Action === 'ses:SendEmail',
   );
   assert.deepEqual(
     [send.Resource].flat().map((value) => value['Fn::Sub']),
-    [
-      'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*',
-      'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${AppStackName}-*',
-    ],
+    ['arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*', contactMailSet],
   );
   assert.deepEqual(send.Condition, {
     StringEquals: { 'ses:FromAddress': { Ref: 'SenderEmail' } },
@@ -129,7 +131,7 @@ test('the workload boundary allows SendEmail through the stack configuration set
   });
 });
 
-test('the stack execution role manages only <stack>- configuration sets', () => {
+test('the stack execution role manages only the stack contact configuration set', () => {
   // The union of the AWS::SES::ConfigurationSet create, read, update and delete handler permissions.
   const execution = statements('CloudFormationExecutionRole');
   const sets = execution.find((statement) => statement.Sid === 'ContactConfigurationSet');
@@ -151,9 +153,10 @@ test('the stack execution role manages only <stack>- configuration sets', () => 
     'ses:UntagResource',
   ]);
   assert.ok(sets.Action.every((action) => !action.includes('*')));
-  for (const resource of [sets.Resource].flat()) {
-    assert.ok(resource['Fn::Sub'].endsWith(':configuration-set/${AppStackName}-*'));
-  }
+  assert.deepEqual(
+    [sets.Resource].flat().map((value) => value['Fn::Sub']),
+    [contactMailSet],
+  );
   const others = execution.filter((statement) => statement !== sets);
   assert.ok(
     !others.some((statement) =>
