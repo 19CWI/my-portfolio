@@ -37,6 +37,31 @@ export function releaseParameters(env) {
   return parameters;
 }
 
+/** Loads the root .env (shell values take precedence), as release preparation always has. */
+export function loadOperatorEnv() {
+  const envFile = fileURLToPath(new URL('../.env', import.meta.url));
+  if (existsSync(envFile)) process.loadEnvFile(envFile);
+}
+
+/** The release target: stack, account, region and bootstrap qualifier for this operator session. */
+export function releaseTarget(env, { commit, run, digest }) {
+  const validation = env.PORTFOLIO_VALIDATION === 'true';
+  const target = {
+    repository: env.PORTFOLIO_REPOSITORY || '19CWI/my-portfolio',
+    commit,
+    run,
+    digest,
+    stack: validation ? 'PortfolioSecurityValidationStack' : 'PortfolioStack',
+    account: env.PORTFOLIO_AWS_ACCOUNT || env.CDK_DEFAULT_ACCOUNT,
+    region: env.CDK_DEFAULT_REGION || 'us-east-1',
+    qualifier: env.PORTFOLIO_BOOTSTRAP_QUALIFIER || (validation ? 'portval' : 'portfolio'),
+  };
+  if (!/^[0-9]{12}$/.test(target.account ?? '') || target.account === '000000000000') {
+    throw new Error('Set PORTFOLIO_AWS_ACCOUNT to the independently verified AWS account ID.');
+  }
+  return target;
+}
+
 export function inspectChangeSet(changeSet) {
   return (changeSet.Changes ?? [])
     .map(({ ResourceChange }) => ResourceChange)
@@ -87,23 +112,9 @@ function prepare(directory, commit, run, digest) {
       'Usage: pnpm release:prepare <release-directory> <commit> <run-id> <assembly-sha256>',
     );
   }
-  const envFile = fileURLToPath(new URL('../.env', import.meta.url));
-  if (existsSync(envFile)) process.loadEnvFile(envFile);
+  loadOperatorEnv();
   const env = process.env;
-  const validation = env.PORTFOLIO_VALIDATION === 'true';
-  const target = {
-    repository: env.PORTFOLIO_REPOSITORY || '19CWI/my-portfolio',
-    commit,
-    run,
-    digest,
-    stack: validation ? 'PortfolioSecurityValidationStack' : 'PortfolioStack',
-    account: env.PORTFOLIO_AWS_ACCOUNT || env.CDK_DEFAULT_ACCOUNT,
-    region: env.CDK_DEFAULT_REGION || 'us-east-1',
-    qualifier: env.PORTFOLIO_BOOTSTRAP_QUALIFIER || (validation ? 'portval' : 'portfolio'),
-  };
-  if (!/^[0-9]{12}$/.test(target.account ?? '') || target.account === '000000000000') {
-    throw new Error('Set PORTFOLIO_AWS_ACCOUNT to the independently verified AWS account ID.');
-  }
+  const target = releaseTarget(env, { commit, run, digest });
   const parameters = releaseParameters(env);
   verifyRelease(directory, target);
 
