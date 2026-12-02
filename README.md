@@ -213,9 +213,13 @@ workflows use no secrets.
    that ARN as `change_set_arn`. Exit code 2 means the change set would remove or replace an SES
    identity: stop and review.
 
-3. **Review and execute** with the execute role. Look for `Remove` actions and `Replacement: True`
-   before executing. Optionally freeze the asset bucket first
-   ([freeze procedure](infra/bootstrap/README.md#prepare-freeze-and-execute)).
+3. **Freeze, review and execute.** Before executing, the toolkit administrator must freeze the
+   asset bucket (`FreezeAssets=true`). Then confirm the change set references only the release's
+   asset objects, and verify their bytes against the downloaded assembly
+   ([freeze procedure](infra/bootstrap/README.md#prepare-freeze-and-execute)). The Lambda and site
+   assets are referenced by key without a version, so without the freeze the reviewed change set
+   doesn't fix the bytes that get deployed. With the execute role, look for `Remove` actions and
+   `Replacement: True`, then execute only the recorded ARN. Reopen publication after step 4.
 
    ```sh
    export AWS_PROFILE=portfolio-execute AWS_REGION=us-east-1

@@ -4,7 +4,7 @@
 
 **Goal:** The contact Lambda sends owner notifications through an SES configuration set that `PortfolioStack` creates and its role is scoped to, so an out-of-stack default (`my-first-configuration-set`) can no longer cause `AccessDenied` on `ses:SendEmail`.
 
-**Architecture:** `ContactService` creates an `AWS::SES::ConfigurationSet` named `<stack>-contact-mail` and passes its name to the Lambda as `SES_CONFIGURATION_SET`. `SesMailer` sets `ConfigurationSetName` on every `SendEmail`, which overrides any default the identity has. The Lambda role, the `WorkloadBoundary` and the CloudFormation execution policy in `PortfolioToolkit` each allow that set (pattern `configuration-set/${AppStackName}-*`). Ops order: merge → redeploy `PortfolioToolkit` → build → prepare → execute → verify → optional cleanup.
+**Architecture:** `ContactService` creates an `AWS::SES::ConfigurationSet` named `<stack>-contact-mail` and passes its name to the Lambda as `SES_CONFIGURATION_SET`. `SesMailer` sets `ConfigurationSetName` on every `SendEmail`, which overrides any default the identity has. The Lambda role, the `WorkloadBoundary` and the CloudFormation execution policy in `PortfolioToolkit` each allow exactly that set (`configuration-set/${AppStackName}-contact-mail`). Ops order: merge → redeploy `PortfolioToolkit` → build → prepare → freeze and verify assets → execute → verify → reopen publication.
 
 **Tech Stack:** AWS CDK v2 (`aws-cdk-lib/aws-ses`), `@aws-sdk/client-sesv2`, NestJS, Vitest, `node:test`, hand-written CloudFormation for the toolkit.
 
@@ -14,10 +14,10 @@ the CloudWatch log for request `940cfc18-de11-4a0a-b508-1acabcaa9aca` (2026-12-0
 
 ## Global Constraints
 
-- Configuration set name: `` `${Stack.of(this).stackName}-contact-mail` `` (e.g. `PortfolioStack-contact-mail`, at most 64 chars). It must match `configuration-set/${AppStackName}-*`.
+- Configuration set name: `` `${Stack.of(this).stackName}-contact-mail` `` (e.g. `PortfolioStack-contact-mail`, at most 64 chars). The toolkit names it exactly: `configuration-set/${AppStackName}-contact-mail`.
 - Lambda env var: `SES_CONFIGURATION_SET`. Required when running in Lambda (`isLambda()`), optional for local `aws` mode (`pnpm dev` with `MESSAGES_BUCKET`).
 - Keep the existing `ses:SendEmail` conditions as they are everywhere: `StringEquals ses:FromAddress = SenderEmail`, `ForAllValues:StringEquals ses:Recipients = OwnerEmail`, `Null ses:Recipients = false`.
-- Grant a single configuration-set ARN in the Lambda role, never `configuration-set/*`. The toolkit uses the `${AppStackName}-*` pattern, like its log groups, functions and web ACL.
+- Grant a single configuration-set ARN in the Lambda role, never `configuration-set/*`. The toolkit grants the exact `${AppStackName}-contact-mail` name, not a prefix: configuration sets share an account-wide namespace with other workloads (security review L-01).
 - Delivery option `TlsPolicy: REQUIRE`. No event destinations (YAGNI).
 - Don't change the SES identity resources: the prepare script's exit code 2 (SES identity removal/replacement) must not trigger.
 - Full gate before each commit: `pnpm check` from the repo root.
@@ -26,7 +26,7 @@ the CloudWatch log for request `940cfc18-de11-4a0a-b508-1acabcaa9aca` (2026-12-0
 
 1. **Lambda started without `SES_CONFIGURATION_SET`** (e.g. an old env or a manual console edit): config load must throw at startup, naming the variable. It must not send without a set and quietly fall back to the identity default. Covered: Task 1, `contact.config.spec.ts`.
 2. **Local `pnpm dev` with `MESSAGES_BUCKET` and no set:** it must keep working and send without `ConfigurationSetName`. Covered: Task 1, `ses-mailer.spec.ts` "omits the set when not configured".
-3. **Validation stack (`PortfolioSecurityValidationStack`):** the set name must fall inside the validation toolkit's `${AppStackName}-*` pattern. Covered: Task 2, named-resources test extended.
+3. **Validation stack (`PortfolioSecurityValidationStack`):** the set name must equal the validation toolkit's `${AppStackName}-contact-mail` grant. Covered: Task 2, named-resources test extended.
 4. **CloudFormation needs an action the execution policy omits** (create succeeds, update or delete later fails into `UPDATE_ROLLBACK_FAILED`): the action list must come from the resource schema's create, read, update and delete handlers, not from memory. Covered: Task 3 Step 1 (operator command) and test.
 5. **Toolkit deployed after the app, or not at all:** the boundary would deny `SendEmail` on the new set, and the same `AccessDenied` would return under a new name. Covered: ordering in Part B (B1 before B3) and smoke check B5.
 
@@ -156,8 +156,8 @@ Paste the output back. The action list in Step 4 is the union of the `create`, `
 
 - [ ] **Step 2: Write failing tests in `policy.test.mjs`**
 
-- `test('the workload boundary allows SendEmail through the stack configuration set only')`: find the `WorkloadBoundary` statement whose `Action` is `ses:SendEmail`. Its `Resource` `Fn::Sub` values are exactly `…:identity/*` and `…:configuration-set/${AppStackName}-*`. Its `Condition` deep-equals the three existing conditions (refs `SenderEmail`/`OwnerEmail`).
-- `test('the stack execution role manages only <stack>- configuration sets')`: the statement with `Sid === 'ContactConfigurationSet'` includes `ses:CreateConfigurationSet` and `ses:DeleteConfigurationSet`. Every `Resource` ends with `:configuration-set/${AppStackName}-*`. `Action` has no `*` wildcard, and no other execution statement grants a `ses:*ConfigurationSet*` action.
+- `test('the workload boundary allows SendEmail through the stack configuration set only')`: find the `WorkloadBoundary` statement whose `Action` is `ses:SendEmail`. Its `Resource` `Fn::Sub` values are exactly `…:identity/*` and `…:configuration-set/${AppStackName}-contact-mail`. Its `Condition` deep-equals the three existing conditions (refs `SenderEmail`/`OwnerEmail`).
+- `test('the stack execution role manages only the stack contact configuration set')`: the statement with `Sid === 'ContactConfigurationSet'` has exactly the 13-action schema union. Its only `Resource` is `…:configuration-set/${AppStackName}-contact-mail`. `Action` has no `*` wildcard, and no other execution statement grants a `ses:*ConfigurationSet*` action.
 
 - [ ] **Step 3: Run them and see them fail**
 
@@ -166,8 +166,8 @@ Expected: both new tests fail.
 
 - [ ] **Step 4: Implement**
 
-- `toolkit.mjs` boundary: change the `ses:SendEmail` resource to `[arn('ses', 'identity/*'), arn('ses', 'configuration-set/${AppStackName}-*')]`. Update the comment: SES also authorizes the configuration set named in the request.
-- `portfolio-execution-policy.json`: add `{"Sid": "ContactConfigurationSet", "Effect": "Allow", "Action": [<Step 1 union, sorted>], "Resource": [{"Fn::Sub": "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${AppStackName}-*"}]}`.
+- `toolkit.mjs` boundary: change the `ses:SendEmail` resource to `[arn('ses', 'identity/*'), arn('ses', 'configuration-set/${AppStackName}-contact-mail')]`. Update the comment: SES also authorizes the configuration set named in the request.
+- `portfolio-execution-policy.json`: add `{"Sid": "ContactConfigurationSet", "Effect": "Allow", "Action": [<Step 1 union, sorted>], "Resource": [{"Fn::Sub": "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${AppStackName}-contact-mail"}]}`.
 - `README.md`: extend "The first deployment surfaced … now in the policy." to also name the contact configuration set.
 
 - [ ] **Step 5: Run the gate**
@@ -192,7 +192,9 @@ git commit -m "feat(toolkit): allow the stack's SES configuration set in the bou
 
 ## Part B — Stack changes, in the required order (operator runs, results pasted back)
 
-The order matters. The toolkit changes only add permissions, so they're safe with the current app, but the new app needs them. Deploying the app first fails: either the change set can't create the set (execution policy), or sends are denied by the boundary.
+The order matters. The toolkit changes only add permissions, so they're safe with the current app, but the new app needs them. Deploying the app first fails: the change set can't create the set, and the stack rolls back. The boundary and the execution policy ship in the same toolkit deploy, so one can't be live without the other.
+
+The asset freeze in B3b is **required**, not optional (security review M-01). The contact Lambda references its code zip by bucket and key, with no version ID. Until the freeze, the prepare and file-publishing roles can still overwrite that key, so the reviewed change-set ARN alone doesn't prove which bytes the Lambda gets. Keep the freeze in place from verification through execution and the B5 checks.
 
 ### B0: Pre-flight
 
@@ -203,7 +205,7 @@ aws cloudformation describe-stacks --stack-name PortfolioToolkit --profile admin
   --query "Stacks[0].Parameters[?ParameterKey!='OwnerEmail' && ParameterKey!='SenderEmail']" --output table
 ```
 
-- [ ] Record where the stray default comes from (used in B6):
+- [ ] Record where the stray default comes from. This is informational only: this rollout doesn't change identity defaults (see B6):
 
 ```sh
 aws sesv2 get-email-identity --email-identity "$SENDER_EMAIL" --profile admin --region us-east-1 \
@@ -243,7 +245,7 @@ aws iam get-policy-version --policy-arn "$(cut -f1 <<<"$arn")" --version-id "$(c
   --query "PolicyVersion.Document.Statement[?Action=='ses:SendEmail'].Resource"
 ```
 
-Expected: both `identity/*` and `configuration-set/PortfolioStack-*`.
+Expected: both `identity/*` and `configuration-set/PortfolioStack-contact-mail`.
 
 ### B2: Build the release
 
@@ -261,10 +263,60 @@ aws cloudformation describe-change-set --change-set-name "$change_set_arn" --pro
 
 Expected: `Add AWS::SES::ConfigurationSet ContactMailConfigurationSet…`, and `Modify` on the contact `AWS::Lambda::Function` (`Replacement: False`) and its `AWS::IAM::Policy`. There must be no `Remove`, no `Replacement: True`, and no change to `AWS::SES::EmailIdentity`. The prepare script must not have exited with code 2. Other changes in the list mean `main` has unrelated commits; review those separately.
 
-### B4: Execute (execute profile)
+### B3b: Freeze and verify the release assets (required)
 
-- [ ] Optionally freeze assets first ([freeze procedure](../../../infra/bootstrap/README.md#prepare-freeze-and-execute)), then README › Releasing step 3: `execute-change-set` followed by `wait stack-update-complete`.
+This follows the [freeze procedure](../../../infra/bootstrap/README.md#prepare-freeze-and-execute). Finish all preparation first: preparing again after the freeze fails, because publishing is denied.
+
+- [ ] Freeze (admin profile), using the same template rendered in B1. Unlisted parameters keep their values:
+
+```sh
+aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$TMPDIR/toolkit.json" \
+  --capabilities CAPABILITY_NAMED_IAM --parameter-overrides FreezeAssets=true --profile admin --region us-east-1
+bucket="cdk-portfolio-assets-$PORTFOLIO_AWS_ACCOUNT-us-east-1"
+aws s3api get-bucket-policy --bucket "$bucket" --profile admin --query Policy --output text \
+  | node -e "const p=JSON.parse(require('fs').readFileSync(0));console.log(p.Statement.filter(s=>s.Effect==='Deny').map(s=>[].concat(s.Action).join(',')))"
+```
+
+Expected: a `Deny` that includes `s3:PutObject*` and `s3:DeleteObject*`.
+
+- [ ] List the release's assets: S3 key, packaging and source path from the reviewed assembly:
+
+```sh
+node -e "const fs=require('fs'),p=require('path'),d=process.argv[1];for(const f of fs.readdirSync(d).filter(n=>n.endsWith('.assets.json'))){const m=JSON.parse(fs.readFileSync(p.join(d,f)));for(const a of Object.values(m.files||{}))for(const t of Object.values(a.destinations))console.log([t.objectKey,a.source.packaging||'file',a.source.path].join('\t'))}" "$release_dir/assembly" > "$TMPDIR/assets.tsv"
+cat "$TMPDIR/assets.tsv"
+```
+
+- [ ] Check that the change set references only those objects:
+
+```sh
+aws cloudformation get-template --change-set-name "$change_set_arn" --profile portfolio-execute --region us-east-1 \
+  --query TemplateBody --output json > "$TMPDIR/change-set-template.json"
+node -e "const fs=require('fs');const keys=new Set(fs.readFileSync(process.argv[2],'utf8').split('\n').map(l=>l.split('\t')[0]).filter(Boolean));const found=new Set();JSON.parse(fs.readFileSync(process.argv[1]),(k,v)=>{if(typeof v==='string'&&/^[a-f0-9]{64}\.(zip|json)$/.test(v))found.add(v);return v});const bad=[...found].filter(k=>!keys.has(k));console.log(found.size+' referenced; '+(bad.length?'UNEXPECTED: '+bad.join(' '):'all in the release manifest'))" "$TMPDIR/change-set-template.json" "$TMPDIR/assets.tsv"
+```
+
+Expected: `… referenced; all in the release manifest`.
+
+- [ ] After the freeze, check that the frozen bytes match the reviewed assembly. Zips are unpacked and compared file by file with the assembly's source directory; other files are compared byte for byte:
+
+```sh
+while IFS=$'\t' read -r key packaging source; do
+  aws s3api get-object --bucket "$bucket" --key "$key" "$TMPDIR/asset-object" --profile portfolio-prepare --region us-east-1 >/dev/null
+  if [ "$packaging" = zip ]; then
+    rm -rf "$TMPDIR/asset-unzipped" && unzip -q "$TMPDIR/asset-object" -d "$TMPDIR/asset-unzipped" \
+      && diff -r "$TMPDIR/asset-unzipped" "$release_dir/assembly/$source" >/dev/null && echo "OK       $key" || echo "MISMATCH $key"
+  else
+    cmp -s "$TMPDIR/asset-object" "$release_dir/assembly/$source" && echo "OK       $key" || echo "MISMATCH $key"
+  fi
+done < "$TMPDIR/assets.tsv"
+```
+
+Expected: every line `OK`. Any `MISMATCH`, or a failed download, means stop: don't execute. Prepare a fresh release after reopening publication.
+
+### B4: Execute (execute profile, assets still frozen)
+
+- [ ] README › Releasing step 3: `describe-change-set` (it must match B3), then `execute-change-set` for the recorded ARN only, then `wait stack-update-complete`.
 - [ ] If it fails, paste the failed-events query output from README step 3. An `is not authorized to perform ses:…ConfigurationSet…` failure means Task 3's action list is missing an action: add it with a test and repeat B1.
+- [ ] If CloudFormation rolls the stack back, run the B5 log query too and look for `Missing required environment variable: SES_CONFIGURATION_SET`. During a rollback, CloudFormation restores the Lambda configuration (removing the variable) before the code. For those seconds the new code can run without the variable, and a submission fails before it is stored, so the visitor sees "Something went wrong." This is accepted; see L-02 under Security review dispositions.
 
 ### B5: Verify
 
@@ -289,20 +341,45 @@ aws logs tail "$(aws lambda get-function-configuration --function-name "$fn" --p
   --since 10m --profile admin --region us-east-1 | grep -E 'Stored message|notification failed'
 ```
 
-### B6: Optional cleanup of the console default
-
-Do this only after B5 passes. The Lambda no longer depends on the default, but leaving it in place lets it quietly govern any future sender that omits a set.
-
-- [ ] Check that nothing else relies on it (event destinations or other senders):
+- [ ] Reopen publication for the next release (admin profile), only after the checks above pass:
 
 ```sh
-aws sesv2 get-configuration-set-event-destinations --configuration-set-name my-first-configuration-set --profile admin --region us-east-1
+aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$TMPDIR/toolkit.json" \
+  --capabilities CAPABILITY_NAMED_IAM --parameter-overrides FreezeAssets=false --profile admin --region us-east-1
 ```
 
-- [ ] Detach it from each identity found in B0. Leaving out `--configuration-set-name` clears the default:
+### B6: Console default cleanup — not part of this rollout
 
-```sh
-aws sesv2 put-email-identity-configuration-set-attributes --email-identity "<identity from B0>" --profile admin --region us-east-1
-```
+The app doesn't depend on identity defaults any more: an explicit `ConfigurationSetName` replaces any default. So `my-first-configuration-set` and its identity associations stay as they are (security review L-03). The event-destination list only shows event routing. It doesn't show other identities that use the set as their default, or applications that name it explicitly. Detaching a domain-level default also changes delivery settings for every sender under that domain.
 
-- [ ] Optional, if B6's first check shows nothing depends on it: `aws sesv2 delete-configuration-set --configuration-set-name my-first-configuration-set --profile admin --region us-east-1`. Send one more contact-form message to confirm delivery.
+Detach or delete it only in a separate change, after the SES operator has:
+
+- [ ] listed every identity's default set (`aws sesv2 list-email-identities`, then `get-email-identity --query ConfigurationSetName` for each), including domain identities that addresses inherit from;
+- [ ] searched every workload that sends from this account and region for explicit `ConfigurationSetName` / `X-SES-CONFIGURATION-SET` references to it;
+- [ ] checked its event destinations (`get-configuration-set-event-destinations`);
+- [ ] agreed a validation send for each affected sender.
+
+---
+
+## Security review dispositions
+
+From [`PORTFOLIO_SES_CONFIGURATION_SET_DIFFERENTIAL_REVIEW_2026-12-01.md`](../../security-audits/PORTFOLIO_SES_CONFIGURATION_SET_DIFFERENTIAL_REVIEW_2026-12-01.md), reviewing up to `031f915`.
+
+| Finding                                                                   | Disposition                                                                                                                                                                                                                                                                                                                                                                       | Where                                                                               |
+| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| **M-01** Rollout permits execution with mutable release assets            | **Amended.** The freeze is required. B3b freezes, checks the bucket-policy deny, checks that the change set references only objects listed in the assembly manifest, and compares the frozen bytes with the reviewed assembly before B4. The freeze stays in place through B5, and publication reopens only afterwards. The root README release step now requires the freeze too. | Part B intro, B3b, B4, B5; `README.md` › Releasing step 3                           |
+| **L-01** Toolkit grants management of every `<stack>-*` configuration set | **Fixed.** The execution policy and the workload boundary name `${AppStackName}-contact-mail` exactly. The policy tests pin the exact ARN; they failed against the prefix first.                                                                                                                                                                                                  | `infra/bootstrap/toolkit.mjs`, `portfolio-execution-policy.json`, `policy.test.mjs` |
+| **L-02** A Lambda rollback can briefly break contact submissions          | **Accepted and documented.** See below.                                                                                                                                                                                                                                                                                                                                           | B4 rollback note                                                                    |
+| **L-03** Old configuration set cleanup checks only event destinations     | **Amended.** Cleanup is removed from this rollout and replaced with the inventory needed before a separate change.                                                                                                                                                                                                                                                                | B0, B6                                                                              |
+
+**L-02 rationale.** The window happens only if a deploy has already failed and is rolling back. CloudFormation restores the configuration (dropping `SES_CONFIGURATION_SET`) before the old code is back, so it lasts a few seconds. The failure is visible, not silent: Nest stops before the S3 write, the Function URL returns an error, and the form shows "Something went wrong.", so the visitor knows to retry. Nothing is stored in a half-finished state.
+
+The forward deploy has no such window. In the same CloudFormation order the review cites, configuration comes before code: the variable arrives first, and the old code ignores it.
+
+Alternatives considered:
+
+- **Staged two-release rollout** (set, policy and environment first, code second): doubles the prepare, freeze, verify and execute cycle. For a low-traffic portfolio form, that isn't worth avoiding a few seconds in a rollback that's already an incident.
+- **Versioned Lambda behind an alias-qualified Function URL:** changes ingress architecture and is out of scope for this fix.
+- **Making the variable non-fatal:** would let a misconfigured Lambda fall back to the identity's default set. That is the exact silent `AccessDenied` this change removes, and it would happen in steady state rather than for seconds.
+
+Cost if this judgment is wrong: a submission sent during a rollback window fails visibly and has to be resent.
