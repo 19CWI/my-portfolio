@@ -1,19 +1,17 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { inflateRawSync } from 'node:zlib';
 import { loadOperatorEnv, releaseTarget } from './prepare-release.mjs';
 import { verifyRelease } from './release-assembly.mjs';
 
 const json = (path) => JSON.parse(readFileSync(path, 'utf8'));
+const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 const assetKey = /^[a-f0-9]{64}\.(zip|json)$/;
 const list = (value) => [value].flat();
-const unreadableZip = () => {
-  throw new Error('not a readable zip archive');
-};
 
 /** Every file asset destination in the verified assembly, keyed by object key. */
 function releaseAssets(assembly, bucket) {
@@ -104,62 +102,6 @@ export function checkFreeze(policy, bucket) {
   }
 }
 
-/** Reads a zip's file entries (stored or deflated) into a map of path to bytes. */
-export function readZip(buffer) {
-  const fail = unreadableZip;
-  let end = -1;
-  for (let at = buffer.length - 22; at >= Math.max(0, buffer.length - 65557); at--) {
-    if (buffer.readUInt32LE(at) === 0x06054b50) {
-      end = at;
-      break;
-    }
-  }
-  if (end < 0) fail();
-  const count = buffer.readUInt16LE(end + 10);
-  let at = buffer.readUInt32LE(end + 16);
-  const files = new Map();
-  for (let index = 0; index < count; index++) {
-    if (at + 46 > buffer.length || buffer.readUInt32LE(at) !== 0x02014b50) fail();
-    const method = buffer.readUInt16LE(at + 10);
-    const compressed = buffer.readUInt32LE(at + 20);
-    const size = buffer.readUInt32LE(at + 24);
-    const nameLength = buffer.readUInt16LE(at + 28);
-    const extraLength = buffer.readUInt16LE(at + 30);
-    const commentLength = buffer.readUInt16LE(at + 32);
-    const local = buffer.readUInt32LE(at + 42);
-    const name = buffer.toString('utf8', at + 46, at + 46 + nameLength);
-    at += 46 + nameLength + extraLength + commentLength;
-    if (compressed === 0xffffffff || size === 0xffffffff || local === 0xffffffff) fail();
-    if (name.endsWith('/')) continue;
-    if (buffer.readUInt32LE(local) !== 0x04034b50) fail();
-    const start = local + 30 + buffer.readUInt16LE(local + 26) + buffer.readUInt16LE(local + 28);
-    const body = buffer.subarray(start, start + compressed);
-    const data = method === 0 ? body : method === 8 ? inflateRawSync(body) : fail();
-    if (data.length !== size || files.has(name)) fail();
-    files.set(name, data);
-  }
-  return files;
-}
-
-function directoryFiles(root) {
-  const files = new Map();
-  (function walk(path, prefix) {
-    for (const name of readdirSync(path).toSorted()) {
-      const child = join(path, name);
-      if (lstatSync(child).isDirectory()) walk(child, prefix + name + '/');
-      else files.set(prefix + name, readFileSync(child));
-    }
-  })(root, '');
-  return files;
-}
-
-function sameFiles(actual, expected) {
-  return (
-    actual.size === expected.size &&
-    [...expected].every(([name, data]) => actual.get(name)?.equals(data))
-  );
-}
-
 /**
  * Verifies a prepared release after the asset freeze: the freeze denies writes to the release
  * bucket, the change set deploys the reviewed template, every asset it reads is in the reviewed
@@ -196,23 +138,11 @@ export function verifyFrozenRelease({ directory, target, aws }) {
         });
       }
       if (!existsSync(downloaded)) throw new Error('Could not download ' + asset.key + '.');
-      const bytes = readFileSync(downloaded);
-      const source = join(assembly, asset.path);
-      let matches;
-      if (asset.packaging === 'zip') {
-        let entries;
-        try {
-          entries = readZip(bytes);
-        } catch (error) {
-          throw new Error('Could not unpack ' + asset.key + ': ' + error.message, {
-            cause: error,
-          });
-        }
-        matches = sameFiles(entries, directoryFiles(source));
-      } else {
-        matches = bytes.equals(readFileSync(source));
+      // Every asset is a file in the fingerprinted release (verifyRelease rejects directory
+      // assets), so the frozen object must be that file's exact bytes.
+      if (sha256(readFileSync(downloaded)) !== sha256(readFileSync(join(assembly, asset.path)))) {
+        throw new Error('Mismatch: ' + asset.key + ' differs from ' + asset.path + '.');
       }
-      if (!matches) throw new Error('Mismatch: ' + asset.key + ' differs from ' + asset.path + '.');
     } finally {
       rmSync(work, { recursive: true, force: true });
     }
