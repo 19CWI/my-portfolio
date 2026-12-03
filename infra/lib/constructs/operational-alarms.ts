@@ -18,7 +18,7 @@ export interface OperationalAlarmsProps {
   contactFunction: IFunction;
   ownerNotificationFailures: IMetric;
   distribution: IDistribution;
-  webAclName?: string;
+  webAclName: string;
   mailConfigurationSetName: string;
   notificationEmail: string;
 }
@@ -67,16 +67,14 @@ export class OperationalAlarms extends Construct {
     });
     this.addAlarm('site-5xx-rate', siteErrors, 5, 2);
     // CloudFront's whole-ACL series uses the ACL name and has no Region dimension.
-    if (props.webAclName) {
-      const metric = new Metric({
-        namespace: 'AWS/WAFV2',
-        metricName: 'BlockedRequests',
-        dimensionsMap: { Rule: 'ALL', WebACL: props.webAclName },
-        statistic: 'Sum',
-        period,
-      });
-      this.addAlarm('waf-blocks', metric, 100);
-    }
+    const wafBlocks = new Metric({
+      namespace: 'AWS/WAFV2',
+      metricName: 'BlockedRequests',
+      dimensionsMap: { Rule: 'ALL', WebACL: props.webAclName },
+      statistic: 'Sum',
+      period,
+    });
+    this.addAlarm('waf-blocks', wafBlocks, 100);
 
     for (const [name, metricName] of [
       ['ses-bounces', 'Bounce'],
