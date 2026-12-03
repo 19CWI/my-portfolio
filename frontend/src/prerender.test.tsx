@@ -75,6 +75,10 @@ describe('prerendering', () => {
       'content',
       seo.description,
     );
+    expect(document.head.querySelector('meta[name="author"]')).toHaveAttribute(
+      'content',
+      site.name,
+    );
     // Body markup only: no head tags left inside #root.
     expect(container.querySelector('title, meta')).toBeNull();
   });
