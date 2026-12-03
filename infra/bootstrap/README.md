@@ -75,6 +75,11 @@ An IAM administrator deploys changes to `PortfolioToolkit`. Parameters omitted f
 and use the compact, size-checked JSON helper for both the saved live template and the proposed
 template. CloudFormation accepts up to 51,200 bytes inline. [Toolkit rollout and Git Bash helper](../../docs/superpowers/plans/2026-12-02-toolkit-hardening.md#step-2-operator-read-only-infrastructure-preflight-physical-ids-toolkit-state-standard-template).
 
+On the first production upgrade with `NarrowResourceIds`, finish and verify R1 before deploying
+the guarded template. R1 uses the current live template to set and verify all five physical IDs.
+Before R2, confirm the legacy HTTP API is absent. Repeat that inventory for any active validation
+environment before applying the same template there. [R1 narrowing and R2 prerequisites](../../docs/superpowers/plans/2026-12-02-toolkit-hardening.md#b1-r1--narrow-the-five-ids-11).
+
 ```sh
 node.exe infra/bootstrap/toolkit.mjs "$TMPDIR/toolkit-review.json"
 write_inline_toolkit "$TMPDIR/toolkit.json" < "$TMPDIR/toolkit-review.json"
@@ -132,6 +137,10 @@ repository.
   `bin/cdk` entry point. Use `pnpm release:prepare` in the prepare session. It runs CDK against a
   verified temporary copy of the release. On an update, CDK first deletes its earlier change sets,
   which the prepare role allows. See the [release checklist](../../README.md#aws-releases).
+- Before preparing a routine production release, check the live toolkit template and ID parameters.
+  A pre-R2 template can still freeze or reopen with its current values. If the live template
+  contains `NarrowResourceIds` and any of the five IDs is `*`, resolve narrowing before preparing
+  the release. Reserve `AllowWildcardIds` overrides for initial creation or a reviewed replacement.
 - Record the prepared change-set ARN and verified artifact digest. Finish all preparation and
   have the toolkit administrator fetch the current toolkit template with `fetch_toolkit_template`
   and set `FreezeAssets=true` as the sole parameter override, using the compact file and the
@@ -145,8 +154,9 @@ repository.
   release, so the publisher uploads those exact archives. Don't execute after a failure.
 - Review the entire change set from the execute session. Approve any managed SES identity removal
   or replacement explicitly. Apply only the reviewed ARN. Wait for the application stack and run
-  the smoke checks before the toolkit administrator reopens publication for the next release by
-  setting `FreezeAssets=false` using the same compact live template and toolkit review steps.
+  the smoke checks before the toolkit administrator reopens publication. Fetch the currently
+  deployed toolkit template, then repeat the toolkit review steps with `FreezeAssets=false` as
+  the sole parameter override.
 - Handle `UPDATE_ROLLBACK_FAILED` with the separate AWS recovery operator. Review the failed
   rollback operation, repair the scoped permission if necessary, and continue the rollback.
   Restore the intended execution role after any use of a recovery execution role.

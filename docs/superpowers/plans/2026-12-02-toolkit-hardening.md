@@ -12,9 +12,9 @@
 
 ## Open questions (operator decides before Part B)
 
-1. **Two toolkit redeploys or one?** Recommended: two. R1 (#11) can run right after Task 0 and doesn't wait for code review. Its change set can touch only `CloudFormationExecutionRole` and `WorkloadBoundary`, and it's checked with the IAM policy simulator before any release depends on it. R2 then changes trust policies and the bucket. If both ship in one deploy and the next release fails with `not authorized`, nobody can tell which change caused it. Folding them together saves one admin change set. If you choose that, B2 passes the five IDs as `--parameter-overrides` and B1 is skipped.
+1. **Toolkit update order.** R1 (#11) uses the current live template and can run after Task 0. Its change set can touch only `CloudFormationExecutionRole` and `WorkloadBoundary`. Verify all five physical IDs with the IAM simulator before installing the guarded template in R2.
 2. **Add the wildcard guard (Task 4)?** Recommended: yes. It adds `AllowWildcardIds` (default `false`) and a CloudFormation rule that rejects `*` for the five IDs unless that parameter is `true`. Without it, nothing stops a later toolkit deploy (the #9 OIDC roles, a validation rehearsal copied into production) from passing `*` again.
-3. **The validation toolkit** (`PortfolioSecurityValidationToolkit`, `Qualifier=portval`, in `PORTFOLIO_VALIDATION_AWS_ACCOUNT`): does it still exist? If it does, R2's template also needs to go there with `AllowWildcardIds=true` before the next rehearsal. Otherwise its parameters no longer match the template. This plan assumes it is idle and leaves it out of Part B. Say if it should be redeployed or deleted.
+3. **The validation toolkit** (`PortfolioSecurityValidationToolkit`, `Qualifier=portval`, in `PORTFOLIO_VALIDATION_AWS_ACCOUNT`): does it still exist? Verify the legacy HTTP API inventory before applying R2 there. Review the validation parameters separately, including any `AllowWildcardIds=true` needed for a rehearsal. Part B covers the production toolkit.
 4. **`aws-cdk:bootstrap-role` role tags** (standard template v6): recommended **not** adopted. Account policies often grant `sts:AssumeRole` on roles carrying that tag (CI pipelines), and our trust policies don't need the tag. Say if you want them anyway.
 5. **Probe release after R2** (B5): recommended. Build from `main` and compare with the latest deployed release. If the stack and assets are unchanged, expect an empty change set. If other changes have landed since the latest deployment, B5 becomes a normal release, with freeze, verification and execution. Alternative: skip B5 and let the next real release be the proof.
 
@@ -160,8 +160,9 @@ node.exe -e '
 echo "=== 7 boundary policy versions (limit 5)"
 aws iam list-policy-versions --policy-arn "arn:aws:iam::$acct:policy/portfolio-portfolio-workload-boundary" --profile admin \
   --query 'Versions[].[VersionId,IsDefaultVersion,CreateDate]' --output table
-echo "=== 8 legacy HTTP APIs (expect none)"
-aws apigatewayv2 get-apis --profile admin --region us-east-1 --query 'Items[].[ApiId,Name]' --output table
+echo "=== 8 HTTP API inventory"
+aws apigatewayv2 get-apis --profile admin --region us-east-1 \
+  --query "Items[?ProtocolType=='HTTP'].[ApiId,Name]" --output table
 echo "=== 9 toolkit drift (detection does not change resources)"
 drift=$(aws cloudformation detect-stack-drift --stack-name PortfolioToolkit --profile admin --region us-east-1 --query StackDriftDetectionId --output text)
 for attempt in {1..60}; do
@@ -197,7 +198,7 @@ Keep `$TMPDIR/toolkit-live-before.json` as written by the helper. R1 and its rol
 - Section 4: the app stack is `*_COMPLETE`, and no change set is `AVAILABLE` (an older `FAILED` empty one is fine).
 - Section 5: `6`. Section 6: at most 51,200 bytes and `live == main`, including the deployed `AlarmProvisioningPolicy`. If it says `live != main`, identify the differences locally before proceeding. B1 must use the live template.
 - Section 7: if 5 versions already exist, B1 fails with `LimitExceeded`; delete the oldest non-default version first (B1 known failures).
-- Section 8: empty. Section 9: `DETECTION_COMPLETE IN_SYNC` and no `MODIFIED`/`DELETED` resources. Section 10: `2.1149.0` and `Value: "34"`, matching Step 1.
+- Section 8: confirm the environment has no legacy portfolio HTTP API. Check the owning stack if a result could belong to the old deployment. Section 9: `DETECTION_COMPLETE IN_SYNC` and no `MODIFIED`/`DELETED` resources. Section 10: `2.1149.0` and `Value: "34"`, matching Step 1.
 
 ### Step 3 (operator, read-only, after the physical IDs are checked): simulator baseline
 
@@ -462,7 +463,9 @@ Known failures in B1:
 
 ### B2: R2 — deploy the merged template (#12, #13, guard)
 
-- [ ] **Precondition:** the PR is merged, B1 is verified, and B0 has been re-run. Then, on up-to-date `main`:
+- [ ] **Precondition:** the PR is merged, B1 is verified, and B0 has been re-run. Re-run Task 0 Step 2 section 8 before R2 and confirm the legacy portfolio HTTP API is absent. Before applying the guarded template to an active validation environment, make the same check in its account and region. If a legacy HTTP API remains, hold R2 for that environment and retain its current toolkit permissions while the operator completes the owning stack's reviewed migration or teardown. Repeat the inventory after cleanup.
+
+Then, on up-to-date `main`:
 
 ```sh
 (
