@@ -55,6 +55,19 @@ describe('definePortfolioApp', () => {
     expect(artifact.template.Metadata?.PortfolioSynthFixture).toBeUndefined();
   });
 
+  it('ignores a stale PORTFOLIO_ORIGIN_STAGE and always builds the signed origin', () => {
+    stubEnv({ HOSTED_ZONE_ID: 'ZREALZONE0000000000', CDK_DEFAULT_ACCOUNT: '123456789012' });
+    vi.stubEnv('PORTFOLIO_ORIGIN_STAGE', 'legacy');
+    const app = newApp();
+    const resources = Object.values<CfnResource>(synth(app).template.Resources);
+
+    expect(resources.filter(({ Type }) => Type === 'AWS::WAFv2::WebACL')).toHaveLength(1);
+    expect(resources.filter(({ Type }) => Type === 'AWS::Lambda::Url')).toHaveLength(1);
+    expect(resources.filter(({ Type }) => Type === 'AWS::ApiGatewayV2::Api')).toHaveLength(0);
+    expect(resources.filter(({ Type }) => Type === 'AWS::CloudFront::Function')).toHaveLength(2);
+    expect(loadConfig(app)).not.toHaveProperty('originStage');
+  });
+
   it('still requires a hosted zone ID without the check-only context', () => {
     stubEnv({ HOSTED_ZONE_ID: '' });
     expect(() => definePortfolioApp(newApp(), fakeBuilds())).toThrow(/hostedZoneId is required/);
