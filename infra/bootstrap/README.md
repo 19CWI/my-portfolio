@@ -40,7 +40,9 @@ a permissions boundary for roles it creates. CDK's standard bootstrap gives that
 `AdministratorAccess`, which hides what CloudFormation needs. The application policy covers the
 bootstrap version SSM parameter and the BucketDeployment CLI layers. A separate managed policy
 attached to the same role covers the stack's metric alarms and SNS topic, and the contact log metric
-filter and SES event destination. The contact configuration set (`<stack>-contact-mail`) is allowed
+filter and SES event destination. A second managed policy covers the imported SES domain identity
+(read and update only, never create or delete) and its DKIM, MAIL FROM and DMARC records, allowed by
+record name and type only. The contact configuration set (`<stack>-contact-mail`) is allowed
 in both the application policy and the boundary,
 because SES authorizes `SendEmail` against the configuration set as well as the identity. A new
 resource type will likely need a policy addition here before its release.
@@ -55,7 +57,7 @@ Updates to `toolkit.mjs` or the toolkit's policy files take effect after an IAM 
 redeploys `PortfolioToolkit`. Parameters left out of `--parameter-overrides` keep their current values.
 For the alarms release, update the toolkit first and check that the CloudFormation execution role
 has the attached `portfolio-<qualifier>-alarms-<region>` policy before preparing the application
-change set. [Toolkit template](toolkit.mjs) · [Application policy](portfolio-execution-policy.json) · [Alarm provisioning policy](portfolio-alarms-policy.json)
+change set. [Toolkit template](toolkit.mjs) · [Application policy](portfolio-execution-policy.json) · [Alarm provisioning policy](portfolio-alarms-policy.json) · [Mail domain policy](portfolio-mail-domain-policy.json)
 
 ```sh
 node infra/bootstrap/toolkit.mjs /tmp/toolkit.json

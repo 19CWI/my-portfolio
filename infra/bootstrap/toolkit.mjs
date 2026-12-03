@@ -100,6 +100,9 @@ const executionPolicy = JSON.parse(
 const alarmPolicy = JSON.parse(
   readFileSync(new URL('./portfolio-alarms-policy.json', import.meta.url), 'utf8'),
 );
+const mailDomainPolicy = JSON.parse(
+  readFileSync(new URL('./portfolio-mail-domain-policy.json', import.meta.url), 'utf8'),
+);
 
 const idPattern = '[A-Za-z0-9-]+|\\*';
 const operator = stringParameter('arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+');
@@ -213,6 +216,16 @@ export const toolkit = {
       Properties: {
         ManagedPolicyName: sub('portfolio-${Qualifier}-alarms-${AWS::Region}'),
         PolicyDocument: alarmPolicy,
+        Roles: [ref('CloudFormationExecutionRole')],
+      },
+    },
+    // The imported SES domain identity and its DKIM, MAIL FROM and DMARC records. A separate policy
+    // because the inline application policy is close to IAM's aggregate inline size limit.
+    MailDomainProvisioningPolicy: {
+      Type: 'AWS::IAM::ManagedPolicy',
+      Properties: {
+        ManagedPolicyName: sub('portfolio-${Qualifier}-mail-domain-${AWS::Region}'),
+        PolicyDocument: mailDomainPolicy,
         Roles: [ref('CloudFormationExecutionRole')],
       },
     },

@@ -311,3 +311,135 @@ test('alarm provisioning adds no workload or role-passing permissions', () => {
     ),
   );
 });
+
+const mailPolicy = resources.MailDomainProvisioningPolicy;
+const mailStatements = mailPolicy?.Properties.PolicyDocument.Statement ?? [];
+const domainIdentity =
+  'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${DomainName}';
+
+test('the mail-domain policy is a separate managed policy on the execution role', () => {
+  assert.ok(mailPolicy, 'MailDomainProvisioningPolicy is required');
+  assert.equal(mailPolicy.Type, 'AWS::IAM::ManagedPolicy');
+  assert.deepEqual(mailPolicy.Properties.ManagedPolicyName, {
+    'Fn::Sub': 'portfolio-${Qualifier}-mail-domain-${AWS::Region}',
+  });
+  assert.deepEqual(mailPolicy.Properties.Roles, [{ Ref: 'CloudFormationExecutionRole' }]);
+  assert.deepEqual(
+    mailStatements.map((statement) => statement.Sid),
+    ['ContactDomainIdentity', 'MailDkimRecords', 'MailFromRecords', 'DmarcRecord'],
+  );
+  // The inline application policy is close to IAM's 10,240-character aggregate limit.
+  const inline = JSON.stringify(statements('CloudFormationExecutionRole'));
+  for (const fragment of ['identity/${DomainName}', '_domainkey', 'mail.${DomainName}', '_dmarc']) {
+    assert.ok(!inline.includes(fragment), fragment);
+  }
+});
+
+test('the stack execution role reads and updates only the domain SES identity', () => {
+  // The union of the AWS::SES::EmailIdentity read and update handler permissions. The identity is
+  // imported with DeletionPolicy Retain, so CloudFormation never creates or deletes it.
+  const identity = mailStatements.find((statement) => statement.Sid === 'ContactDomainIdentity');
+  assert.ok(identity, 'ContactDomainIdentity statement is required');
+  assert.equal(identity.Effect, 'Allow');
+  assert.deepEqual(identity.Action.toSorted(), [
+    'ses:GetEmailIdentity',
+    'ses:ListTagsForResource',
+    'ses:PutEmailIdentityConfigurationSetAttributes',
+    'ses:PutEmailIdentityDkimAttributes',
+    'ses:PutEmailIdentityDkimSigningAttributes',
+    'ses:PutEmailIdentityFeedbackAttributes',
+    'ses:PutEmailIdentityMailFromAttributes',
+    'ses:TagResource',
+    'ses:UntagResource',
+  ]);
+  assert.ok(identity.Action.every((action) => !action.includes('*')));
+  assert.deepEqual(
+    [identity.Resource].flat().map((value) => value['Fn::Sub']),
+    [domainIdentity],
+  );
+  const everyExecutionStatement = [
+    ...statements('CloudFormationExecutionRole'),
+    ...alarmStatements,
+    ...mailStatements,
+  ];
+  assert.ok(
+    !everyExecutionStatement.some(
+      (statement) =>
+        [statement.Action]
+          .flat()
+          .some((action) => /^ses:(Create|Delete)EmailIdentity$/.test(action)) &&
+        [statement.Resource].flat().some((value) => value?.['Fn::Sub'] === domainIdentity),
+    ),
+  );
+});
+
+test('mail DNS changes are limited to DKIM, MAIL FROM and DMARC names and types', () => {
+  const domain = 'example.com';
+  const resolve = (value) =>
+    (typeof value === 'string' ? value : (value['Fn::Sub'] ?? `\${${value.Ref}}`)).replaceAll(
+      '${DomainName}',
+      domain,
+    );
+  const recordStatements = [
+    ...statements('CloudFormationExecutionRole'),
+    ...alarmStatements,
+    ...mailStatements,
+  ].filter((statement) => [statement.Action].flat().includes('route53:ChangeResourceRecordSets'));
+  const allowed = (name, type) =>
+    recordStatements.some((statement) => {
+      const names =
+        statement.Condition['ForAllValues:StringLike'][
+          'route53:ChangeResourceRecordSetsNormalizedRecordNames'
+        ].map(resolve);
+      const types =
+        statement.Condition['ForAllValues:StringEquals'][
+          'route53:ChangeResourceRecordSetsRecordTypes'
+        ];
+      return (
+        names.some((pattern) =>
+          new RegExp('^' + pattern.replaceAll('.', '\\.').replaceAll('*', '.*') + '$').test(name),
+        ) && types.includes(type)
+      );
+    });
+  for (const [name, type] of [
+    ['abc123._domainkey.example.com', 'CNAME'],
+    ['mail.example.com', 'MX'],
+    ['mail.example.com', 'TXT'],
+    ['_dmarc.example.com', 'TXT'],
+    ['example.com', 'A'],
+    ['_x.example.com', 'CNAME'],
+  ]) {
+    assert.ok(allowed(name, type), `${name} ${type} must be allowed`);
+  }
+  for (const [name, type] of [
+    ['example.com', 'TXT'],
+    ['example.com', 'MX'],
+    ['www.example.com', 'MX'],
+    ['mail.example.com', 'CNAME'],
+    ['abc._domainkey.example.com', 'TXT'],
+    ['other.example.com', 'TXT'],
+  ]) {
+    assert.ok(!allowed(name, type), `${name} ${type} must be denied`);
+  }
+});
+
+test('the resolved mail-domain policy stays within the managed policy size limit', () => {
+  const values = {
+    'AWS::Partition': 'aws',
+    'AWS::Region': 'us-east-1',
+    'AWS::AccountId': '123456789012',
+    DomainName: 'iwamototech.ca',
+    HostedZoneId: 'Z0123456789ABCDEFGHIJ',
+  };
+  const document = mailPolicy?.Properties.PolicyDocument;
+  assert.ok(document, 'mail-domain permissions must have their own IAM policy');
+  const resolved = JSON.stringify(
+    document,
+    (key, value) =>
+      value?.['Fn::Sub']?.replace(/\$\{([^}]+)\}/g, (_, name) => {
+        assert.ok(Object.hasOwn(values, name), `Missing policy test value: ${name}`);
+        return values[name];
+      }) ?? value,
+  );
+  assert.ok(resolved.length <= 6144, `Managed policy rendered to ${resolved.length} characters`);
+});
