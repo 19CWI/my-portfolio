@@ -142,6 +142,58 @@ export const PRE_EXISTING_FLAGS = [
   '@aws-cdk/aws-lambda:recognizeLayerVersion',
 ];
 
+const isPartition = (part: unknown) =>
+  typeof part === 'object' &&
+  part !== null &&
+  (part as Record<string, unknown>).Ref === 'AWS::Partition';
+
+/**
+ * What @aws-cdk/core:enablePartitionLiterals should do to a template: every
+ * `{"Fn::Join":["",[…, {"Ref":"AWS::Partition"}, …]]}` whose other parts are plain strings
+ * becomes the literal string with the partition `aws`. Anything else is left as it is.
+ */
+export function resolvePartitionJoins(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(resolvePartitionJoins);
+  if (typeof value !== 'object' || value === null) return value;
+  const join = (value as Record<string, unknown>)['Fn::Join'];
+  if (Object.keys(value).length === 1 && Array.isArray(join) && join[0] === '') {
+    const parts: unknown = join[1];
+    if (
+      Array.isArray(parts) &&
+      parts.some(isPartition) &&
+      parts.every((part) => typeof part === 'string' || isPartition(part))
+    ) {
+      return parts.map((part) => (isPartition(part) ? 'aws' : part)).join('');
+    }
+  }
+  return Object.fromEntries(
+    Object.entries(value).map(([key, child]) => [key, resolvePartitionJoins(child)]),
+  );
+}
+
+/**
+ * A copy of `template` with resolvePartitionJoins applied only at the given JSON Pointer paths
+ * (formatChange lines such as `~ /Resources/X/Properties/Y` are accepted too). The flag doesn't
+ * rewrite every partition join (AWS managed policy ARNs keep theirs), so only the reviewed paths
+ * are resolved.
+ */
+export function resolvePartitionJoinsAt(template: unknown, paths: string[]): unknown {
+  const copy = structuredClone(template) as Record<string, unknown>;
+  for (const path of paths) {
+    const keys = path
+      .replace(/^[~+-] /, '')
+      .split('/')
+      .slice(1)
+      .map((key) => key.replace(/~1/g, '/').replace(/~0/g, '~'));
+    const last = keys.pop();
+    let parent: Record<string, unknown> = copy;
+    for (const key of keys) parent = parent[key] as Record<string, unknown>;
+    if (last === undefined || !(last in parent)) throw new Error('No value at ' + path);
+    parent[last] = resolvePartitionJoins(parent[last]);
+  }
+  return copy;
+}
+
 export function decidedValue(flag: string): unknown {
   return flag in REJECTED_FLAGS
     ? REJECTED_FLAGS[flag].value

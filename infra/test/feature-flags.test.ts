@@ -12,6 +12,7 @@ import {
   type FlagBatch,
   PRE_EXISTING_FLAGS,
   REJECTED_FLAGS,
+  resolvePartitionJoinsAt,
 } from './flag-decisions';
 import { fakeBuilds } from './support';
 
@@ -80,6 +81,19 @@ describe('CDK feature flag decisions', () => {
       const before = synthPortfolio(without(cdkContext, keys), validation).template;
       const after = synthPortfolio(cdkContext, validation).template;
       expect(templateDiff(before, after).map(formatChange)).toEqual(EXPECTED_CHANGES[batch]);
+    },
+  );
+
+  it.each([false, true])(
+    'partition-literals batch only turns partition joins into arn:aws literals (validation=%s)',
+    (validation) => {
+      const keys = FLAG_BATCHES['partition-literals'];
+      const before = synthPortfolio(without(cdkContext, keys), validation).template;
+      const after = synthPortfolio(cdkContext, validation).template;
+      // Outside the reviewed paths nothing changes; inside them only the partition joins resolve.
+      expect(resolvePartitionJoinsAt(before, EXPECTED_CHANGES['partition-literals'])).toEqual(
+        after,
+      );
     },
   );
 
