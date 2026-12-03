@@ -62,6 +62,12 @@
         },
         "ForAllValues:StringEquals": { "route53:ChangeResourceRecordSetsRecordTypes": ["TXT"] }
       }
+    },
+    {
+      "Sid": "FindHostedZonesForRecordImport",
+      "Effect": "Allow",
+      "Action": ["route53:ListHostedZones"],
+      "Resource": "*"
     }
   ]
 }

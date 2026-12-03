@@ -42,7 +42,8 @@ bootstrap version SSM parameter and the BucketDeployment CLI layers. A separate 
 attached to the same role covers the stack's metric alarms and SNS topic, and the contact log metric
 filter and SES event destination. A second managed policy covers the imported SES domain identity
 (read and update only, never create or delete) and its DKIM, MAIL FROM and DMARC records, allowed by
-record name and type only. The contact configuration set (`<stack>-contact-mail`) is allowed
+record name and type only, plus `route53:ListHostedZones`, which the record read handler needs to
+import them. The contact configuration set (`<stack>-contact-mail`) is allowed
 in both the application policy and the boundary,
 because SES authorizes `SendEmail` against the configuration set as well as the identity. A new
 resource type will likely need a policy addition here before its release.
@@ -67,10 +68,11 @@ aws cloudformation deploy --stack-name PortfolioToolkit --template-file /tmp/too
 Compare the rendered template with `aws cloudformation get-template --stack-name PortfolioToolkit`
 before preparing a release that depends on the change.
 
-The SES domain identity was created in the console and imported into the application stack once,
-with a manual IMPORT change set ([plan, Part B](../../docs/superpowers/plans/2026-12-02-ses-domain-identity.md)).
-It carries `DeletionPolicy: Retain`, and the mail domain policy allows only reading and updating it,
-so a change that would replace it fails, and the prepare script flags its removal.
+The SES domain identity and its six mail records were created in the console and imported into the
+application stack once, with a manual IMPORT change set
+([plan, Part B](../../docs/superpowers/plans/2026-12-02-ses-domain-identity.md)). They carry
+`DeletionPolicy: Retain`. The mail domain policy allows only reading and updating the identity, so a
+change that would replace it fails, and the prepare script flags its removal.
 
 ## Previous deployment path (retired)
 
