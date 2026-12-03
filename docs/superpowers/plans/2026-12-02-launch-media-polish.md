@@ -122,7 +122,7 @@ Known failure modes per step are listed in the step.
 ## Task 0 (operator, YOU run, read-only): decisions and inventory
 
 - [x] **Step 1:** Answer Q1–Q6 above in the chat.
-- [ ] **Step 2:** From the main checkout (`C:/Users/iwamo/Development/personal/portfolio`), in Git Bash:
+- [x] **Step 2:** From the main checkout (`C:/Users/iwamo/Development/personal/portfolio`), in Git Bash:
 
 ```sh
 cat assets/publish.json
@@ -217,7 +217,7 @@ export function imageVariants(path: string): ImageVariant[];
 export function variantSources(path: string): string[];
 ```
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 - `it('names variants next to their source')`: `variantPath('images/headshot.jpg', 480, 'avif')` → `'images/headshot.w480.avif'`; `variantPath('a.b.png', 960, 'png')` → `'a.b.w960.png'`.
 - `it('lists AVIF and WebP at every width plus one fallback')`: `imageVariants('images/x.jpeg')` has 9 entries; the first is `{ path: 'images/x.w480.avif', width: 480, format: 'avif' }`; the last is `{ path: 'images/x.w960.jpg', width: 960, format: 'jpg' }`. `imageVariants('y.png').at(-1)?.format` is `'png'`.
@@ -225,19 +225,19 @@ export function variantSources(path: string): string[];
 - `it('recognises reserved variant names')`: `VARIANT_NAME` matches `'a.w480.avif'`, `'dir/a.w2400.jpg'`; not `'a.avif'`, `'w480.jpg'`, `'a.w480.gif'`.
 - `it('maps a variant back to its possible sources')`: `variantSources('images/a.w960.avif')` → `['images/a.jpg', 'images/a.jpeg', 'images/a.png', 'images/a.webp']`; `variantSources('images/a.jpg')` → `[]`.
 
-- [ ] **Step 2: Run and see them fail**
+- [x] **Step 2: Run and see them fail**
 
 Run: `pnpm --filter @portfolio/frontend exec vitest run src/lib/imageVariants.test.ts`
 Expected: FAIL, cannot resolve `./imageVariants`.
 
-- [ ] **Step 3: Implement** `imageVariants.ts` to the interface above (string slicing on the last `.`; no `path` module, it must run in the browser too).
+- [x] **Step 3: Implement** `imageVariants.ts` to the interface above (string slicing on the last `.`; no `path` module, it must run in the browser too).
 
-- [ ] **Step 4: Run and see them pass**, then check Node can import it:
+- [x] **Step 4: Run and see them pass**, then check Node can import it:
 
 Run: `pnpm --filter @portfolio/frontend exec vitest run src/lib/imageVariants.test.ts` → 5 passed.
 Run: `node -e "import('./frontend/src/lib/imageVariants.ts').then(m => console.log(m.imageVariants('a.jpg').length))"` → prints `9`, no warning.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add frontend/src/lib/imageVariants.ts frontend/src/lib/imageVariants.test.ts
@@ -267,14 +267,14 @@ export async function generateVariants({ source, name, stagingDir, mtime }):
   Promise<Array<{ name: string, width: number, bytes: number }>>;
 ```
 
-- [ ] **Step 1: Add the dependency**
+- [x] **Step 1: Add the dependency**
 
 Run: `pnpm add -D -w sharp@^0.35.6`
 Expected: installs `sharp` and one `@img/sharp-*` platform package without a build-script prompt
 (sharp 0.35 ships no `install` script, so `allowBuilds` needs no entry). If pnpm refuses the
 version because of its minimum release age, use `^0.35.5` and note it in the commit message.
 
-- [ ] **Step 2: Write the failing tests** (update the fixture first)
+- [x] **Step 2: Write the failing tests** (update the fixture first)
 
 Fixture changes: `fixture(t)` becomes `async`. `images/photo.png` is a real 3000×2000 PNG from
 `sharp({ create: { width: 3000, height: 2000, channels: 3, background: '#0f766e' } }).png().toFile(…)`
@@ -297,12 +297,12 @@ New tests (the file uses top-level `test(…)`, not `it(…)`; follow the file):
 - `it('rejects reserved variant names, colliding stems and upper-case image extensions')`: each of `['images/photo.w480.avif']`, `['images/photo.png', 'images/photo.jpg']` (both files exist), `['images/PHOTO.JPG']` rejects with `/invalid media path|collides/i` and `calls.length === 0`.
 - `it('reports an unreadable image before AWS')`: `images/photo.png` containing the text `not an image` rejects (sharp's error message is passed through, prefixed with the file name), `calls.length === 0`.
 
-- [ ] **Step 3: Run and see them fail**
+- [x] **Step 3: Run and see them fail**
 
 Run: `node --test scripts/assets-sync.test.mjs`
 Expected: the new and updated tests fail; `rejects absolute paths…`, `does not follow directory links…` and the empty-manifest test still pass once awaited.
 
-- [ ] **Step 4: Implement**
+- [x] **Step 4: Implement**
 
 In `listMedia`, after the existing checks: reject names matching `VARIANT_NAME`, names whose
 extension is an upper/mixed-case image extension (`/\.(jpe?g|png|webp|avif|gif)$/i` matches but
@@ -317,12 +317,12 @@ passes from the test, each with `--delete`/`--dryrun` as before. `generateVarian
 encoder settings in Global Constraints and `utimesSync(target, mtime, mtime)` (seconds). The CLI
 block wraps `await publishAssets(…)` in the existing `try`.
 
-- [ ] **Step 5: Run and see them pass**
+- [x] **Step 5: Run and see them pass**
 
 Run: `pnpm test:tools`
 Expected: 41 tests pass (35 + 6 new; the two updated tests keep their names), 0 failures.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add package.json pnpm-lock.yaml scripts/assets-sync.mjs scripts/assets-sync.test.mjs
@@ -350,17 +350,17 @@ CLI: `pnpm assets:prepare <input> <output>`; any other arity prints
 `Usage: pnpm assets:prepare <input> <output>` and exits 1. On success it prints
 `Prepared <output> (<width>×<height>, <KiB> KiB)`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 - `it('strips metadata and applies the EXIF orientation')`: input is a 300×200 JPEG with `.withExif({ IFD0: { Copyright: 'test' } }).withMetadata({ orientation: 6 })`. The output's `metadata()` has no `exif`, `xmp` or `iptc`, and its width/height are 200/300.
 - `it('caps the long edge at 2400 pixels without enlarging')`: 4000×6000 → 1600×2400; 800×600 → 800×600.
 - `it('encodes by the output extension')`: `.png` output has `format: 'png'`, `.webp` → `'webp'`, `.jpg` → `'jpeg'`; `.gif` rejects with `/jpg, jpeg, png or webp/`.
 - `it('never overwrites an existing file')`: rejects with `/exists/`, the existing file's bytes unchanged.
 
-- [ ] **Step 2: Run and see them fail:** `node --test scripts/assets-prepare.test.mjs` → FAIL (module not found).
-- [ ] **Step 3: Implement** with the settings in Global Constraints; refuse when `existsSync(output)`, then write with `sharp(…).toFile(output)`.
-- [ ] **Step 4: Run and see them pass:** `pnpm test:tools` → 45 pass, 0 failures.
-- [ ] **Step 5: Commit**
+- [x] **Step 2: Run and see them fail:** `node --test scripts/assets-prepare.test.mjs` → FAIL (module not found).
+- [x] **Step 3: Implement** with the settings in Global Constraints; refuse when `existsSync(output)`, then write with `sharp(…).toFile(output)`.
+- [x] **Step 4: Run and see them pass:** `pnpm test:tools` → 45 pass, 0 failures.
+- [x] **Step 5: Commit**
 
 ```bash
 git add package.json scripts/assets-prepare.mjs scripts/assets-prepare.test.mjs
@@ -408,7 +408,7 @@ export interface PictureProps {
 export function Picture(props: PictureProps): JSX.Element;
 ```
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 - `responsiveImage.test.ts › it('builds AVIF and WebP srcsets with a fallback')`: for `'images/a.jpg'`, `src` is `'/assets/images/a.w960.jpg'`; `sources[0]` is `{ type: 'image/avif', srcSet: '/assets/images/a.w480.avif 480w, /assets/images/a.w960.avif 960w, /assets/images/a.w1600.avif 1600w, /assets/images/a.w2400.avif 2400w' }`; `sources[1].type` is `'image/webp'`. `responsiveImage('resume.pdf')` and `responsiveImage('logo.svg')` are `undefined`.
 - `Picture.test.tsx › it('renders AVIF and WebP sources before the fallback img')`: `<picture>` children in order `source[type="image/avif"]`, `source[type="image/webp"]`, `img`; both sources carry `sizes="4rem"`; the img has `src="/assets/a.w960.jpg"`, `loading="lazy"`, `decoding="async"`, the alt and the className.
@@ -419,12 +419,12 @@ export function Picture(props: PictureProps): JSX.Element;
 - `localMedia.test.ts`: add `photo.jpg` (any bytes) to the fixture. `it('serves the original for a variant that only exists in production')`: `/assets/photo.w960.avif` → 200, `content-type` `image/jpeg`, body = the jpg bytes. Add `'photo.w960.gif'`, `'missing.w960.avif'` and `'linked/outside.w960.jpg'` (with `outside.jpg` added to the sibling dir) to the 404 cases.
 - `prerender.test.tsx › it('preloads the headshot as AVIF, not the original')`: `/about` head contains a `link[rel="preload"][as="image"]` whose `imagesrcset` includes `.w480.avif 480w`, and no `link[href="/assets/images/headshot.jpg"]`.
 
-- [ ] **Step 2: Run and see them fail**
+- [x] **Step 2: Run and see them fail**
 
 Run: `pnpm --filter @portfolio/frontend test`
 Expected: the new/updated tests fail; the rest of the 64 pass.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `Picture` renders `<picture className="contents">` so existing absolute/`size-full` img classes keep
 their containing block. For priority images call `preload(avif fallback-width URL, { as: 'image',
@@ -438,13 +438,13 @@ existing lookup and matches `VARIANT_NAME`, try `variantSources(urlPath)` in ord
 **same** `realpath` + containment + `isFile` checks, and use the original's extension for the
 `Content-Type`. Import from `./src/lib/imageVariants` (no extension; Vite bundles the config).
 
-- [ ] **Step 4: Run and see them pass**
+- [x] **Step 4: Run and see them pass**
 
 Run: `pnpm --filter @portfolio/frontend test && pnpm --filter @portfolio/frontend typecheck`
 Expected: all pass (64 + the new ones; report the count), including every `hydrates without errors
 or warnings` case (proves `<picture>` hydrates cleanly) and all axe tests.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add frontend/src frontend/vite.config.ts
@@ -481,7 +481,7 @@ export function absoluteAssetUrl(path: string, siteUrl?: string): string | undef
 `PageMeta` gains an optional `image?: ShareImage | null` prop (default `site.shareImage`; `null`
 disables, for tests).
 
-- [ ] **Step 1: Write the failing tests** in `PageMeta.test.tsx`
+- [x] **Step 1: Write the failing tests** in `PageMeta.test.tsx`
 
 - Update `renders title, description, Open Graph and Twitter tags`: `twitter:card` is now `'summary_large_image'`, and add `og:image` = `'https://example.com/assets/images/share.jpg'`, `og:image:width` `'1200'`, `og:image:height` `'630'`, `og:image:alt` = `site.shareImage!.alt`, `twitter:image` = the same URL, `twitter:image:alt` = the alt.
 - `it('falls back to a summary card without an absolute image URL')`: `siteUrl=""` → no `og:image`, no `twitter:image`, `twitter:card` `'summary'`.
@@ -489,10 +489,10 @@ disables, for tests).
 - `describe('helpers') › it('resolves media URLs for social cards')`: `absoluteAssetUrl('images/share.jpg', 'https://example.com')` → `'https://example.com/assets/images/share.jpg'`; `absoluteAssetUrl('https://cdn.example.com/x.jpg', 'https://example.com')` → unchanged; `absoluteAssetUrl('x.jpg', undefined)` → `undefined`.
 - Extend `keeps every page description short and free of contact details` (or add a sibling test): `site.shareImage?.alt` has no email or phone match.
 
-- [ ] **Step 2: Run and see them fail:** `pnpm --filter @portfolio/frontend exec vitest run src/components/seo` → the new assertions fail.
-- [ ] **Step 3: Implement.** Image tags render only when `absoluteAssetUrl` returns a URL. Keep tag order: existing OG tags, then `og:image*`, then Twitter tags. `absoluteAssetUrl` reuses `assetUrl` and `absoluteUrl` (`'/assets/x'` joined as `https://example.com/assets/x`, no double slash).
-- [ ] **Step 4: Run** `pnpm --filter @portfolio/frontend test` → all pass, including `prerender.test.tsx` (it runs without `VITE_SITE_URL`, so no image tags there).
-- [ ] **Step 5: Agent validation (no AWS):** build with a site URL and inspect the HTML:
+- [x] **Step 2: Run and see them fail:** `pnpm --filter @portfolio/frontend exec vitest run src/components/seo` → the new assertions fail.
+- [x] **Step 3: Implement.** Image tags render only when `absoluteAssetUrl` returns a URL. Keep tag order: existing OG tags, then `og:image*`, then Twitter tags. `absoluteAssetUrl` reuses `assetUrl` and `absoluteUrl` (`'/assets/x'` joined as `https://example.com/assets/x`, no double slash).
+- [x] **Step 4: Run** `pnpm --filter @portfolio/frontend test` → all pass, including `prerender.test.tsx` (it runs without `VITE_SITE_URL`, so no image tags there).
+- [x] **Step 5: Agent validation (no AWS):** build with a site URL and inspect the HTML:
 
 ```sh
 VITE_SITE_URL=https://iwamototech.ca pnpm --filter @portfolio/frontend build
@@ -506,7 +506,7 @@ Expected: each route has exactly one `og:image` = `https://iwamototech.ca/assets
 width `1200`, height `630`, the alt, `twitter:card` `summary_large_image` and `twitter:image`. The
 SPA shell `dist/index.html` count is `0` (unknown routes stay generic, which is fine).
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add frontend/src
@@ -525,16 +525,16 @@ keep the guard test.
 - Modify: `frontend/src/content/profile.ts` (headshot alt), `frontend/src/content/experience.ts`, `frontend/src/content/projects.ts` (`images: [...]`, paths `images/experience/<id>/<n>.<ext>` and `images/projects/<id>/<n>.<ext>`, matching `assets/README.md`)
 - Create: `frontend/src/content/media.test.ts`
 
-- [ ] **Step 1: Write the failing test** `media.test.ts`, over every `ImageAsset` in `profile`, `experience`, `projects` and `site.shareImage`:
+- [x] **Step 1: Write the failing test** `media.test.ts`, over every `ImageAsset` in `profile`, `experience`, `projects` and `site.shareImage`:
 
 - `it('gives every image meaningful alt text')`: `alt.trim().length >= 5`; not matching `/^(image|picture|photo|screenshot|graphic) of\b/i`; not matching `/\.(jpe?g|png|webp|avif|gif)$/i`; no email/phone (reuse the regexes from `PageMeta.test.tsx`).
 - `it('points at publishable media paths')`: `src` has no leading `/`, no `\`, isn't matched by `VARIANT_NAME`, and either `imageVariants(src).length > 0` or ends in `.svg`/`.gif`. `site.resumePath` ends in `.pdf`.
 - `it('uses unique image paths per carousel')`: no duplicate `src` within one `images` array (React keys).
 
-- [ ] **Step 2: Run** `pnpm --filter @portfolio/frontend exec vitest run src/content/media.test.ts` → it fails on the current headshot alt only if Q3 changes it; otherwise add the Q2 entries first and watch the guard catch a deliberately bad alt (`'screenshot of app'`), then fix it.
-- [ ] **Step 3: Edit the content files** with the Task 0 values.
-- [ ] **Step 4: Run** `pnpm --filter @portfolio/frontend test` → all pass, including the axe suite (carousels now render on `/experience`/`/projects`).
-- [ ] **Step 5: Agent validation (no AWS):** list every media path the content references and compare it with the operator's manifest from Task 0:
+- [x] **Step 2: Run** `pnpm --filter @portfolio/frontend exec vitest run src/content/media.test.ts` → it fails on the current headshot alt only if Q3 changes it; otherwise add the Q2 entries first and watch the guard catch a deliberately bad alt (`'screenshot of app'`), then fix it.
+- [x] **Step 3: Edit the content files** with the Task 0 values.
+- [x] **Step 4: Run** `pnpm --filter @portfolio/frontend test` → all pass, including the axe suite (carousels now render on `/experience`/`/projects`).
+- [x] **Step 5: Agent validation (no AWS):** list every media path the content references and compare it with the operator's manifest from Task 0:
 
 ```sh
 grep -rhoE "(src|resumePath): '[^']+'" frontend/src/content | sort -u
@@ -542,7 +542,7 @@ grep -rhoE "(src|resumePath): '[^']+'" frontend/src/content | sort -u
 
 Expected: every path is in the planned `assets/publish.json` (B0). Report any path missing from it.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add frontend/src/content
@@ -577,15 +577,15 @@ No tracked file name or route contains a non-ASCII character; `resume.pdf` is al
 - Create: `frontend/src/content/copy.test.ts`
 - Test: `frontend/src/prerender.test.tsx`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 - `prerender.test.tsx › it.each([...prerenderPaths, '/does-not-exist'])('%s has no accented letters in its rendered copy')`: `(await render(path)).html.normalize('NFD')` does not match `/[̀-ͯ]/` (every accented Latin letter decomposes into a base letter plus a combining mark). This covers head tags, JSON-LD, attributes and text.
 - `copy.test.ts › it('keeps accented letters out of content data')`: walk every string exported from `content/*.ts` (`site`, `profile`, `experience`, `projects`, `pages`, `pageSeo`), including alt text of images no route renders yet; each string's NFD form has no combining mark. The failure message names the offending path and string.
 
-- [ ] **Step 2: Run and see them fail:** `pnpm --filter @portfolio/frontend exec vitest run src/prerender.test.tsx src/content/copy.test.ts` → the rendered-copy test fails on every route (the header is shared); the data test passes (no hits in content data today).
-- [ ] **Step 3: Implement:** "Download résumé" → "Download resume".
-- [ ] **Step 4: Run** `pnpm --filter @portfolio/frontend test` → all pass.
-- [ ] **Step 5: Commit** `fix(content): use ASCII "resume" in page copy and guard rendered copy against accents`.
+- [x] **Step 2: Run and see them fail:** `pnpm --filter @portfolio/frontend exec vitest run src/prerender.test.tsx src/content/copy.test.ts` → the rendered-copy test fails on every route (the header is shared); the data test passes (no hits in content data today).
+- [x] **Step 3: Implement:** "Download résumé" → "Download resume".
+- [x] **Step 4: Run** `pnpm --filter @portfolio/frontend test` → all pass.
+- [x] **Step 5: Commit** `fix(content): use ASCII "resume" in page copy and guard rendered copy against accents`.
 
 ---
 
@@ -597,13 +597,13 @@ No tracked file name or route contains a non-ASCII character; `resume.pdf` is al
 - Modify: `assets/README.md` (variants are generated, never listed; `*.w<N>.<ext>` names are reserved; `pnpm assets:prepare` before listing a photo; `share.jpg` 1200×630)
 - Modify: `ROADMAP.md` (#19 and #20 → 🔜 "code merged, publishes with #4"; Phase 2 lines likewise)
 
-- [ ] **Step 1:** Write the docs. `pnpm format`.
-- [ ] **Step 2: Full gate (no AWS):**
+- [x] **Step 1:** Write the docs. `pnpm format`.
+- [x] **Step 2: Full gate (no AWS):**
 
 Run: `HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ pnpm check`
 Expected: lint, format check, tool tests, typecheck, test, build and synth all pass.
 
-- [ ] **Step 3: Size and timing sanity (no AWS):** generate the real headshot's variants into the scratchpad and report sizes and elapsed time:
+- [x] **Step 3: Size and timing sanity (no AWS):** generate the real headshot's variants into the scratchpad and report sizes and elapsed time:
 
 ```sh
 node -e "
@@ -620,9 +620,9 @@ for AVIF/WebP; the w960 JPEG fallback ≤ 250 KiB; under 30 s total. Over budget
 quality is an operator decision, not a silent change. (Needs the prepared file from B0 Step 2; if
 it doesn't exist yet, run this step during B0.)
 
-- [ ] **Step 4:** `git commit -m "docs: describe the image pipeline and media preparation"`.
-- [ ] **Step 5:** Whole-branch review (superpowers:requesting-code-review); fix findings with tests.
-- [ ] **Step 6:** Push, open a PR to `main`, wait for CI. The owner reviews and merges; the agent never merges.
+- [x] **Step 4:** `git commit -m "docs: describe the image pipeline and media preparation"`.
+- [x] **Step 5:** Whole-branch review (superpowers:requesting-code-review); fix findings with tests.
+- [x] **Step 6:** Push, open a PR to `main`, wait for CI. The owner reviews and merges; the agent never merges.
 
 ---
 
@@ -634,10 +634,10 @@ the `AWS_PROFILE=admin` prefix. `aws login --profile admin` first if the session
 
 ### B0: Prepare media locally (no AWS)
 
-- [ ] **Step 1:** Put the files in place: `assets/resume.pdf` (the Q1 version), the screenshots from
+- [x] **Step 1:** Put the files in place: `assets/resume.pdf` (the Q1 version), the screenshots from
       Q2 under `assets/images/experience/<id>/` and `assets/images/projects/<id>/`, the share card from
       Q4. Export HEIC photos as JPEG first (sharp's prebuilt binaries can't decode HEIC).
-- [ ] **Step 2:** Prepare every photo/screenshot into its final path (sources outside `assets/` or
+- [x] **Step 2:** Prepare every photo/screenshot into its final path (sources outside `assets/` or
       renamed, since the tool never overwrites), for example:
 
 ```sh
@@ -649,9 +649,9 @@ Expected: `Prepared assets/images/headshot.jpg (1600×2400, … KiB)` per file. 
 `exists` → move the old file aside first; `Input file contains unsupported image format` → export
 as JPEG/PNG; `Usage: …` → two arguments exactly.
 
-- [ ] **Step 3:** Write `assets/publish.json` listing exactly the sources (no variants), e.g.
+- [x] **Step 3:** Write `assets/publish.json` listing exactly the sources (no variants), e.g.
       `{ "files": ["resume.pdf", "images/headshot.jpg", "images/share.jpg", "images/experience/odys/1.png"] }`.
-- [ ] **Step 4: Resume check.** Open `assets/resume.pdf` in the browser and check the text against
+- [x] **Step 4: Resume check.** Open `assets/resume.pdf` in the browser and check the text against
       Q1, then its document properties (title, author, subject, keywords). Paste the result of:
 
 ```sh
@@ -660,13 +660,13 @@ node -e "const s=require('fs').readFileSync('assets/resume.pdf','latin1');for(co
 
 **Agent:** flag anything personal beyond the name in the properties, and a size over 1 MB.
 
-- [ ] **Step 5: Local preview.** `pnpm dev`, open `http://localhost:5173/about`, `/experience`,
+- [x] **Step 5: Local preview.** `pnpm dev`, open `http://localhost:5173/about`, `/experience`,
       `/projects`. Every image shows (the dev server serves originals for variant URLs), the resume
       button downloads the right file. Report anything missing.
 
 ### B1: Dry run and gate G1 (admin profile; changes nothing)
 
-- [ ] **Step 1:**
+- [x] **Step 1:**
 
 ```sh
 AWS_PROFILE=admin pnpm assets:sync --dry-run
@@ -696,12 +696,12 @@ region in `infra/cdk.json`); `AccessDenied` on `DescribeStacks` or `ListObjectsV
 `aws sts get-caller-identity --profile admin` should show the administrator, not a prepare/execute
 role session).
 
-- [ ] **Gate G1 (operator says "GO G1"):** the resume and every image are approved for public
+- [x] **Gate G1 (operator says "GO G1"):** the resume and every image are approved for public
       view, alt text is final, and the upload list matches. Everything after this step is public.
 
 ### B2: Publish (admin profile)
 
-- [ ] **Step 1:**
+- [x] **Step 1:**
 
 ```sh
 AWS_PROFILE=admin pnpm assets:sync
@@ -744,17 +744,17 @@ public,max-age=86400` per object for the operator to review and run, followed by
 - **Browsers still show the old file:** `max-age=86400` means up to a day in a browser that loaded it
   before; check in a private window.
 
-- [ ] **Gate G2 (agent reports all green, operator says "GO G2"):** media is live and correct.
+- [x] **Gate G2 (agent reports all green, operator says "GO G2"):** media is live and correct.
 
 ### B4: Release the frontend
 
-- [ ] Follow [README › Releasing](../../../README.md#releasing) for the merged commit. The release
+- [x] Follow [README › Releasing](../../../README.md#releasing) for the merged commit. The release
       deploys all of `main`, so check with the agent what else is merged and unreleased (for example
       the SES plan) before preparing the change set. This plan adds no infra changes: the change set
       should only update the site `BucketDeployment` custom resources. Anything else unexpected → stop
       and paste it. The alarms (#10) were released and verified on 2026-12-03 from `<pre-purge commit>` (see the
       alarms plan's rollout evidence), so they are not part of this change set.
-- [ ] Releasing before B2 won't page anyone: missing variants return 4xx, and the `-site-5xx-rate` alarm
+- [x] Releasing before B2 won't page anyone: missing variants return 4xx, and the `-site-5xx-rate` alarm
       watches only 5xx. B2 still has to come first, because the page images would be broken.
 
 ### B5: Verify the live pages (agent, no AWS credentials; operator for debuggers)
@@ -774,9 +774,57 @@ and the [Facebook Sharing Debugger](https://developers.facebook.com/tools/debug/
 `https://iwamototech.ca/about` (title, description, image). They cache previews; use their
 "re-scrape" after any fix.
 
-- [ ] Mark ROADMAP #4, #19 and #20 ✅ with the release commit, plus the Phase 1 media line and
+- [x] Mark ROADMAP #4, #19 and #20 ✅ with the release commit, plus the Phase 1 media line and
       header ("awaiting media") and the Phase 2 lines. Remove the media item from `TODO.md`
       (agent, small docs PR or the #5 PR).
+
+### Part B evidence (2026-12-03, recorded by the orchestrator)
+
+**Task 0 Step 2 inventory.** `aws-cli/2.34.9`. Repository variables: `VITE_SITE_URL=https://iwamototech.ca`,
+`HOSTED_ZONE_ID` and `PORTFOLIO_AWS_ACCOUNT` set. Both live media curls returned **200**, not the
+expected 403/404: `resume.pdf` (74,232 B) and `images/headshot.jpg` (903,034 B) had been published on
+2026-12-01 23:06 UTC from the local `assets/` copies (sizes matched byte for byte).
+
+**Exposure found and closed.** The live resume carried a `mailto:` link to the owner's personal email
+(contrary to Q1); its document properties were clean. The live headshot was the 4000×6000 original
+with a 378-byte EXIF block (software Picasa, date 2020-11-14, no GPS). The owner replaced
+`assets/resume.pdf` with a redacted export (72,681 B; no email, `mailto:` or `tel:`; only the LinkedIn
+link remains) and prepared the headshot (1600×2400, 277,110 B, no EXIF/XMP/IPTC/ICC). B2 overwrote
+both live objects in place on 2026-12-03. Copies downloaded or browser-cached before then can't be
+recalled.
+
+**B0–B3.** Manifest `["images/headshot.jpg", "resume.pdf"]`. B1 dry run: 9 generated variants, 11
+uploads (3 / 4 AVIF / 4 WebP), no deletes; G1 given. B2 uploaded the same 11 files. B3: every object
+`200`, correct `content-type`, `public,max-age=86400`, `nosniff`; resume without email/`mailto:`;
+headshot without EXIF; G2 given. The share card (1200×630, 42,964 B, no metadata) was added to the
+manifest afterwards; its dry run and sync uploaded only the 10 `share.*` files, and an unchanged
+re-sync skipped every other object (idempotency confirmed live). The card's sync ran after B4, so
+`share.jpg` returned 403 for the minutes between release and sync.
+
+**B4.** The first production build (run `47178334617`, commit `<pre-purge commit>`) failed `pnpm check`:
+`PageMeta.test.tsx` passed an explicit `undefined` to `absoluteAssetUrl`, whose default picked up the
+release's `VITE_SITE_URL`. Nothing was packaged. PR #7 (`<pre-purge commit>`) made `siteUrl` required and added a
+CI step running the frontend tests with `VITE_SITE_URL` set. Second build: run `47180320352`, commit
+`<pre-purge commit>`, assembly SHA-256
+`55bff94321e545e735ea6d284cf2cf064c65705829006894b091dde7a1ec2955`. Change set
+`arn:aws:cloudformation:us-east-1:<account>:changeSet/portfolio-<pre-purge commit>-47180320352-44dcc28c/ad26a1fc-8a2f-44ea-a0b1-1352f291a42b`:
+`Modify` on `SiteDeployShellCustomResource35592FBE` and `SiteDeployStaticCustomResource6BD5764C`
+(`Custom::CDKBucketDeployment`, Replacement `Conditional`), nothing else. The first `release:verify`
+ran before the freeze and correctly refused ("asset freeze is not in effect"); after
+`FreezeAssets=true` it printed "Verified 6 frozen objects … and 6 change-set asset references". The
+reviewed ARN was executed; `stack-update-complete`. Smoke: `/` → `200 https://iwamototech.ca/about`,
+direct Lambda URL POST → `403`, one live contact message → one owner email. `FreezeAssets=false`
+afterwards.
+
+**B5.** `/about` serves one AVIF `preload` (`imageSrcSet` 480–2400, `fetchPriority="high"`), AVIF and
+WebP `<source>` tags, `<img src="/assets/images/headshot.w960.jpg">` with the Q3 alt, `og:image`
+(+ width 1200, height 630, alt), `twitter:card=summary_large_image`, `twitter:image` (+ alt); no
+full-size headshot preload; 0 accented letters. `share.jpg` → `200 image/jpeg 42964 B`. Facebook
+Sharing Debugger and LinkedIn Post Inspector both showed the card, title and description. Their
+warnings: Facebook `fb:app_id` (only links a Meta app for analytics; not adopted) and LinkedIn
+author/publish date (article properties; the pages are `og:type=website`). A
+`<meta name="author">` tag was added in the docs PR for LinkedIn's author field; it ships with the next
+release.
 
 ---
 
