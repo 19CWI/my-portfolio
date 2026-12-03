@@ -444,10 +444,13 @@ The stack must be in `us-east-1`, which is the default here.
 
 The stack also owns the SES domain identity for the zone (`infra/lib/constructs/mail-domain.ts`): Easy DKIM
 with its three CNAMEs, the custom MAIL FROM domain `mail.<domain>` with its MX and SPF records, and a DMARC
-record (`p=none`, no reporting). The production identity was created in the SES console and imported into
-the stack ([plan](docs/superpowers/plans/2026-12-02-ses-domain-identity.md)), so its attributes mirror the
-live identity and it keeps `DeletionPolicy: Retain`. The notification sender (`SENDER_EMAIL`) is an address
-on the domain.
+record (`p=none`, no reporting), all with TTL 300. The production identity and its six records were
+created in the SES console and imported into the stack
+([plan](docs/superpowers/plans/2026-12-02-ses-domain-identity.md)), so their values mirror the live ones and
+they keep `DeletionPolicy: Retain`. Importing the DKIM CNAMEs needs their names as literals, so
+`domain.dkimTokens` in `cdk.json` lists the identity's three Easy DKIM tokens (public DNS data); leave it
+out for a new identity, and the CNAMEs follow the identity's attributes. The notification sender
+(`SENDER_EMAIL`) is an address on the domain.
 
 ### Reading messages
 

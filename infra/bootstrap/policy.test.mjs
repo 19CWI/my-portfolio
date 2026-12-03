@@ -326,7 +326,13 @@ test('the mail-domain policy is a separate managed policy on the execution role'
   assert.deepEqual(mailPolicy.Properties.Roles, [{ Ref: 'CloudFormationExecutionRole' }]);
   assert.deepEqual(
     mailStatements.map((statement) => statement.Sid),
-    ['ContactDomainIdentity', 'MailDkimRecords', 'MailFromRecords', 'DmarcRecord'],
+    [
+      'ContactDomainIdentity',
+      'MailDkimRecords',
+      'MailFromRecords',
+      'DmarcRecord',
+      'FindHostedZonesForRecordImport',
+    ],
   );
   // The inline application policy is close to IAM's 10,240-character aggregate limit.
   const inline = JSON.stringify(statements('CloudFormationExecutionRole'));
@@ -442,4 +448,29 @@ test('the resolved mail-domain policy stays within the managed policy size limit
       }) ?? value,
   );
   assert.ok(resolved.length <= 6144, `Managed policy rendered to ${resolved.length} characters`);
+});
+
+test('the stack execution role can read the mail records it imports', () => {
+  // The AWS::Route53::RecordSet read handler (used by import and drift detection) needs
+  // route53:ListHostedZones, route53:GetHostedZone and route53:ListResourceRecordSets.
+  // ListHostedZones has no resource-level permissions, so it needs "*"; it only lists zones.
+  const find = mailStatements.find(
+    (statement) => statement.Sid === 'FindHostedZonesForRecordImport',
+  );
+  assert.deepEqual(find, {
+    Sid: 'FindHostedZonesForRecordImport',
+    Effect: 'Allow',
+    Action: ['route53:ListHostedZones'],
+    Resource: '*',
+  });
+  const zoneRead = statements('CloudFormationExecutionRole').find(
+    (statement) => statement.Sid === 'ReadHostedZone',
+  );
+  assert.deepEqual(zoneRead.Action.toSorted(), [
+    'route53:GetHostedZone',
+    'route53:ListResourceRecordSets',
+  ]);
+  assert.deepEqual(zoneRead.Resource, {
+    'Fn::Sub': 'arn:${AWS::Partition}:route53:::hostedzone/${HostedZoneId}',
+  });
 });

@@ -436,6 +436,11 @@ const domainConfig: PortfolioConfig = {
     hostedZoneName: 'example.com',
     hostedZoneId: 'Z0123456789ABCDEFGHIJ',
     includeWww: true,
+    dkimTokens: [
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1',
+      'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2',
+      'ccccccccccccccccccccccccccccccc3',
+    ],
   },
 };
 
@@ -496,8 +501,8 @@ describe('PortfolioStack with a custom domain', () => {
     }
   });
 
-  it('keeps the mail logical IDs the import and the records release depend on', () => {
-    // The import change set (plan Part B) and the records release name these IDs.
+  it('keeps the mail logical IDs the import change set depends on', () => {
+    // The import change set (plan Part B) names these IDs; later releases must keep them.
     expect(Object.keys(template.findResources('AWS::SES::EmailIdentity')).toSorted()).toEqual([
       expect.stringMatching(/^ContactOwnerIdentity/),
       expect.stringMatching(/^ContactSenderIdentity/),
@@ -516,14 +521,19 @@ describe('PortfolioStack with a custom domain', () => {
     ).toEqual(['MailIdentity4EC7C521']);
     const records = Object.keys(template.findResources('AWS::Route53::RecordSet'));
     expect(records.filter((id) => !id.startsWith('Alias')).toSorted()).toEqual([
+      'MailDkimRecord1523D1070',
+      'MailDkimRecord26232ECD4',
+      'MailDkimRecord31D29CABA',
       'MailDmarc4B2A0B50',
-      'MailIdentityDkimDnsToken14AE1C4D7',
-      'MailIdentityDkimDnsToken2EF36ED52',
-      'MailIdentityDkimDnsToken370B9A5DC',
-      'MailIdentityMailFromMxRecord50681DC6',
-      'MailIdentityMailFromTxtRecord65318810',
+      'MailMailFromMxE9ADAB79',
+      'MailMailFromSpf7A8C1C2A',
     ]);
     expect(records).toHaveLength(4 + 6);
+    template.hasResourceProperties('AWS::Route53::RecordSet', {
+      Name: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1._domainkey.example.com.',
+      Type: 'CNAME',
+      TTL: '300',
+    });
   });
 });
 

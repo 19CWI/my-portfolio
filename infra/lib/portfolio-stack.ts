@@ -85,7 +85,7 @@ export class PortfolioStack extends Stack {
         validation: CertificateValidation.fromDns(zone),
       });
       // The SES domain identity (imported from the console) and its DKIM, MAIL FROM and DMARC records.
-      new MailDomain(this, 'Mail', { zone });
+      new MailDomain(this, 'Mail', { zone, dkimTokens: config.domain.dkimTokens });
     }
 
     // --- Static site ------------------------------------------------------------------------
