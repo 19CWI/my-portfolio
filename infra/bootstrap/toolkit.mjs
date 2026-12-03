@@ -136,7 +136,6 @@ export const toolkit = {
     CertificateId: stringParameter(idPattern),
     HostedZoneId: stringParameter('[A-Z0-9]+', 'UNUSED'),
     DomainName: stringParameter('[a-z0-9][a-z0-9.-]+', 'unused.invalid'),
-    LegacyHttpApiId: stringParameter('[a-z0-9]+', 'unused'),
     FreezeAssets: { Type: 'String', AllowedValues: ['true', 'false'], Default: 'false' },
   },
   Rules: {

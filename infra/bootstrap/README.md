@@ -30,7 +30,7 @@ and asset bucket the application synthesizer expects.
 | `SiteBucketPattern`, `MessagesBucketPattern`                                            | `portfoliostack-sitesitebucket*` and `portfoliostack-contactmessagesbucket*` (the stack-specific generated prefixes), or the exact bucket names.    |
 | `OwnerEmail`, `SenderEmail`                                                             | Runtime boundary values, matching the two private release parameters. For address changes, review the toolkit and application change sets together. |
 | `DistributionId`, `OriginRequestPolicyId`, `SiteOacId`, `ContactOacId`, `CertificateId` | `*` until the stack exists (production was created this way). Then narrow them to the physical IDs from the stack resources.                        |
-| `HostedZoneId`, `DomainName`, `LegacyHttpApiId`                                         | The hosted zone and domain in use. Leave `LegacyHttpApiId` at its default: the legacy HTTP API no longer exists.                                    |
+| `HostedZoneId`, `DomainName`                                                            | The hosted zone and domain in use.                                                                                                                  |
 | `FreezeAssets`                                                                          | Start with `false` to prepare and publish. Set `true` before inspecting and executing.                                                              |
 
 The toolkit does not create a general-purpose deployment or lookup role. The prepare role creates
