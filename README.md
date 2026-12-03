@@ -117,8 +117,9 @@ Components render them through `<picture>` with a `sizes` value that matches the
 width. In dev, a variant URL serves the original. Only `.jpg`, `.jpeg`, `.png`, `.webp`, `.avif`,
 `.gif`, `.svg` and `.pdf` files can be published; export other images (`.jfif`, `.heic`, `.tiff`, …)
 as JPEG or PNG. Images must be metadata-free (no EXIF, XMP, IPTC or PNG text chunks). The sync reads
-every listed file except SVGs and refuses any that decodes as an image and carries these, whatever
-its extension; `pnpm assets:prepare` fixes them. The site-wide social card is
+every listed file, SVGs included, and refuses any that decodes as an image and carries these,
+whatever its extension; `pnpm assets:prepare` fixes them. An SVG must be readable (a `viewBox` or a
+width and height). The site-wide social card is
 `site.shareImage` (`images/share.jpg`, 1200×630); its tags need `VITE_SITE_URL`.
 
 ### Adding a microservice
