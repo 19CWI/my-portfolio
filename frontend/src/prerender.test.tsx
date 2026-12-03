@@ -86,7 +86,7 @@ describe('prerendering', () => {
     '%s has no accented letters in its rendered copy',
     async (path) => {
       const { html } = await render(path);
-      expect(html.normalize('NFD')).not.toMatch(/[̀-ͯ]/);
+      expect(html.normalize('NFD')).not.toMatch(/[\u0300-\u036f]/);
     },
   );
 

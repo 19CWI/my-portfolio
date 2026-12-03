@@ -27,7 +27,7 @@ const ENCODERS = {
   jpg: (image) => image.jpeg({ quality: 82, mozjpeg: true }),
   png: (image) => image.png({ compressionLevel: 9 }),
 };
-const IMAGE_EXTENSION = /.(jpe?g|png|webp|avif|gif)$/i;
+const IMAGE_EXTENSION = /\.(jpe?g|png|webp|avif|gif)$/i;
 
 function listMedia(assetsDir) {
   if (!lstatSync(assetsDir, { throwIfNoEntry: false })?.isDirectory()) {
