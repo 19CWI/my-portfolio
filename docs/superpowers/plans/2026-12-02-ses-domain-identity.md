@@ -63,6 +63,32 @@ _Resolved 2026-12-03: questions 1–5 are answered by the Decisions below, which
 
 Open question 5 (order relative to #10) is resolved: #10 was deployed 2026-12-03 (`<pre-purge commit>`).
 
+### Decisions after Task 0 (2026-12-03, owner; recorded by the orchestrator)
+
+8. **Import the six mail records too; this supersedes Decision 2.** Task 0.8 showed
+   `AWS::Route53::RecordSet` as `FULLY_MUTABLE` in the registry, and `get-template-summary` on a probe
+   template (read-only) listed it under `ResourceIdentifierSummaries` with identifier
+   `Name,HostedZoneId,Type,SetIdentifier`, next to `AWS::SES::EmailIdentity` (`EmailIdentity`). The
+   registry schema's `primaryIdentifier` is the same four properties, and its read handler needs
+   `route53:ListHostedZones`, `route53:ListResourceRecordSets` and `route53:GetHostedZone`. The import
+   table doesn't list the type, but says it isn't exhaustive. So the identity and all six records
+   (3 DKIM CNAMEs, `mail.` MX and TXT, `_dmarc` TXT) are imported, with no console deletions and no
+   DNS gap. If CloudFormation rejects the records in the IMPORT change set (creating one changes
+   nothing), the fallback is Decision 2 as written.
+9. **The records mirror the live values exactly, TTL 300 included** (Task 0.4), so the import and every
+   later release leave them unchanged. This replaces Remaining question B's "accept TTL 1800".
+10. **The sender is already the `noreply` address on the domain** (checked against `.env` without
+    printing it), so Part C (sender switch) is skipped.
+
+Task 0 results (2026-12-03): identity verified, DKIM `SUCCESS`, `AWS_SES`, `RSA_2048_BIT`, MAIL FROM
+`mail.iwamototech.ca` with `USE_DEFAULT_VALUE` (`SUCCESS`), feedback forwarding on, no policies, tags or
+configuration set; owner address identity `SUCCESS`; sandbox, `HEALTHY`. The six records are exactly as
+expected with TTL 300 (DMARC `"v=DMARC1; p=none;"`, MX `10 feedback-smtp.us-east-1.amazonses.com`, SPF
+`"v=spf1 include:amazonses.com ~all"`). `PortfolioStack` owns only the four alias records, role
+`cdk-portfolio-cfn-exec-role-<acct>-us-east-1`, tags `project=portfolio`; toolkit `DomainName` and
+`HostedZoneId` are the real zone, `FreezeAssets=false`. Identity handler permissions as in Task 3; live
+inline execution policy 8,492 characters. Remaining question A is moot (`USE_DEFAULT_VALUE`).
+
 ### Remaining questions (raised by the rewrite, 2026-12-03)
 
 - **A. If Task 0.2 shows `BehaviorOnMxFailure: REJECT_MESSAGE`.** _Recommended: keep it pinned for the import, then change it to `USE_DEFAULT_VALUE` in the B7 records release._ The import must match the live value. During B7 the `mail.` MX record is briefly absent, and if SES re-checked MAIL FROM in that window, `REJECT_MESSAGE` would reject sends. Changing it in B7 adds one `Modify` row on `MailIdentity4EC7C521` (`Replacement: False`) to that change set. Not needed if 0.2 already shows `USE_DEFAULT_VALUE`, the console default.
