@@ -5,6 +5,12 @@ export interface ImageAsset {
   caption?: string;
 }
 
+/** A social share image (`og:image`), with its pixel size for the card tags. */
+export interface ShareImage extends ImageAsset {
+  width: number;
+  height: number;
+}
+
 export interface ExternalLink {
   label: string;
   href: string;
@@ -16,6 +22,8 @@ export interface SiteConfig {
   location?: string;
   /** Path relative to `/assets/`. */
   resumePath: string;
+  /** Site-wide social card image (1200×630). Without one, pages use a summary card. */
+  shareImage?: ShareImage;
   socials: ExternalLink[];
 }
 

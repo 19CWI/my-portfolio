@@ -33,7 +33,7 @@ export function Header() {
             download
             className="rounded-lg border border-line-strong px-3.5 py-1.5 text-sm font-medium text-fg transition-colors hover:border-accent hover:text-accent"
           >
-            Download résumé
+            Download resume
           </a>
         </div>
       </div>

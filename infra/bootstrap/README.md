@@ -37,9 +37,11 @@ The toolkit does not create a general-purpose deployment or lookup role. The pre
 change sets and may assume the file-publishing role. The execute role can inspect and execute a
 change set for the application. The CloudFormation role can manage scoped stack resources and uses
 a permissions boundary for roles it creates. CDK's standard bootstrap gives that role
-`AdministratorAccess`, which hides what CloudFormation needs. The first deployment surfaced the
-bootstrap version SSM parameter and the BucketDeployment CLI layers, now in the policy. The contact
-SES configuration set (`<stack>-contact-mail`) is allowed in both the policy and the boundary,
+`AdministratorAccess`, which hides what CloudFormation needs. The application policy covers the
+bootstrap version SSM parameter and the BucketDeployment CLI layers. A separate managed policy
+attached to the same role covers the stack's metric alarms and SNS topic, and the contact log metric
+filter and SES event destination. The contact configuration set (`<stack>-contact-mail`) is allowed
+in both the application policy and the boundary,
 because SES authorizes `SendEmail` against the configuration set as well as the identity. A new
 resource type will likely need a policy addition here before its release.
 
@@ -49,9 +51,11 @@ this template up to date is on the [roadmap](../../ROADMAP.md).
 
 ## Update the toolkit
 
-Changes to [toolkit.mjs](toolkit.mjs) or [portfolio-execution-policy.json](portfolio-execution-policy.json)
-take effect only after an IAM administrator redeploys `PortfolioToolkit`. Parameters left out of
-`--parameter-overrides` keep their current values.
+Updates to `toolkit.mjs` or the toolkit's policy files take effect after an IAM administrator
+redeploys `PortfolioToolkit`. Parameters left out of `--parameter-overrides` keep their current values.
+For the alarms release, update the toolkit first and check that the CloudFormation execution role
+has the attached `portfolio-<qualifier>-alarms-<region>` policy before preparing the application
+change set. [Toolkit template](toolkit.mjs) · [Application policy](portfolio-execution-policy.json) · [Alarm provisioning policy](portfolio-alarms-policy.json)
 
 ```sh
 node infra/bootstrap/toolkit.mjs /tmp/toolkit.json
