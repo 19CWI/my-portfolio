@@ -79,6 +79,16 @@ describe('prerendering', () => {
     expect(container.querySelector('title, meta')).toBeNull();
   });
 
+  it('preloads the headshot as AVIF, not the original', async () => {
+    await prerenderInto('/about');
+    const preloads = Array.from(
+      document.head.querySelectorAll('link[rel="preload"][as="image"]'),
+      (link) => link.getAttribute('imagesrcset') ?? '',
+    );
+    expect(preloads.some((srcset) => srcset.includes('.w480.avif 480w'))).toBe(true);
+    expect(document.querySelector('link[href="/assets/images/headshot.jpg"]')).toBeNull();
+  });
+
   it('puts Person JSON-LD on /about only', async () => {
     const about = await prerenderInto('/about');
     expect(about.container.querySelector('script[type="application/ld+json"]')).not.toBeNull();

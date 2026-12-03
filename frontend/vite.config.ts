@@ -4,6 +4,7 @@ import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
+import { VARIANT_NAME, variantSources } from './src/lib/imageVariants.ts';
 
 const MEDIA_DIR = resolve(import.meta.dirname, '../assets');
 const MIME: Record<string, string> = {
@@ -16,6 +17,26 @@ const MIME: Record<string, string> = {
   '.gif': 'image/gif',
   '.svg': 'image/svg+xml',
 };
+
+/** Real path of a regular file inside the media root, or undefined (missing, outside, a link out). */
+function resolveMedia(mediaDir: string, urlPath: string): string | undefined {
+  try {
+    const root = realpathSync(mediaDir);
+    const filePath = realpathSync(join(root, urlPath));
+    const relativePath = relative(root, filePath);
+    if (
+      relativePath === '..' ||
+      relativePath.startsWith(`..${sep}`) ||
+      isAbsolute(relativePath) ||
+      !statSync(filePath).isFile()
+    ) {
+      return undefined;
+    }
+    return filePath;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Dev only: serve the repo-level `assets/` folder at `/assets/*`, mirroring the S3 `/assets/` prefix
@@ -35,21 +56,16 @@ export function localMedia(mediaDir = MEDIA_DIR): Plugin {
           return res.end('Bad request');
         }
 
-        let filePath: string;
-        try {
-          const root = realpathSync(mediaDir);
-          filePath = realpathSync(join(root, urlPath));
-          const relativePath = relative(root, filePath);
-          if (
-            relativePath === '..' ||
-            relativePath.startsWith(`..${sep}`) ||
-            isAbsolute(relativePath) ||
-            !statSync(filePath).isFile()
-          ) {
-            res.statusCode = 404;
-            return res.end('Not found');
-          }
-        } catch {
+        // Production variants (`a.w960.avif`) are generated at publish time, so in dev a missing
+        // variant falls back to its original through the same containment checks.
+        const candidates = [
+          urlPath,
+          ...(VARIANT_NAME.test(urlPath) ? variantSources(urlPath) : []),
+        ];
+        const filePath = candidates
+          .map((candidate) => resolveMedia(mediaDir, candidate))
+          .find(Boolean);
+        if (!filePath) {
           res.statusCode = 404;
           return res.end('Not found');
         }
