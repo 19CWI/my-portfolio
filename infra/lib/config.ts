@@ -1,7 +1,8 @@
 import type { App } from 'aws-cdk-lib';
 
 // The SYNTH_FIXTURE_* values are for check-only synth (`pnpm check`); never in a release, see
-// verifyRelease in scripts/release-assembly.mjs.
+// verifyRelease in scripts/release-assembly.mjs. The release guards repeat the zone and account;
+// scripts/deploy-assembly.test.mjs pins them to these values.
 /** CDK context key that enables check-only synth. Only `true` or `'true'` enables it. */
 export const SYNTH_FIXTURE_CONTEXT = 'portfolio-synth-fixture';
 /** Hosted zone ID used by check-only synth when none is configured. */
