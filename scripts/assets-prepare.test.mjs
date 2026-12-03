@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { crc32 } from 'node:zlib';
 import sharp from 'sharp';
 import { prepareImage } from './assets-prepare.mjs';
 
@@ -60,6 +61,36 @@ test('encodes by the output extension', async (t) => {
     assert.equal((await sharp(readFileSync(output)).metadata()).format, format);
   }
   await assert.rejects(prepareImage(input, join(dir, 'out.gif')), /jpg, jpeg, png or webp/);
+});
+
+test('strips PNG text chunks and JPEG comments, which assets:sync cannot all detect', async (t) => {
+  const dir = scratch(t);
+  // PNG with a tEXt chunk after IHDR.
+  const png = await solid(50, 40).png().toBuffer();
+  const body = Buffer.from('tEXtAuthor\0Jane Doe', 'latin1');
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(body.length - 4);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(body));
+  writeFileSync(
+    join(dir, 'in.png'),
+    Buffer.concat([png.subarray(0, 33), length, body, crc, png.subarray(33)]),
+  );
+  // JPEG with a COM segment after SOI.
+  const jpeg = await solid(50, 40).jpeg().toBuffer();
+  const comment = Buffer.from('made by Jane Doe', 'latin1');
+  const segment = Buffer.concat([Buffer.from([0xff, 0xfe, 0, comment.length + 2]), comment]);
+  writeFileSync(
+    join(dir, 'in.jpg'),
+    Buffer.concat([jpeg.subarray(0, 2), segment, jpeg.subarray(2)]),
+  );
+
+  await prepareImage(join(dir, 'in.png'), join(dir, 'out.png'));
+  await prepareImage(join(dir, 'in.jpg'), join(dir, 'out.jpg'));
+  assert.equal((await sharp(readFileSync(join(dir, 'out.png'))).metadata()).comments, undefined);
+  for (const output of ['out.png', 'out.jpg']) {
+    assert.ok(!readFileSync(join(dir, output)).includes('Jane Doe'), output);
+  }
 });
 
 test('never overwrites an existing file', async (t) => {
