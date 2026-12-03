@@ -39,6 +39,18 @@ test('CI runs only on pull requests targeting main and both workflows use full a
   }
 });
 
+test('CI also runs the frontend tests with a site URL, as the production release build does', () => {
+  // The release build sets VITE_SITE_URL (deploy.yml) and runs pnpm check, so a test that only
+  // passes without it must fail in the pull request, not in the release.
+  const ci = workflow('ci');
+  const step = ci.match(
+    /^ {6}- name: Test the frontend with a site URL\r?\n([\s\S]*?)(?=^ {6}- |(?![\s\S]))/m,
+  );
+  assert.ok(step, 'missing the "Test the frontend with a site URL" step');
+  assert.match(step[1], /^ {8}run: pnpm --filter @portfolio\/frontend test\s*$/m);
+  assert.match(step[1], /^ {10}VITE_SITE_URL: https:\/\/example\.com\s*$/m);
+});
+
 test('the origin stage must be chosen for every release build', () => {
   const source = workflow('deploy');
   const input = source.match(/^ {6}origin-stage:\r?\n([\s\S]*?)^ {6}\S/m)[1];
