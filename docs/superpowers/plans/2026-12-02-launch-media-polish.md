@@ -162,6 +162,17 @@ Inventory (agent, read-only, from the main checkout): `assets/publish.json` list
 
 Added scope (owner request): ASCII-only page copy, Task 7.
 
+### Implementation notes (Part A, 2026-12-02, recorded by the orchestrator)
+
+Tasks 1–8 Step 5 done (81f268f … da82eee); full gate passes. Deviations from the steps below:
+
+- Task 4: the preload `href` is the 960 px AVIF (matches `type="image/avif"`), not the JPEG fallback; React drops `href` when `imageSrcSet` is set anyway.
+- Task 4: `vite.config.ts` imports `./src/lib/imageVariants.ts` with its extension (Vite's native config loader warns without it).
+- Tasks 2–3: both scripts call `sharp.cache(false)`; otherwise sharp holds input files open and Windows temp-dir cleanup fails with EPERM. Tests read sharp output from buffers.
+- Task 2: the lockfile also records sharp as the optional peer of the backend's webpack minimizer.
+- Task 8 Step 5: the separate review was a self-review by the implementer (fixes in da82eee), not a subagent review. Run `/code-review` before merging if a separate pass is wanted.
+- Measured on a scratchpad copy of the headshot: prepared original 1600×2400, 270.6 KiB, no metadata; largest variant 85.9 KiB (WebP 1600/2400); `headshot.w960.jpg` 81.0 KiB.
+
 ---
 
 ## Task 1: Shared variant naming
