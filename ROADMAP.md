@@ -59,8 +59,8 @@ launch content and post-launch operations.
 
 ### P3 — Post-launch operations and hardening
 
-10. 📋 **Alarms → SNS email:** Lambda errors, CloudFront 5xx rate, WAF block spikes, SES bounces and
-    complaints. _The 502 above went unnoticed until a manual smoke test._
+10. 🔜 **Alarms → SNS email:** Lambda errors, CloudFront 5xx rate, WAF block spikes, SES bounces and
+    complaints. Pending toolkit update, application release and live email verification.
 11. 📋 **Narrow the toolkit's wildcard resource IDs.** `PortfolioToolkit` was created with `*` for the
     distribution, OAC, origin request policy and certificate IDs because the stack didn't exist yet.
     Redeploy it with the real IDs so the execution role can't touch other CloudFront resources.
@@ -173,7 +173,7 @@ A finding closes after its live evidence is recorded (#3).
 - ✅ Per-IP and aggregate AWS WAF rate limits; public HTTP API retired
 - 📋 Bot protection upgrade if spam appears (Cloudflare Turnstile)
 - 📋 CloudFront standard logs → S3 with lifecycle; privacy-friendly analytics (Plausible/Umami) (#18)
-- 📋 Alarms: Lambda errors, 5xx rate, WAF blocks, SES bounces/complaints → SNS email (#10)
+- 🔜 Alarms: Lambda errors, 5xx rate, WAF blocks, SES bounces/complaints → SNS email (#10)
 - ✅ SEO: per-page meta + Open Graph/Twitter tags, Person JSON-LD, build-time prerendering of every route, CloudFront routing for prerendered pages
 - ✅ `VITE_SITE_URL` repository variable → canonical links, absolute `og:url`, `sitemap.xml`
 - 🔜 Social share image (`og:image`) (#19): code merged, publishes with #4
