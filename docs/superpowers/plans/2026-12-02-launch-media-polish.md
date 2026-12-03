@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Publish the launch media (headshot, résumé PDF, screenshots, share image) once, together
+**Goal:** Publish the launch media (headshot, resume PDF, screenshots, share image) once, together
 with responsive AVIF/WebP variants and a large social card, then verify the result with a manual
 screen-reader pass and in-browser contrast measurement (roadmap #4, #5, #19, #20).
 
@@ -24,7 +24,7 @@ open questions below complete it.
 
 | #   | Question                                                                                                                       | Recommendation                                                                                                                                                                                                                                                           |
 | --- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Q1  | Should the public résumé PDF include your email address and phone number?                                                      | No phone. Use the contact form (or a role alias) instead of a personal email. The site keeps contact details out of meta tags and JSON-LD on purpose (`content/seo.ts`), and `.gitignore` already treats the private résumé copy as sensitive. Check PDF properties too. |
+| Q1  | Should the public resume PDF include your email address and phone number?                                                      | No phone. Use the contact form (or a role alias) instead of a personal email. The site keeps contact details out of meta tags and JSON-LD on purpose (`content/seo.ts`), and `.gitignore` already treats the private resume copy as sensitive. Check PDF properties too. |
 | Q2  | Which screenshots go public, for which experience/project ids, with what alt text and captions?                                | Only screenshots you own or may show publicly (no client data, internal URLs, names or emails). Ids: `artidal`, `slip-technologies`, `upbeing`, `engage-people`, `odys`, `portfolio`, `poker-hand-classifier`, `trading-algorithm`. Zero screenshots is fine.            |
 | Q3  | Headshot alt text. Today it's `Headshot of Christopher Iwamoto`.                                                               | Keep the name, drop the word "headshot" if you prefer describing the photo, e.g. `Christopher Iwamoto smiling, outdoors`. Screen readers already say "graphic".                                                                                                          |
 | Q4  | Share image: a designed 1200×630 card (name, headline, photo) at `assets/images/share.jpg`, and its alt text.                  | Yes, designed card, JPEG ≤ 300 KB. Alt: `Christopher Iwamoto, Full-Stack Developer`. Cropping the 2:3 headshot to 1.91:1 looks poor.                                                                                                                                     |
@@ -33,7 +33,7 @@ open questions below complete it.
 
 ## Order of work and why
 
-1. **Code first (Tasks 1–7), one PR, merged by the owner.** The pipeline (#20) and the share-image
+1. **Code first (Tasks 1–8), one PR, merged by the owner.** The pipeline (#20) and the share-image
    tags (#19) ship before any media goes public.
 2. **One public sync (Part B) from up-to-date `main`.** `assets:sync` runs from the operator's
    checkout, so it must be the merged code: the variant names it publishes are the names the
@@ -73,6 +73,7 @@ open questions below complete it.
 - Share image: `images/share.jpg`, 1200×630, JPEG, ≤ 300 KB, tags `og:image`, `og:image:width`, `og:image:height`, `og:image:alt`, `twitter:card=summary_large_image`, `twitter:image`, `twitter:image:alt`.
 - Cache-Control for media stays `public,max-age=86400`. `--prune` is never used in this plan's first sync.
 - Never put email or phone numbers in tags or alt text (the existing `PageMeta.test.tsx` regexes apply).
+- User-visible copy (text, alt, aria-labels, meta tags, JSON-LD) is ASCII-only: "resume", never "résumé" (Task 7).
 - Baselines on this branch: `pnpm test:tools` 35 tests; frontend 64 tests in 10 files.
 
 ## Sibling plans (unmerged on 2026-12-02)
@@ -86,7 +87,7 @@ open questions below complete it.
 - **#21 Lighthouse budget** (`publication-cicd`, Part D): measure its baselines (D1 Step 1) after this
   plan merges, because `<picture>`, `sizes` and the AVIF preload change the markup it measures. Its
   frontend CD excludes `assets/*` and denies the frontend role on it, which matches `assets:sync`.
-- **#16 Local synth** (`synth-feature-flags`): once merged, Task 7 Step 2's `HOSTED_ZONE_ID=` prefix
+- **#16 Local synth** (`synth-feature-flags`): once merged, Task 8 Step 2's `HOSTED_ZONE_ID=` prefix
   is unnecessary but harmless.
 - **#10 Alarms** (`operational-alarms`): no dependency. This plan changes nothing under `infra/`;
   B4 only checks whether alarms are merged and unreleased when the release is prepared.
@@ -139,6 +140,27 @@ agent, because B1's expected upload list then changes and the old objects stay l
 
 **Agent:** record the answers and inventory in this plan under "Task 0 results" (append), and adjust
 Task 6's values. No AWS credentials needed for anything in Part A.
+
+### Task 0 results (2026-12-02)
+
+Decisions: the owner approved the recommended default for every question (relayed by the
+orchestrator).
+
+| #   | Decision                                                                                                                                                                                                                            |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Q1  | Public resume PDF: no phone number and no personal email. Point to the contact form (or a role alias). Document properties contain nothing personal beyond the name. The owner supplies the redacted PDF in B0.                     |
+| Q2  | Only screenshots the owner owns or may show publicly (no client data, internal URLs, names or emails). None have been supplied yet, so Task 6 adds no experience/project entries and keeps only the guard test. Zero is acceptable. |
+| Q3  | Keep the name, describe the photo: `Christopher Iwamoto in a navy suit and striped tie, outdoors in front of a brick building` (agent wrote it from the current `assets/images/headshot.jpg`).                                      |
+| Q4  | A designed 1200×630 JPEG card, ≤ 300 KB, at `assets/images/share.jpg`. Alt: `Christopher Iwamoto, Full-Stack Developer`. The owner supplies the card in B0.                                                                         |
+| Q5  | Yes, re-export the 4000×6000 headshot with `pnpm assets:prepare` in B0.                                                                                                                                                             |
+| Q6  | NVDA first, then Narrator with Edge.                                                                                                                                                                                                |
+
+Inventory (agent, read-only, from the main checkout): `assets/publish.json` lists
+`images/headshot.jpg` and `resume.pdf`; `assets/resume.pdf` is 74,232 bytes;
+`assets/images/headshot.jpg` is 4000×6000, 903,034 bytes, with an APP1 EXIF segment. The live
+`curl` checks, `aws --version` and `gh variable list` still need the operator (B0).
+
+Added scope (owner request): ASCII-only page copy, Task 7.
 
 ---
 
@@ -507,7 +529,45 @@ git commit -m "feat(content): add launch media entries with alt text and a conte
 
 ---
 
-## Task 7: Docs, full gate, review, PR
+## Task 7: ASCII-only page copy (owner request)
+
+User-visible copy uses no accented letters: "resume", not "résumé". This covers page text,
+headings, alt text, aria-labels, meta/OG/Twitter titles and descriptions, JSON-LD, link text and
+the prerendered output. Code identifiers, test fixtures that deliberately exercise Unicode input,
+docs and third-party files are out of scope.
+
+Inventory (2026-12-02, `[À-ɏ]` and combining marks over the repo, excluding
+`node_modules`/build output):
+
+| Hit                                                              | Action                                                       |
+| ---------------------------------------------------------------- | ------------------------------------------------------------ |
+| `frontend/src/components/layout/Header.tsx:36` "Download résumé" | Change to "Download resume" (the only copy hit)              |
+| `frontend/src/components/contact/ContactForm.test.tsx:73,81`     | Keep: deliberately tests Unicode message input               |
+| `frontend/src/test/localMedia.test.ts:22,57` "sample résumé"     | Keep: fixture bytes for the dev media server, never rendered |
+| `backend/apps/contact/src/contact.lambda.spec.ts:11,14`          | Keep: deliberately tests Unicode contact input               |
+| `README.md`, `ROADMAP.md`, `.gitignore`, older plans             | Keep: repository docs, not page copy                         |
+
+No tracked file name or route contains a non-ASCII character; `resume.pdf` is already ASCII.
+
+**Files:**
+
+- Modify: `frontend/src/components/layout/Header.tsx`
+- Create: `frontend/src/content/copy.test.ts`
+- Test: `frontend/src/prerender.test.tsx`
+
+- [ ] **Step 1: Write the failing tests**
+
+- `prerender.test.tsx › it.each([...prerenderPaths, '/does-not-exist'])('%s has no accented letters in its rendered copy')`: `(await render(path)).html.normalize('NFD')` does not match `/[̀-ͯ]/` (every accented Latin letter decomposes into a base letter plus a combining mark). This covers head tags, JSON-LD, attributes and text.
+- `copy.test.ts › it('keeps accented letters out of content data')`: walk every string exported from `content/*.ts` (`site`, `profile`, `experience`, `projects`, `pages`, `pageSeo`), including alt text of images no route renders yet; each string's NFD form has no combining mark. The failure message names the offending path and string.
+
+- [ ] **Step 2: Run and see them fail:** `pnpm --filter @portfolio/frontend exec vitest run src/prerender.test.tsx src/content/copy.test.ts` → the rendered-copy test fails on every route (the header is shared); the data test passes (no hits in content data today).
+- [ ] **Step 3: Implement:** "Download résumé" → "Download resume".
+- [ ] **Step 4: Run** `pnpm --filter @portfolio/frontend test` → all pass.
+- [ ] **Step 5: Commit** `fix(content): use ASCII "resume" in page copy and guard rendered copy against accents`.
+
+---
+
+## Task 8: Docs, full gate, review, PR
 
 **Files:**
 
@@ -569,7 +629,7 @@ as JPEG/PNG; `Usage: …` → two arguments exactly.
 
 - [ ] **Step 3:** Write `assets/publish.json` listing exactly the sources (no variants), e.g.
       `{ "files": ["resume.pdf", "images/headshot.jpg", "images/share.jpg", "images/experience/odys/1.png"] }`.
-- [ ] **Step 4: Résumé check.** Open `assets/resume.pdf` in the browser and check the text against
+- [ ] **Step 4: Resume check.** Open `assets/resume.pdf` in the browser and check the text against
       Q1, then its document properties (title, author, subject, keywords). Paste the result of:
 
 ```sh
@@ -579,7 +639,7 @@ node -e "const s=require('fs').readFileSync('assets/resume.pdf','latin1');for(co
 **Agent:** flag anything personal beyond the name in the properties, and a size over 1 MB.
 
 - [ ] **Step 5: Local preview.** `pnpm dev`, open `http://localhost:5173/about`, `/experience`,
-      `/projects`. Every image shows (the dev server serves originals for variant URLs), the résumé
+      `/projects`. Every image shows (the dev server serves originals for variant URLs), the resume
       button downloads the right file. Report anything missing.
 
 ### B1: Dry run and gate G1 (admin profile; changes nothing)
@@ -595,7 +655,7 @@ Paste the complete output.
 **Agent validates:**
 
 - `Publishing approved media to s3://<bucket>/assets/` appears once.
-- `Generated …` lines: 9 per raster source, sizes within the Task 7 Step 3 budgets (share card's
+- `Generated …` lines: 9 per raster source, sizes within the Task 8 Step 3 budgets (share card's
   own file ≤ 300 KiB on disk).
 - `(dryrun) upload:` lines: exactly the manifest files in the first pass, every `.avif` in the
   second, every `.webp` in the third. No `(dryrun) delete:` lines anywhere.
@@ -614,7 +674,7 @@ region in `infra/cdk.json`); `AccessDenied` on `DescribeStacks` or `ListObjectsV
 `aws sts get-caller-identity --profile admin` should show the administrator, not a prepare/execute
 role session).
 
-- [ ] **Gate G1 (operator says "GO G1"):** the résumé and every image are approved for public
+- [ ] **Gate G1 (operator says "GO G1"):** the resume and every image are approved for public
       view, alt text is final, and the upload list matches. Everything after this step is public.
 
 ### B2: Publish (admin profile)
@@ -713,7 +773,7 @@ Caps Lock+Space for scan mode, then `H`, `D`, `K`, `B`, `F`. Use the light theme
 1. First `Tab`: "Skip to content, link". `Enter` moves to the main content.
 2. Header: "Christopher Iwamoto, link"; "Full-Stack Developer, Hamilton, ON" (a pause, not
    "dot" or "middle dot"); "Color theme, grouping" with "Light theme / Dark theme / System theme,
-   toggle button, pressed/not pressed"; "Download résumé, link".
+   toggle button, pressed/not pressed"; "Download resume, link".
 3. `D`: "Primary, navigation landmark", "main landmark", "content info landmark" (footer).
 4. In the navigation: the current page link says "current page"; the section list is
    "<Page> sections, list"; the active section link says "current location".
