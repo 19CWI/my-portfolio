@@ -17,6 +17,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import sharp from 'sharp';
 import { imageVariants, VARIANT_NAME } from '../frontend/src/lib/imageVariants.ts';
 
+// No libvips operation cache: it keeps input files open, which locks them on Windows.
+sharp.cache(false);
+
 // Variant encoders. Output strips metadata by default (no keepMetadata/withMetadata).
 const ENCODERS = {
   avif: (image) => image.avif({ quality: 55 }),
