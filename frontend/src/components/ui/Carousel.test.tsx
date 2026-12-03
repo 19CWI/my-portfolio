@@ -17,8 +17,22 @@ describe('Carousel', () => {
 
   it('hides controls for a single image', () => {
     render(<Carousel images={images.slice(0, 1)} label="One" />);
-    expect(screen.getByAltText('First')).toHaveAttribute('src', '/assets/a.jpg');
+    expect(screen.getByAltText('First')).toHaveAttribute('src', '/assets/a.w960.jpg');
     expect(screen.queryByRole('button', { name: 'Next image' })).not.toBeInTheDocument();
+  });
+
+  it('preloads the neighbouring slides as responsive AVIF', () => {
+    try {
+      render(<Carousel images={images} label="Gallery" />);
+      const srcsets = Array.from(
+        document.head.querySelectorAll('link[rel="preload"][as="image"]'),
+        (link) => link.getAttribute('imagesrcset') ?? '',
+      );
+      expect(srcsets.some((srcset) => srcset.includes('/assets/b.w480.avif 480w'))).toBe(true);
+      expect(srcsets.some((srcset) => srcset.includes('/assets/c.w480.avif 480w'))).toBe(true);
+    } finally {
+      document.head.innerHTML = '';
+    }
   });
 
   it('cycles forward and wraps around backward', async () => {

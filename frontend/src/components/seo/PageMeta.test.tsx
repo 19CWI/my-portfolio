@@ -2,6 +2,7 @@ import { renderToString } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { pageSeo, truncate } from '../../content/seo';
 import { site } from '../../content/site';
+import { absoluteAssetUrl } from '../../lib/assetUrl';
 import { parseSiteUrl } from '../../lib/siteUrl';
 import { PageMeta } from './PageMeta';
 import { PersonJsonLd, personSchema } from './PersonJsonLd';
@@ -34,8 +35,15 @@ describe('PageMeta', () => {
     expect(meta('property="og:type"')).toBe('website');
     expect(meta('property="og:site_name"')).toBe(site.name);
     expect(meta('property="og:url"')).toBe('https://example.com/about');
-    expect(meta('name="twitter:card"')).toBe('summary');
+    expect(meta('name="twitter:card"')).toBe('summary_large_image');
     expect(meta('name="twitter:title"')).toBe(title);
+    const image = 'https://example.com/assets/images/share.jpg';
+    expect(meta('property="og:image"')).toBe(image);
+    expect(meta('property="og:image:width"')).toBe('1200');
+    expect(meta('property="og:image:height"')).toBe('630');
+    expect(meta('property="og:image:alt"')).toBe(site.shareImage!.alt);
+    expect(meta('name="twitter:image"')).toBe(image);
+    expect(meta('name="twitter:image:alt"')).toBe(site.shareImage!.alt);
     expect(head().querySelector('link[rel="canonical"]')).toHaveAttribute(
       'href',
       'https://example.com/about',
@@ -51,6 +59,29 @@ describe('PageMeta', () => {
     expect(head().querySelector('link[rel="canonical"]')).toBeNull();
     expect(meta('property="og:url"')).toBeUndefined();
     expect(meta('property="og:title"')).toBe(`Contact | ${site.name}`);
+  });
+
+  it('falls back to a summary card without an absolute image URL', () => {
+    document.head.innerHTML = renderToString(
+      <PageMeta path="/about" siteUrl="" {...pageSeo['/about']} />,
+    );
+    expect(meta('property="og:image"')).toBeUndefined();
+    expect(meta('name="twitter:image"')).toBeUndefined();
+    expect(meta('name="twitter:card"')).toBe('summary');
+  });
+
+  it('omits image tags when the page has no share image', () => {
+    document.head.innerHTML = renderToString(
+      <PageMeta path="/about" siteUrl="https://example.com" image={null} {...pageSeo['/about']} />,
+    );
+    expect(meta('name="twitter:card"')).toBe('summary');
+    expect(meta('property="og:image"')).toBeUndefined();
+  });
+
+  it('keeps the share image alt text free of contact details', () => {
+    expect(site.shareImage?.alt).toBeTruthy();
+    expect(site.shareImage?.alt).not.toMatch(EMAIL);
+    expect(site.shareImage?.alt).not.toMatch(PHONE);
   });
 
   it('keeps every page description short and free of contact details', () => {
@@ -99,6 +130,16 @@ describe('helpers', () => {
     expect(parseSiteUrl('ftp://example.com')).toBeUndefined();
     expect(parseSiteUrl('https://example.com/')).toBe('https://example.com');
     expect(parseSiteUrl('https://example.com/me/')).toBe('https://example.com/me');
+  });
+
+  it('resolves media URLs for social cards', () => {
+    expect(absoluteAssetUrl('images/share.jpg', 'https://example.com')).toBe(
+      'https://example.com/assets/images/share.jpg',
+    );
+    expect(absoluteAssetUrl('https://cdn.example.com/x.jpg', 'https://example.com')).toBe(
+      'https://cdn.example.com/x.jpg',
+    );
+    expect(absoluteAssetUrl('x.jpg', undefined)).toBeUndefined();
   });
 
   it('truncates at a word boundary', () => {
