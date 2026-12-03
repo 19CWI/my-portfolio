@@ -23,7 +23,7 @@
    1. #16, this plan's Tasks 1–2. It changes no deployed resource and unblocks local checks for every other plan.
    2. Flag Batches 1a–1c (Tasks 3–6). These change the deployed template zero bytes (pinned by tests), so they need no release. Land them early, so #10's alarms and the toolkit work (#11–#13) are reviewed under the final flag set.
    3. #11–#13 follow their own plans (#10 is deployed, 2026-12-03).
-   4. Batch 2 (Task 7 and Part B): merge it only when `main` has no other unreleased change (infra or frontend; PR #8's author meta must be released first), and release it alone. #10's topic policy is part of the reviewed diff.
+   4. Batch 2 (Task 7 and Part B): release it with nothing else except PR #8's frontend change (owner decision 2026-12-03: the `<meta name="author">` tag ships in the same release). #10's topic policy is part of the reviewed diff.
 
 ### Decisions (2026-12-03, owner; recorded by the orchestrator)
 
@@ -31,7 +31,7 @@
    `enableAdditionalMetadataCollection`. 4. **Adopt `enablePartitionLiterals`, following CDK's
    recommended flags**, as Batch 2 released alone with four rows (two role boundaries, the
    BucketDeployment policy and the alarms topic policy). 5. Reject `useCdkManagedLogGroup`. 6. Landing
-   order as recommended; PR #8's unreleased author meta ships before Batch 2.
+   order as recommended, except that PR #8's unreleased author meta ships **in** the Batch 2 release instead of before it, and Task 7 lands on this branch with Tasks 1–6 (one PR, one release).
 
 Re-review (2026-12-03, after merging `be529c0` as `17055ff`): `aws-cdk-lib` is still 2.278.0; the 86
 undecided flags and the 82 `<unset>` count are unchanged; per-flag synths on the current stack (alarms
@@ -77,7 +77,7 @@ Totals over the 86: 83 adopted with zero template change (82 no-op + `explicitSt
 
 - Check-only switch: CDK context key `portfolio-synth-fixture`. Only `'true'` or `true` enables it; any other value, including `'false'`, means strict. The fixture zone is `Z0123456789ABCDEFGHIJ` (the value CI already uses), the fixture account is `000000000000`, the template marker is `Metadata.PortfolioSynthFixture: true`, and the output directory is `infra/cdk.check.out`.
 - `pnpm synth` and `infra/cdk.out` keep today's strict behavior: a production synth without a zone ID still throws `domain.hostedZoneId is required: set it in cdk.json or the HOSTED_ZONE_ID env var.`
-- Flags change only in `infra/cdk.json`, and each batch is its own commit with its expected template changes pinned in `infra/test/flag-decisions.ts`. A batch with a non-empty expected change ships in a release containing nothing else.
+- Flags change only in `infra/cdk.json`, and each batch is its own commit with its expected template changes pinned in `infra/test/flag-decisions.ts`. A batch with a non-empty expected change ships in a release containing nothing else (one owner-approved exception: PR #8's frontend change rides with Batch 2).
 - Never widen `infra/bootstrap/portfolio-execution-policy.json` to make a flag deploy. Never grant `iam:DeleteRolePermissionsBoundary`. If a flag needs a new permission, reject it.
 - The agent runs no AWS command, pushes nothing and opens no PR. Operator commands use profiles `admin`, `portfolio-prepare` and `portfolio-execute`, and region `us-east-1`.
 - Full gate before each commit, from the repo root: `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check` (Git Bash). Baselines at `17055ff` (origin/main `be529c0` merged): infra 37 tests, tools 63 tests, frontend 107.
@@ -324,7 +324,7 @@ Expected: both template diffs print exactly the batch's `EXPECTED_CHANGES`, or `
 
 **Precondition:** open question 4 is answered "adopt" (owner decision 2026-12-03, including the alarms topic-policy row). If it's "reject", add the flag to `REJECTED_FLAGS` (value `false`, with the reason) instead. The expected changes are then `[]`, there's no release, and Part B is skipped.
 
-**Branching (proposed 2026-12-03; pending owner approval):** Tasks 1–6 merge as PR A from `worktree-synth-feature-flags` (no release; the PR description records the per-batch and whole-branch `No changes.` outputs). Task 7 is done on a fresh branch `feat/cdk-partition-literals` cut from `main` **after** PR A has merged **and** PR #8 has been released, so `main` has no unreleased change. Re-run the pinned diff on that `main`: any line beyond the four approved ones (for example from #6, #13 or #14 if they merged meanwhile) means stop and get approval. PR B merges only right before Part B, and nothing else merges to `main` between PR B's merge and B5.
+**Branching (owner decision 2026-12-03):** Task 7 lands on `worktree-synth-feature-flags` after Task 6, so Tasks 1–7 are one PR and Part B is one release that also carries PR #8's frontend change. The PR description records the per-batch `No changes.` outputs for Tasks 4–6 and the four approved partition-literal pairs. Before merging, re-run the pinned diff on the PR rebased/merged with current `main`: any line beyond the four approved ones (for example from #6, #13 or #14 if they merged meanwhile) means stop and get approval. Merge the PR only right before Part B, and nothing else merges to `main` between its merge and B5.
 
 **Files:** `infra/cdk.json`, `infra/test/flag-decisions.ts`, `infra/test/feature-flags.test.ts`, `README.md`, `ROADMAP.md`
 
@@ -345,7 +345,7 @@ Expected: both template diffs print exactly the batch's `EXPECTED_CHANGES`, or `
 
 ## Part B — Release Batch 2 (operator runs and pastes results back; agent validates)
 
-Run this only if Task 7 adopted the flag, its PR merged, and `main` has no other unreleased change (infra or frontend). The agent checks the last condition from the pasted change set in B3. Each step lists **Operator commands**, **What to paste**, the **Agent check** and **Known failure modes**. Steps marked GATE need an explicit "GO" from the operator after the agent's check passes.
+Run this only if Task 7 adopted the flag, its PR merged, and `main` has no other unreleased change except PR #8's frontend change. The agent checks the last condition from the pasted change set in B3. Each step lists **Operator commands**, **What to paste**, the **Agent check** and **Known failure modes**. Steps marked GATE need an explicit "GO" from the operator after the agent's check passes.
 
 ### B0: Pre-flight (read-only, admin)
 
@@ -419,16 +419,17 @@ cat "$release_dir/change-set.json"
 node -e "const c=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));console.log(c.Status,c.ExecutionStatus);for(const {ResourceChange:r} of c.Changes)console.log([r.Action,r.ResourceType,r.LogicalResourceId,r.Replacement,(r.Details||[]).map(d=>d.Target.Attribute+':'+(d.Target.Name||'')+':'+d.Target.RequiresRecreation).join(',')].join(' '))" change-set.json
 ```
 
-Expected: `CREATE_COMPLETE AVAILABLE` and exactly four rows, in any order:
+Expected: `CREATE_COMPLETE AVAILABLE` and exactly six rows, in any order: the four partition-literal rows, plus PR #8's two site deployments:
 
 - `Modify AWS::IAM::Role ContactFunctionServiceRole191540C4 False Properties:PermissionsBoundary:Never`
 - `Modify AWS::IAM::Role CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265 False Properties:PermissionsBoundary:Never`
 - `Modify AWS::IAM::Policy CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRoleDefaultPolicy88902FDF False Properties:PolicyDocument:Never`
 - `Modify AWS::SNS::TopicPolicy OperationalAlarmsTopicPolicyF3EB4FEC False Properties:PolicyDocument:Never`
+- `Modify Custom::CDKBucketDeployment SiteDeployShellCustomResource35592FBE Conditional …` and `Modify Custom::CDKBucketDeployment SiteDeployStaticCustomResource6BD5764C Conditional …`, whose details name only source properties (`SourceObjectKeys`, `SourceMarkers` and similar), never `DestinationBucketName`. These match the 2026-12-03 media release.
 
 Any other row means STOP and classify it per the protocol:
 
-- `Custom::CDKBucketDeployment`, `AWS::Lambda::*` or `AWS::CloudFront::*` rows mean `main` carries other unreleased changes.
+- Other `Custom::CDKBucketDeployment` rows, a destination change on the two above, or `AWS::Lambda::*` / `AWS::CloudFront::*` rows mean `main` carries other unreleased changes.
 - An `AWS::CDK::Metadata` row means `aws-cdk-lib` changed since the last release.
 - Any `Replacement` other than `False`, any `Remove`/`Add`/`Import`, or a missing row are all stops.
 
