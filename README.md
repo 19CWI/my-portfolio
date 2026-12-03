@@ -110,7 +110,8 @@ Navigation entries and section anchors come from [pages.ts](frontend/src/content
 Media paths are relative to `/assets/`.
 
 **Images.** List only the source image (`images/headshot.jpg`). `pnpm assets:sync` generates AVIF and
-WebP variants at 480, 960, 1600 and 2400 px plus a 960 px fallback (`images/headshot.w480.avif`, …)
+WebP variants at 480, 960, 1600 and 2400 px plus a 960 px fallback in the source's own format (for a
+WebP source, the 960 px WebP variant is the fallback) (`images/headshot.w480.avif`, …)
 in its staging directory at publish time, from the shared naming in
 [imageVariants.ts](frontend/src/lib/imageVariants.ts). Variants are never stored in `assets/` or git.
 Components render them through `<picture>` with a `sizes` value that matches the image's rendered
