@@ -120,11 +120,10 @@ function checkVariantCollisions(files) {
 /**
  * Originals are published byte-for-byte, so no image may carry EXIF, XMP or IPTC metadata, or PNG
  * text chunks. The check follows the content, not the name: every file sharp can read as an image
- * is checked, so a photo renamed to `.pdf` is caught too. SVG is text and isn't checked.
+ * is checked, SVGs included, so a photo renamed to `.pdf` or `.svg` is caught too.
  */
 async function checkImageMetadata(files) {
   for (const { name, source } of files) {
-    if (name.endsWith('.svg')) continue;
     let metadata;
     try {
       metadata = await sharp(source).metadata();

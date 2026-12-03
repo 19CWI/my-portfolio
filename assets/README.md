@@ -41,9 +41,10 @@ and `.pdf`. The sync refuses any other extension. For other image extensions (`.
 `.heic`, `.tiff`, …) it says to export the file as JPEG or PNG.
 
 Published originals are uploaded byte for byte, so they must carry no EXIF, XMP or IPTC metadata
-and no PNG text chunks (GPS, camera, author, tool, file path). The sync reads every listed file
-except SVGs and refuses any that decodes as an image and carries these, whatever its extension
-(a photo renamed to `.pdf` included). PDFs that aren't images pass; check a PDF's document
+and no PNG text chunks (GPS, camera, author, tool, file path). The sync reads every listed file,
+SVGs included, and refuses any that decodes as an image and carries these, whatever its extension
+(a photo renamed to `.pdf` or `.svg` included). An SVG must be readable: give it a `viewBox` or a
+width and height. PDFs that aren't images pass; check a PDF's document
 properties yourself. The sync can't see JPEG or GIF comment blocks, so prepare each photo or
 screenshot first, which strips all of these; the tool never overwrites:
 

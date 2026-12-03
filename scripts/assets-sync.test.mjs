@@ -281,6 +281,17 @@ test('checks the content, not the name: refuses an EXIF-carrying JPEG saved as a
   assert.equal(calls.length, 0);
 });
 
+test('checks SVGs by content too: refuses an EXIF-carrying JPEG saved as an SVG', async (t) => {
+  const { options, assetsDir, manifest, calls } = await fixture(t);
+  await tiny()
+    .jpeg()
+    .withExif({ IFD0: { Copyright: 'test' } })
+    .toFile(join(assetsDir, 'images', 'fake.svg'));
+  manifest(['images/fake.svg']);
+  await assert.rejects(publishAssets(options), /metadata \(exif\).*images\/fake\.svg/i);
+  assert.equal(calls.length, 0);
+});
+
 test('publishes a real PDF and a clean SVG unchanged', async (t) => {
   const staged = [];
   const { options, assetsDir, manifest } = await fixture(t, {
@@ -290,7 +301,12 @@ test('publishes a real PDF and a clean SVG unchanged', async (t) => {
     join(assetsDir, 'resume.pdf'),
     '%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n',
   );
-  writeFileSync(join(assetsDir, 'images', 'logo.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>';
+  writeFileSync(join(assetsDir, 'images', 'logo.svg'), svg);
+  const metadata = await sharp(Buffer.from(svg)).metadata();
+  assert.equal(metadata.format, 'svg');
+  assert.equal(metadata.exif, undefined);
   manifest(['images/photo.png', 'resume.pdf', 'images/logo.svg']);
   await publishAssets(options);
   assert.deepEqual(staged[0], ['images', 'resume.pdf']);
