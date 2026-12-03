@@ -164,3 +164,150 @@ test('the stack execution role manages only the stack contact configuration set'
     ),
   );
 });
+
+const alarmStatements =
+  resources.AlarmProvisioningPolicy?.Properties.PolicyDocument.Statement ?? [];
+
+function assertExecutionGrant(sid, allowedActions, arns) {
+  const inline = statements('CloudFormationExecutionRole');
+  const grant = alarmStatements.find((statement) => statement.Sid === sid);
+  assert.ok(grant, `${sid} statement is required`);
+  assert.equal(grant.Effect, 'Allow');
+  assert.deepEqual([grant.Action].flat().toSorted(), allowedActions);
+  assert.deepEqual(
+    [grant.Resource].flat().map((resource) => resource['Fn::Sub']),
+    arns,
+  );
+  assert.ok(
+    [...inline, ...alarmStatements]
+      .filter((statement) => statement !== grant)
+      .every((statement) =>
+        [statement.Action].flat().every((action) => !allowedActions.includes(action)),
+      ),
+  );
+}
+
+test('attaches only the four scoped alarm grants to the CloudFormation execution role', () => {
+  const policy = resources.AlarmProvisioningPolicy;
+  assert.equal(policy?.Type, 'AWS::IAM::ManagedPolicy');
+  assert.deepEqual(policy.Properties.Roles, [{ Ref: 'CloudFormationExecutionRole' }]);
+  assert.equal(policy.Properties.Users, undefined);
+  assert.equal(policy.Properties.Groups, undefined);
+  assert.deepEqual(alarmStatements.map((statement) => statement.Sid).toSorted(), [
+    'AlarmTopic',
+    'ContactConfigurationSetEvents',
+    'ContactMetricFilters',
+    'OperationalAlarms',
+  ]);
+});
+
+test('the resolved alarm policy stays within the independent managed IAM policy size limit', () => {
+  const values = {
+    'AWS::Partition': 'aws',
+    'AWS::Region': 'us-east-1',
+    'AWS::AccountId': '123456789012',
+    AppStackName: 'PortfolioSecurityValidationStack',
+  };
+  const document = resources.AlarmProvisioningPolicy?.Properties.PolicyDocument;
+  assert.ok(document, 'alarm permissions must have their own IAM policy');
+  const resolved = JSON.stringify(
+    document,
+    (key, value) =>
+      value?.['Fn::Sub']?.replace(/\$\{([^}]+)\}/g, (_, name) => {
+        assert.ok(Object.hasOwn(values, name), `Missing policy test value: ${name}`);
+        return values[name];
+      }) ?? value,
+  );
+  assert.ok(resolved.length <= 6144, `Managed policy rendered to ${resolved.length} characters`);
+});
+
+test('the stack execution role manages only the alarm topic and its subscriptions', () => {
+  const topic = 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${AppStackName}-alarms';
+  assertExecutionGrant(
+    'AlarmTopic',
+    [
+      'sns:CreateTopic',
+      'sns:DeleteTopic',
+      'sns:GetDataProtectionPolicy',
+      'sns:GetSubscriptionAttributes',
+      'sns:GetTopicAttributes',
+      'sns:ListSubscriptionsByTopic',
+      'sns:ListTagsForResource',
+      'sns:PutDataProtectionPolicy',
+      'sns:SetSubscriptionAttributes',
+      'sns:SetTopicAttributes',
+      'sns:Subscribe',
+      'sns:TagResource',
+      'sns:Unsubscribe',
+      'sns:UntagResource',
+    ],
+    [topic, topic + ':*'],
+  );
+});
+
+test('the stack execution role manages only stack-prefixed metric alarms', () => {
+  assertExecutionGrant(
+    'OperationalAlarms',
+    [
+      'cloudwatch:DeleteAlarms',
+      'cloudwatch:DescribeAlarms',
+      'cloudwatch:ListTagsForResource',
+      'cloudwatch:PutMetricAlarm',
+      'cloudwatch:TagResource',
+      'cloudwatch:UntagResource',
+    ],
+    ['arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${AppStackName}-*'],
+  );
+});
+
+test('the stack execution role manages event destinations only on its contact configuration set', () => {
+  assertExecutionGrant(
+    'ContactConfigurationSetEvents',
+    [
+      'ses:CreateConfigurationSetEventDestination',
+      'ses:DeleteConfigurationSetEventDestination',
+      'ses:GetConfigurationSetEventDestinations',
+      'ses:UpdateConfigurationSetEventDestination',
+    ],
+    [contactMailSet],
+  );
+});
+
+test('the stack execution role manages metric filters only in its own log groups', () => {
+  const logGroup =
+    'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${AppStackName}-*';
+  assertExecutionGrant(
+    'ContactMetricFilters',
+    ['logs:DeleteMetricFilter', 'logs:DescribeMetricFilters', 'logs:PutMetricFilter'],
+    [logGroup, logGroup + ':*'],
+  );
+});
+
+test('alarm provisioning adds no workload or role-passing permissions', () => {
+  const execution = [...statements('CloudFormationExecutionRole'), ...alarmStatements];
+  assert.deepEqual(
+    execution
+      .filter((statement) =>
+        [statement.Action]
+          .flat()
+          .some((action) => /^iam:(GetRole|PassRole|CreateServiceLinkedRole)$/.test(action)),
+      )
+      .map((statement) => statement.Sid),
+    ['WorkloadRolePolicies', 'PassWorkloadRolesOnlyToLambda'],
+  );
+  const passRole = execution.find((statement) => statement.Sid === 'PassWorkloadRolesOnlyToLambda');
+  assert.deepEqual(passRole.Condition, {
+    StringEquals: { 'iam:PassedToService': 'lambda.amazonaws.com' },
+  });
+  const boundary = resources.WorkloadBoundary.Properties.PolicyDocument.Statement;
+  assert.ok(
+    boundary.every((statement) =>
+      [statement.Action]
+        .flat()
+        .every(
+          (action) =>
+            !/^(sns:|cloudwatch:|logs:.*MetricFilter|ses:.*EventDestination)/.test(action),
+        ),
+    ),
+  );
+});

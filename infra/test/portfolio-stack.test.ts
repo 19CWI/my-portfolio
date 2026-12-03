@@ -1,40 +1,10 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { App } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { loadConfig, type PortfolioConfig } from '../lib/config';
+import { loadConfig } from '../lib/config';
 import { findPrerenderedRoutes, spaRewriteCode } from '../lib/constructs/static-site';
 import { PortfolioStack } from '../lib/portfolio-stack';
-
-const config: PortfolioConfig = {
-  account: '123456789012',
-  region: 'us-east-1',
-  originStage: 'signed',
-  messageExpiration: true,
-  domain: null,
-};
-
-/** Fake build outputs so the stack can synthesize without running real builds. */
-function fakeBuilds() {
-  const root = mkdtempSync(join(tmpdir(), 'portfolio-infra-'));
-  const siteDistPath = join(root, 'site');
-  mkdirSync(join(siteDistPath, 'static'), { recursive: true });
-  writeFileSync(join(siteDistPath, 'index.html'), '<!doctype html>');
-  writeFileSync(join(siteDistPath, 'static', 'index-abc.js'), '');
-  // Prerendered routes; static/ never counts, and directories without index.html are skipped.
-  for (const route of ['about', 'experience', 'static/nested', 'empty']) {
-    mkdirSync(join(siteDistPath, route), { recursive: true });
-  }
-  writeFileSync(join(siteDistPath, 'about', 'index.html'), '<!doctype html>');
-  writeFileSync(join(siteDistPath, 'experience', 'index.html'), '<!doctype html>');
-  writeFileSync(join(siteDistPath, 'static', 'nested', 'index.html'), '');
-  const contactCodePath = join(root, 'contact');
-  mkdirSync(contactCodePath);
-  writeFileSync(join(contactCodePath, 'main.js'), 'exports.handler = async () => ({});');
-  return { siteDistPath, contactCodePath };
-}
+import { config, fakeBuilds } from './support';
 
 describe('PortfolioStack', () => {
   let template: Template;
@@ -171,6 +141,54 @@ describe('PortfolioStack', () => {
     template.hasResourceProperties('AWS::SES::ConfigurationSet', {
       Name: 'TestStack-contact-mail',
       DeliveryOptions: { TlsPolicy: 'REQUIRE' },
+    });
+  });
+
+  describe('contact signals', () => {
+    it('counts caught owner-notification failures from the contact log', () => {
+      const [contact] = Object.values(
+        template.findResources('AWS::Lambda::Function', {
+          Properties: { Handler: 'main.handler' },
+        }),
+      );
+      template.resourceCountIs('AWS::Logs::MetricFilter', 1);
+      template.hasResourceProperties('AWS::Logs::MetricFilter', {
+        FilterName: 'TestStack-owner-notification-failures',
+        FilterPattern: '"Owner notification failed"',
+        LogGroupName: contact.Properties.LoggingConfig.LogGroup,
+        MetricTransformations: [
+          {
+            MetricNamespace: 'Portfolio/TestStack',
+            MetricName: 'OwnerNotificationFailures',
+            MetricValue: '1',
+          },
+        ],
+      });
+    });
+
+    it('publishes bounces and complaints from the contact configuration set to CloudWatch', () => {
+      const [setId] = Object.keys(template.findResources('AWS::SES::ConfigurationSet'));
+      const resourceType = 'AWS::SES::ConfigurationSetEventDestination';
+      template.resourceCountIs(resourceType, 1);
+      const [resource] = Object.values(template.findResources(resourceType));
+      expect(resource.Properties).toEqual({
+        ConfigurationSetName: { Ref: setId },
+        EventDestination: {
+          Name: 'TestStack-mail-metrics',
+          Enabled: true,
+          MatchingEventTypes: expect.arrayContaining(['bounce', 'complaint', 'send']),
+          CloudWatchDestination: {
+            DimensionConfigurations: [
+              {
+                DimensionName: 'ses:configuration-set',
+                DimensionValueSource: 'messageTag',
+                DefaultDimensionValue: 'TestStack-contact-mail',
+              },
+            ],
+          },
+        },
+      });
+      expect(resource.Properties.EventDestination.MatchingEventTypes).toHaveLength(3);
     });
   });
 
