@@ -97,6 +97,9 @@ const boundary = [
 const executionPolicy = JSON.parse(
   readFileSync(new URL('./portfolio-execution-policy.json', import.meta.url), 'utf8'),
 );
+const alarmPolicy = JSON.parse(
+  readFileSync(new URL('./portfolio-alarms-policy.json', import.meta.url), 'utf8'),
+);
 
 const idPattern = '[A-Za-z0-9-]+|\\*';
 const operator = stringParameter('arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+');
@@ -205,6 +208,14 @@ export const toolkit = {
     CloudFormationExecutionRole: role(cfnRole, { Service: 'cloudformation.amazonaws.com' }, [
       { PolicyName: 'ApplicationResources', PolicyDocument: executionPolicy },
     ]),
+    AlarmProvisioningPolicy: {
+      Type: 'AWS::IAM::ManagedPolicy',
+      Properties: {
+        ManagedPolicyName: sub('portfolio-${Qualifier}-alarms-${AWS::Region}'),
+        PolicyDocument: alarmPolicy,
+        Roles: [ref('CloudFormationExecutionRole')],
+      },
+    },
     PrepareRole: role(prepareRole, { AWS: ref('PrepareOperatorArn') }, [
       policy('Prepare', preparation),
     ]),
