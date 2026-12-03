@@ -56,6 +56,20 @@ unconfigured" test pins the four flags `cdk.json` already set (`checkSecretUsage
 the CDK CLI writes the credential account into a strict synth's asset URLs even with
 `CDK_DEFAULT_ACCOUNT=000000000000`; the fixture account pin keeps `synth:check` host-independent.
 
+### Review fixes and Task 7 (2026-12-03, recorded by the orchestrator)
+
+Differential review of 52c59b2..d4af2d8: no security regressions; two low notes, both fixed in
+fa07ac9. L-1: `release-assembly.mjs` exports `SYNTH_FIXTURE_HOSTED_ZONE_ID`, and "release guards refuse
+exactly the check-only synth fixture values" pins it, plus the fixture-account refusals in
+`prepare-release.mjs` and deploy.yml, to `config.ts` (mutation-tested). L-2: `synth:check`'s turbo env no
+longer lists `CDK_DEFAULT_ACCOUNT` (fixture synths with two different accounts were byte-identical);
+the workflow test pins that and keeps it on strict `synth`.
+
+Task 7 (d4c1ef0): exactly the four approved `~` rows in both configs; resolving every partition join in
+those four properties of the before-template reproduces the after-template exactly. `cdk flags`: 0
+`<unset>`. ROADMAP #17 stays 📋 until Part B is verified. Tests: tools 67, infra 63, frontend 107,
+backend 21; settings-free gate passes.
+
 ## Measured flag inventory (2026-12-02, this worktree)
 
 Commands (no AWS credentials: `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` pointed at nothing):
@@ -320,7 +334,7 @@ Expected: both template diffs print exactly the batch's `EXPECTED_CHANGES`, or `
 
 **After Task 6:** Batches 1a–1c can merge as one PR (with Tasks 1–3) with no release: the deployed template is unchanged. Record this in the PR description, together with the Step 5 outputs.
 
-### Task 7: Batch 2, partition literals (template change; released alone via Part B)
+### Task 7: Batch 2, partition literals (template change; released via Part B with PR #8's frontend change)
 
 **Precondition:** open question 4 is answered "adopt" (owner decision 2026-12-03, including the alarms topic-policy row). If it's "reject", add the flag to `REJECTED_FLAGS` (value `false`, with the reason) instead. The expected changes are then `[]`, there's no release, and Part B is skipped.
 
@@ -338,8 +352,8 @@ Expected: both template diffs print exactly the batch's `EXPECTED_CHANGES`, or `
 - In the Step 5 diff, each `after:` value must equal the `before:` value with `{"Fn::Join":["",["arn:",{"Ref":"AWS::Partition"},…]]}` resolved to `arn:aws…`, and no other text changed. The agent checks this by eye on the printed JSON and quotes the four before/after pairs in the PR description.
 - #10's topic policy line is included (owner-approved on re-review, 2026-12-03). Any other extra line (for example from #6 or #14) means stop and get explicit approval.
 - Docs: README gets a short "CDK feature flags" note under Notes & decisions: decisions live in `infra/test/flag-decisions.ts`, a new recommended flag fails `pnpm check` until it's decided, and the batch procedure is in this plan. ROADMAP #17 is ✅ after Part B (or after this task if rejected).
-- Step 6 expected `<unset>` count: **0**. The only rows `cdk flags` still lists are the two rejected flags (User `false`).
-- Commit: `feat(infra): adopt CDK partition literals (template change, release alone)`
+- Step 6 expected `<unset>` count: **0** (the default view lists no flags; `cdk flags --all --unstable=flags` shows the two rejected flags with User `false`).
+- Commit: `feat(infra): adopt CDK partition literals (template change; releases with PR #8 via Part B)`
 
 ---
 
