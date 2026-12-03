@@ -49,7 +49,11 @@ export function variantPath(path: string, width: number, format: VariantFormat):
   return `${stem}.w${width}.${format}`;
 }
 
-/** 4 widths × MODERN_FORMATS, then the fallback at FALLBACK_WIDTH; [] when fallbackFormat is undefined */
+/**
+ * 4 widths × MODERN_FORMATS, then the fallback at FALLBACK_WIDTH, unless the fallback format is
+ * itself modern (WebP sources), where that variant is already listed; [] when fallbackFormat is
+ * undefined.
+ */
 export function imageVariants(path: string): ImageVariant[] {
   const fallback = fallbackFormat(path);
   if (!fallback) return [];
@@ -59,11 +63,13 @@ export function imageVariants(path: string): ImageVariant[] {
       variants.push({ path: variantPath(path, width, format), width, format });
     }
   }
-  variants.push({
-    path: variantPath(path, FALLBACK_WIDTH, fallback),
-    width: FALLBACK_WIDTH,
-    format: fallback,
-  });
+  if (!(MODERN_FORMATS as readonly VariantFormat[]).includes(fallback)) {
+    variants.push({
+      path: variantPath(path, FALLBACK_WIDTH, fallback),
+      width: FALLBACK_WIDTH,
+      format: fallback,
+    });
+  }
   return variants;
 }
 
