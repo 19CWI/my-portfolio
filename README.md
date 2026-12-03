@@ -115,7 +115,7 @@ in its staging directory at publish time, from the shared naming in
 [imageVariants.ts](frontend/src/lib/imageVariants.ts). Variants are never stored in `assets/` or git.
 Components render them through `<picture>` with a `sizes` value that matches the image's rendered
 width. In dev, a variant URL serves the original. Every listed JPEG, PNG, WebP, AVIF or GIF must be
-metadata-free (no EXIF, XMP or IPTC): the sync refuses it otherwise, and `pnpm assets:prepare` fixes
+metadata-free (no EXIF, XMP, IPTC or PNG text chunks): the sync refuses it otherwise, and `pnpm assets:prepare` fixes
 it. HEIC, TIFF and other image formats the sync can't check are refused: export them as JPEG or PNG
 first. The site-wide social card is
 `site.shareImage` (`images/share.jpg`, 1200×630); its tags need `VITE_SITE_URL`.

@@ -111,7 +111,7 @@ function checkVariantCollisions(files) {
 
 /**
  * Originals are published byte-for-byte, so every image (with or without variants) must not carry
- * EXIF, XMP or IPTC metadata.
+ * EXIF, XMP or IPTC metadata, or PNG text chunks.
  */
 async function checkImageMetadata(files) {
   for (const { name, source } of files) {
@@ -122,7 +122,11 @@ async function checkImageMetadata(files) {
     } catch (error) {
       throw new Error(name + ': ' + error.message, { cause: error });
     }
-    const present = ['exif', 'xmp', 'iptc'].filter((key) => metadata[key]);
+    // `comments` holds PNG tEXt/iTXt/zTXt chunks (author, tool, file path). sharp doesn't report
+    // JPEG COM or GIF comment blocks; assets:prepare strips those.
+    const present = ['exif', 'xmp', 'iptc', 'comments'].filter((key) =>
+      Array.isArray(metadata[key]) ? metadata[key].length > 0 : metadata[key],
+    );
     if (present.length) {
       throw new Error(
         'Remove metadata (' +

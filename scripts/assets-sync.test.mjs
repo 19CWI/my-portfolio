@@ -13,6 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
+import { crc32, deflateSync } from 'node:zlib';
 import sharp from 'sharp';
 import { imageVariants } from '../frontend/src/lib/imageVariants.ts';
 import { publishAssets } from './assets-sync.mjs';
@@ -235,6 +236,39 @@ test('refuses image formats it cannot check, such as HEIC and TIFF', async (t) =
       publishAssets(options),
       new RegExp('images/' + name.replace('.', '\\.') + '.*export it as JPEG or PNG', 'i'),
     );
+  }
+  assert.equal(calls.length, 0);
+});
+
+/** A PNG with one extra text chunk (tEXt, iTXt or zTXt) right after IHDR. */
+async function pngWithTextChunk(type, data) {
+  const png = await tiny().png().toBuffer();
+  const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(body));
+  const afterHeader = 8 + 25; // PNG signature + IHDR chunk
+  return Buffer.concat([
+    png.subarray(0, afterHeader),
+    length,
+    body,
+    crc,
+    png.subarray(afterHeader),
+  ]);
+}
+
+test('refuses PNG text chunks such as an author, tool or file path', async (t) => {
+  const { options, assetsDir, manifest, calls } = await fixture(t);
+  const chunks = [
+    ['tEXt', Buffer.from('Author\0Jane Doe', 'latin1')],
+    ['zTXt', Buffer.concat([Buffer.from('Software\0\0', 'latin1'), deflateSync('Snipping Tool')])],
+    ['iTXt', Buffer.from('Comment\0\0\0\0\0C:/Users/jane/shot.png', 'utf8')],
+  ];
+  for (const [type, data] of chunks) {
+    writeFileSync(join(assetsDir, 'images', 'shot.png'), await pngWithTextChunk(type, data));
+    manifest(['images/shot.png']);
+    await assert.rejects(publishAssets(options), /metadata \(comments\).*images\/shot\.png/i);
   }
   assert.equal(calls.length, 0);
 });
