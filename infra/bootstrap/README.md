@@ -88,12 +88,13 @@ aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$TMPDIR
   --capabilities CAPABILITY_NAMED_IAM --no-execute-changeset --profile admin --region us-east-1
 ```
 
-Set `toolkit_change_set_arn` to the ARN returned for that deployment. Review its resources and
-parameters before execution:
+Proceed only if the deploy succeeded and printed a new change-set ARN. Stop if it printed no
+ARN, even if the command returned success. Copy that ARN into the prompt and review its resources
+and parameters before execution:
 
 ```sh
-aws cloudformation describe-change-set --change-set-name "$toolkit_change_set_arn" \
-  --profile admin --region us-east-1
+read -r -p 'Paste the new toolkit change-set ARN: ' toolkit_change_set_arn
+review_toolkit_change_set "$toolkit_change_set_arn"
 ```
 
 Execute only the reviewed ARN:
