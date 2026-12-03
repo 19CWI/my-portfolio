@@ -11,18 +11,29 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { test } from 'node:test';
+import sharp from 'sharp';
+import { imageVariants } from '../frontend/src/lib/imageVariants.ts';
 import { publishAssets } from './assets-sync.mjs';
 
-function fixture(t) {
+// A real 3000 px PNG, so every variant width is exercised. Encoded once for the whole file.
+const photoPng = await sharp({
+  create: { width: 3000, height: 2000, channels: 3, background: '#0f766e' },
+})
+  .png()
+  .toBuffer();
+
+const variantNames = imageVariants('images/photo.png').map((variant) => basename(variant.path));
+
+async function fixture(t, { inspect } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'portfolio-assets-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const assetsDir = join(root, 'assets');
   mkdirSync(join(assetsDir, 'images'), { recursive: true });
   writeFileSync(join(assetsDir, 'README.md'), 'Instructions');
   const file = join(assetsDir, 'images', 'photo.png');
-  writeFileSync(file, 'approved');
+  writeFileSync(file, photoPng);
   writeFileSync(join(assetsDir, 'private.txt'), 'unused');
   utimesSync(file, 0, 1_700_000_000);
   const manifest = (files) =>
@@ -39,41 +50,57 @@ function fixture(t) {
     if (args[0] === 's3') {
       assert.deepEqual(readdirSync(args[2]), ['images']);
       const staged = join(args[2], 'images', 'photo.png');
-      assert.equal(readFileSync(staged, 'utf8'), 'approved');
+      assert.deepEqual(readFileSync(staged), readFileSync(file));
       assert.equal(statSync(staged).mtimeMs, statSync(file).mtimeMs);
+      inspect?.(args[2]);
     }
   };
-  return { root, assetsDir, manifest, calls, options: { assetsDir, aws, log() {} } };
+  const lines = [];
+  return {
+    root,
+    assetsDir,
+    file,
+    manifest,
+    calls,
+    lines,
+    options: { assetsDir, aws, log: (line) => lines.push(line) },
+  };
 }
 
-test('publishes only approved files and skips deletion by default', (t) => {
-  const { options, calls } = fixture(t);
-  publishAssets(options);
-  assert.equal(calls.length, 3);
-  assert.ok(calls[1].includes('--no-follow-symlinks'));
-  assert.ok(!calls[1].includes('--delete'));
-  assert.equal(calls[2][1], 'create-invalidation');
+const s3Calls = (calls) => calls.filter((call) => call[0] === 's3');
+
+test('publishes only approved files and skips deletion by default', async (t) => {
+  const { options, calls } = await fixture(t);
+  await publishAssets(options);
+  assert.equal(calls.length, 5);
+  for (const call of s3Calls(calls)) {
+    assert.ok(call.includes('--no-follow-symlinks'));
+    assert.ok(!call.includes('--delete'));
+  }
+  assert.equal(calls.at(-1)[1], 'create-invalidation');
 });
 
-test('requires explicit pruning and skips invalidation during a dry run', (t) => {
-  const { options, calls } = fixture(t);
-  publishAssets({ ...options, prune: true, dryRun: true });
-  assert.equal(calls.length, 2);
-  assert.ok(calls[1].includes('--delete'));
-  assert.ok(calls[1].includes('--dryrun'));
+test('requires explicit pruning and skips invalidation during a dry run', async (t) => {
+  const { options, calls } = await fixture(t);
+  await publishAssets({ ...options, prune: true, dryRun: true });
+  assert.equal(calls.length, 4);
+  for (const call of s3Calls(calls)) {
+    assert.ok(call.includes('--delete'));
+    assert.ok(call.includes('--dryrun'));
+  }
 });
 
-test('a fresh checkout and an empty manifest cannot prune any files', (t) => {
-  const { options, assetsDir, manifest, calls } = fixture(t);
+test('a fresh checkout and an empty manifest cannot prune any files', async (t) => {
+  const { options, assetsDir, manifest, calls } = await fixture(t);
   rmSync(join(assetsDir, 'publish.json'));
-  assert.throws(() => publishAssets({ ...options, prune: true }), /publish.json/);
+  await assert.rejects(publishAssets({ ...options, prune: true }), /publish.json/);
   manifest([]);
-  assert.throws(() => publishAssets({ ...options, prune: true }), /empty/i);
+  await assert.rejects(publishAssets({ ...options, prune: true }), /empty/i);
   assert.equal(calls.length, 0);
 });
 
-test('rejects absolute paths, parent paths and internal control files before AWS', (t) => {
-  const { options, manifest, calls } = fixture(t);
+test('rejects absolute paths, parent paths and internal control files before AWS', async (t) => {
+  const { options, manifest, calls } = await fixture(t);
   for (const invalid of [
     '../private.txt',
     '/private.txt',
@@ -82,13 +109,13 @@ test('rejects absolute paths, parent paths and internal control files before AWS
     'publish.json',
   ]) {
     manifest([invalid]);
-    assert.throws(() => publishAssets(options), /invalid media path/i);
+    await assert.rejects(publishAssets(options), /invalid media path/i);
   }
   assert.equal(calls.length, 0);
 });
 
-test('does not follow directory links in the publication tree', (t) => {
-  const { options, root, assetsDir, manifest, calls } = fixture(t);
+test('does not follow directory links in the publication tree', async (t) => {
+  const { options, root, assetsDir, manifest, calls } = await fixture(t);
   const outside = join(root, 'outside');
   mkdirSync(outside);
   writeFileSync(join(outside, 'private.txt'), 'private');
@@ -98,6 +125,113 @@ test('does not follow directory links in the publication tree', (t) => {
     process.platform === 'win32' ? 'junction' : 'dir',
   );
   manifest(['linked/private.txt']);
-  assert.throws(() => publishAssets(options), /symbolic link/i);
+  await assert.rejects(publishAssets(options), /symbolic link/i);
+  assert.equal(calls.length, 0);
+});
+
+test('stages every variant of an approved image next to the original', async (t) => {
+  let staged;
+  // Read synchronously inside the first s3 call: the staging directory is removed afterwards.
+  const { options, file } = await fixture(t, {
+    inspect: (staging) => {
+      if (staged) return;
+      const images = join(staging, 'images');
+      staged = {
+        listing: readdirSync(images).toSorted(),
+        widest: readFileSync(join(images, 'photo.w2400.avif')),
+        fallback: readFileSync(join(images, 'photo.w960.png')),
+        mtimes: variantNames.map((name) => statSync(join(images, name)).mtimeMs),
+      };
+    },
+  });
+  await publishAssets(options);
+  assert.deepEqual(staged.listing, ['photo.png', ...variantNames].toSorted());
+  const widest = await sharp(staged.widest).metadata();
+  assert.equal(widest.width, 2400);
+  assert.equal(widest.format, 'heif');
+  assert.equal((await sharp(staged.fallback).metadata()).format, 'png');
+  for (const mtime of staged.mtimes) assert.equal(mtime, statSync(file).mtimeMs);
+});
+
+test('uploads AVIF and WebP with explicit content types', async (t) => {
+  const { options, calls } = await fixture(t);
+  await publishAssets(options);
+  const [first, avif, webp] = s3Calls(calls);
+  const staging = first[2];
+  const base = [
+    's3',
+    'sync',
+    staging,
+    's3://fixture-bucket/assets/',
+    '--no-follow-symlinks',
+    '--cache-control',
+    'public,max-age=86400',
+  ];
+  assert.deepEqual(first, [...base, '--exclude', '*.avif', '--exclude', '*.webp']);
+  assert.deepEqual(avif, [
+    ...base,
+    '--exclude',
+    '*',
+    '--include',
+    '*.avif',
+    '--content-type',
+    'image/avif',
+  ]);
+  assert.deepEqual(webp, [
+    ...base,
+    '--exclude',
+    '*',
+    '--include',
+    '*.webp',
+    '--content-type',
+    'image/webp',
+  ]);
+});
+
+test('logs each generated variant with its size', async (t) => {
+  const { options, lines } = await fixture(t);
+  await publishAssets(options);
+  for (const name of variantNames) {
+    const pattern = new RegExp(
+      '^Generated images/' + name.replaceAll('.', '\\.') + ' \\(\\d+(\\.\\d)? KiB\\)$',
+    );
+    assert.ok(
+      lines.some((line) => pattern.test(line)),
+      'missing log line for ' + name,
+    );
+  }
+});
+
+test('refuses images that carry EXIF, XMP or IPTC before AWS', async (t) => {
+  const { options, assetsDir, manifest, calls } = await fixture(t);
+  await sharp({ create: { width: 40, height: 30, channels: 3, background: '#000' } })
+    .jpeg()
+    .withExif({ IFD0: { Copyright: 'test' } })
+    .toFile(join(assetsDir, 'images', 'photo.jpg'));
+  manifest(['images/photo.jpg']);
+  await assert.rejects(publishAssets(options), /metadata.*images\/photo\.jpg.*assets:prepare/i);
+  assert.equal(calls.length, 0);
+});
+
+test('rejects reserved variant names, colliding stems and upper-case image extensions', async (t) => {
+  const { options, assetsDir, manifest, calls } = await fixture(t);
+  writeFileSync(join(assetsDir, 'images', 'photo.w480.avif'), 'x');
+  writeFileSync(join(assetsDir, 'images', 'photo.jpg'), 'x');
+  writeFileSync(join(assetsDir, 'images', 'PHOTO2.JPG'), 'x');
+  for (const files of [
+    ['images/photo.w480.avif'],
+    ['images/photo.png', 'images/photo.jpg'],
+    ['images/PHOTO2.JPG'],
+  ]) {
+    manifest(files);
+    await assert.rejects(publishAssets(options), /invalid media path|collides/i);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('reports an unreadable image before AWS', async (t) => {
+  const { options, file, calls } = await fixture(t);
+  writeFileSync(file, 'not an image');
+  await assert.rejects(publishAssets(options), /^Error: images\/photo\.png: /);
   assert.equal(calls.length, 0);
 });
