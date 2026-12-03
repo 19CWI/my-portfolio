@@ -18,6 +18,37 @@
 4. **Production access: request now or defer?** _Recommended: defer until the Phase 3 visitor acknowledgement is designed._ Owner-only notifications work in the sandbox, so there's no current need. A request for a use case that doesn't exist yet is more likely to be questioned. Part D contains the draft text for either choice.
 5. **Order relative to #10 (alarms).** _Recommended: land #10 before Part C_, so the SES bounce and complaint alarms watch the sender switch and the production-access request can cite them. Not a hard dependency.
 
+### Decisions (2026-12-03, owner; recorded by the orchestrator)
+
+1. **Import the existing domain identity into `PortfolioStack`; don't recreate it.** CloudFormation's
+   [resource import support table](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/resource-import-supported-resources.html)
+   lists `AWS::SES::EmailIdentity` as importable (import and drift detection: Yes). Importing keeps the
+   identity and its DKIM tokens, so there's no verification window, no fallback-sender release and no
+   identity restore batch. Requirements from the import docs: the resource carries
+   `DeletionPolicy: Retain` (CDK `RemovalPolicy.RETAIN`), the change set is `--change-set-type IMPORT`
+   with `--resources-to-import` and contains nothing but the import (deployed template plus the
+   identity), and drift detection runs afterwards because import doesn't compare properties. The release
+   scripts don't support import change sets, so the import is a **manual operator step** (CLI or console
+   "Import resources into stack"); the owner accepts manual console/CLI steps.
+2. **DNS records: Option B, delete and recreate them in the stack.** `AWS::Route53::RecordSet` and
+   `RecordSetGroup` are not in the import table, so they can't be imported. Because the identity is
+   imported, its DKIM tokens are unchanged and the stack's three DKIM CNAMEs, the MAIL FROM MX and TXT,
+   and the DMARC TXT have the same names and values as the console records. A later normal release adds
+   them; the operator deletes each console record immediately before executing, since CloudFormation
+   can't create a record that already exists. Accepted impact: each record is absent for about a minute
+   (longer under negative caching); DMARC is `p=none` and mail goes only to the owner, so delivery
+   isn't affected. Live values must be copied exactly (for example the DMARC value's trailing `;`).
+3. **Sender:** `noreply@iwamototech.ca`, switched in a normal release after the import (the identity is
+   already verified).
+4. **DMARC `rua`:** none; keep `p=none`.
+5. **Production access:** defer.
+6. **`DeletionPolicy`:** `Retain` on the identity (required by import), kept afterwards.
+7. **Landing order with toolkit-hardening (#11–#13):** finish its toolkit redeploys (R1/R2) before this
+   plan's toolkit redeploy, whichever PR merges first; this plan's toolkit step keeps a guard that the
+   live toolkit equals `main`'s render minus this plan's changes.
+
+Open question 5 (order relative to #10) is resolved: #10 was deployed 2026-12-03 (`c83ca5b`).
+
 ## Findings that change the roadmap item (verified 2026-12-02)
 
 - **Public DNS already has the MAIL FROM records and a DMARC record.** `nslookup` against `8.8.8.8` returns `mail.iwamototech.ca MX 10 feedback-smtp.us-east-1.amazonses.com`, `mail.iwamototech.ca TXT "v=spf1 include:amazonses.com ~all"`, and `_dmarc.iwamototech.ca TXT "v=DMARC1; p=none;"`. The apex has no TXT and no MX. `PortfolioStack` code creates none of these records (`portfolio-stack.ts` creates only the certificate validation and A/AAAA aliases), so they were made outside CloudFormation, most likely by the SES console's "publish to Route 53".
