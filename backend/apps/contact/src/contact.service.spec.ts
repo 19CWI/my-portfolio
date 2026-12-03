@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { ContactRequest } from '@portfolio/shared';
 import { loadContactConfig, type ContactConfig } from './contact.config';
@@ -34,7 +35,10 @@ function setup(overrides: Partial<ContactConfig> = {}) {
 }
 
 describe('ContactService', () => {
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
 
   it('stores the message and notifies the owner with reply-to set to the visitor', async () => {
     const { service, saved, sent } = setup();
@@ -74,11 +78,15 @@ describe('ContactService', () => {
   });
 
   it('still succeeds when email delivery fails, because the message is already stored', async () => {
+    const logError = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     const { service, mailer, saved } = setup();
     (mailer.send as Mock).mockRejectedValue(new Error('SES down'));
 
-    await expect(service.submit(request)).resolves.toMatchObject({ discarded: false });
+    const result = await service.submit(request);
+    expect(result.discarded).toBe(false);
     expect(saved).toHaveLength(1);
+    // The CloudWatch Logs metric filter relies on this failure phrase.
+    expect(logError).toHaveBeenCalledWith(`Owner notification failed for ${result.id}: SES down`);
   });
 
   it('fails when the message cannot be stored', async () => {

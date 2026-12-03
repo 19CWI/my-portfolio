@@ -15,6 +15,7 @@ import { CloudFrontTarget } from 'aws-cdk-lib/aws-route53-targets';
 import type { Construct } from 'constructs';
 import type { PortfolioConfig } from './config';
 import { ContactService } from './constructs/contact-service';
+import { OperationalAlarms } from './constructs/operational-alarms';
 import { ServicesApi } from './constructs/services-api';
 import { StaticSite } from './constructs/static-site';
 
@@ -96,6 +97,15 @@ export class PortfolioStack extends Stack {
       });
     }
 
+    const alarms = new OperationalAlarms(this, 'OperationalAlarms', {
+      contactFunction: contact.fn,
+      ownerNotificationFailures: contact.ownerNotificationFailures,
+      distribution: site.distribution,
+      webAclName: site.webAcl?.name,
+      mailConfigurationSetName: contact.mailConfigurationSetName,
+      notificationEmail: contact.ownerEmail,
+    });
+
     // --- Outputs (used by scripts/assets-sync.mjs and CI) -------------------------------------
     new CfnOutput(this, 'SiteUrl', {
       value: domainNames
@@ -105,6 +115,7 @@ export class PortfolioStack extends Stack {
     new CfnOutput(this, 'DistributionId', { value: site.distribution.distributionId });
     new CfnOutput(this, 'SiteBucketName', { value: site.bucket.bucketName });
     new CfnOutput(this, 'MessagesBucketName', { value: contact.messagesBucket.bucketName });
+    new CfnOutput(this, 'AlarmTopicArn', { value: alarms.topic.topicArn });
     if (legacyApi) new CfnOutput(this, 'ApiEndpoint', { value: legacyApi.api.apiEndpoint });
   }
 }
