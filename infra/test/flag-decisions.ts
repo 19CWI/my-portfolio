@@ -22,7 +22,22 @@ export const FLAG_BATCHES: Record<FlagBatch, string[]> = {
     '@aws-cdk/core:validateAgainstDefaultRules',
     '@aws-cdk/core:validateSnapshotRemovalPolicy',
   ],
-  'used-modules': [],
+  // Batch 1b: modules the stack uses (or #10's alarms use). Zero template change.
+  'used-modules': [
+    '@aws-cdk/aws-cloudfront:defaultFunctionRuntimeV2_0',
+    '@aws-cdk/aws-cloudfront:defaultViewerProtocolPolicyRedirectToHttps',
+    '@aws-cdk/aws-cloudwatch-actions:changeLambdaPermissionLogicalIdForLambdaAction',
+    '@aws-cdk/aws-iam:importedRoleStackSafeDefaultPolicyName',
+    '@aws-cdk/aws-iam:importedUserAndGroupStackSafeDefaultPolicyName',
+    '@aws-cdk/aws-iam:oidcRejectUnauthorizedConnections',
+    '@aws-cdk/aws-lambda:createNewPoliciesWithAddToRolePolicy',
+    '@aws-cdk/aws-route53-targets:userPoolDomainNameMethodWithoutCustomResource',
+    '@aws-cdk/aws-s3:keepNotificationInImportedBucket',
+    '@aws-cdk/aws-s3:publicAccessBlockedByDefault',
+    '@aws-cdk/aws-s3:serverAccessLogsUseBucketPolicy',
+    '@aws-cdk/aws-s3:setUniqueReplicationRoleName',
+    '@aws-cdk/aws-sns-subscriptions:restrictSqsDescryption',
+  ],
   'unused-modules': [],
   'partition-literals': [],
 };
@@ -32,6 +47,11 @@ export const REJECTED_FLAGS: Record<string, { value: false; reason: string }> = 
     value: false,
     reason:
       'Expands CDK usage telemetry; no functional benefit; would modify CDKMetadata in every release.',
+  },
+  '@aws-cdk/aws-lambda:useCdkManagedLogGroup': {
+    value: false,
+    reason:
+      "Adds /aws/lambda/<BucketDeployment fn> log group: already exists, and outside the execution policy's ${AppStackName}-* log-group scope.",
   },
 };
 
