@@ -213,6 +213,50 @@ test('refuses images that carry EXIF, XMP or IPTC before AWS', async (t) => {
   assert.equal(calls.length, 0);
 });
 
+const tiny = () => sharp({ create: { width: 40, height: 30, channels: 3, background: '#000' } });
+
+test('refuses AVIF originals that carry EXIF, although they get no variants', async (t) => {
+  const { options, assetsDir, manifest, calls } = await fixture(t);
+  await tiny()
+    .avif()
+    .withExif({ IFD0: { Copyright: 'test' } })
+    .toFile(join(assetsDir, 'images', 'trip.avif'));
+  manifest(['images/photo.png', 'images/trip.avif']);
+  await assert.rejects(publishAssets(options), /metadata \(exif\).*images\/trip\.avif/i);
+  assert.equal(calls.length, 0);
+});
+
+test('refuses image formats it cannot check, such as HEIC and TIFF', async (t) => {
+  const { options, assetsDir, manifest, calls } = await fixture(t);
+  for (const name of ['trip.heic', 'trip.HEIF', 'scan.tiff', 'scan.tif']) {
+    writeFileSync(join(assetsDir, 'images', name), 'x');
+    manifest(['images/' + name]);
+    await assert.rejects(
+      publishAssets(options),
+      new RegExp('images/' + name.replace('.', '\\.') + '.*export it as JPEG or PNG', 'i'),
+    );
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('publishes clean AVIF and GIF originals as they are', async (t) => {
+  const staged = [];
+  const { options, assetsDir, manifest } = await fixture(t, {
+    inspect: (staging) => staged.push(readdirSync(join(staging, 'images')).toSorted()),
+  });
+  await tiny()
+    .avif()
+    .toFile(join(assetsDir, 'images', 'clean.avif'));
+  await tiny()
+    .gif()
+    .toFile(join(assetsDir, 'images', 'clean.gif'));
+  manifest(['images/photo.png', 'images/clean.avif', 'images/clean.gif']);
+  await publishAssets(options);
+  assert.ok(staged[0].includes('clean.avif'));
+  assert.ok(staged[0].includes('clean.gif'));
+  assert.ok(!staged[0].some((name) => name.startsWith('clean.w')));
+});
+
 test('rejects reserved variant names, colliding stems and upper-case image extensions', async (t) => {
   const { options, assetsDir, manifest, calls } = await fixture(t);
   writeFileSync(join(assetsDir, 'images', 'photo.w480.avif'), 'x');

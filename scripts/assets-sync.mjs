@@ -27,7 +27,12 @@ const ENCODERS = {
   jpg: (image) => image.jpeg({ quality: 82, mozjpeg: true }),
   png: (image) => image.png({ compressionLevel: 9 }),
 };
+// Images the sync can decode, so it can check their metadata before publishing them.
 const IMAGE_EXTENSION = /\.(jpe?g|png|webp|avif|gif)$/i;
+// Image formats it can't check: sharp's prebuilt binaries don't decode HEIC, TIFF keeps its tags
+// where metadata() doesn't report them, and camera RAW and the rest are unsuitable for the web.
+const UNCHECKED_IMAGE_EXTENSION =
+  /\.(heic|heif|tiff?|bmp|jxl|jp2|psd|dng|raw|cr2|cr3|nef|arw|orf|rw2|ico)$/i;
 
 function listMedia(assetsDir) {
   if (!lstatSync(assetsDir, { throwIfNoEntry: false })?.isDirectory()) {
@@ -66,6 +71,13 @@ function listMedia(assetsDir) {
       throw new Error('Invalid media path in assets/publish.json: ' + JSON.stringify(name));
     }
     seen.add(key);
+    if (UNCHECKED_IMAGE_EXTENSION.test(name)) {
+      throw new Error(
+        'Unsupported image format for ' +
+          name +
+          ': export it as JPEG or PNG, then run pnpm assets:prepare <input> <output>',
+      );
+    }
 
     let source = root;
     let info;
@@ -97,10 +109,13 @@ function checkVariantCollisions(files) {
   }
 }
 
-/** Originals are published byte-for-byte, so they must not carry EXIF, XMP or IPTC metadata. */
+/**
+ * Originals are published byte-for-byte, so every image (with or without variants) must not carry
+ * EXIF, XMP or IPTC metadata.
+ */
 async function checkImageMetadata(files) {
   for (const { name, source } of files) {
-    if (!imageVariants(name).length) continue;
+    if (!IMAGE_EXTENSION.test(name)) continue;
     let metadata;
     try {
       metadata = await sharp(source).metadata();
