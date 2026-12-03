@@ -27,12 +27,15 @@ const ENCODERS = {
   jpg: (image) => image.jpeg({ quality: 82, mozjpeg: true }),
   png: (image) => image.png({ compressionLevel: 9 }),
 };
-// Images the sync can decode, so it can check their metadata before publishing them.
 const IMAGE_EXTENSION = /\.(jpe?g|png|webp|avif|gif)$/i;
-// Image formats it can't check: sharp's prebuilt binaries don't decode HEIC, TIFF keeps its tags
-// where metadata() doesn't report them, and camera RAW and the rest are unsuitable for the web.
-const UNCHECKED_IMAGE_EXTENSION =
-  /\.(heic|heif|tiff?|bmp|jxl|jp2|psd|dng|raw|cr2|cr3|nef|arw|orf|rw2|ico)$/i;
+// The only file types that may be published (lower-case extensions).
+const PUBLISHABLE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp', 'avif', 'gif', 'svg', 'pdf'];
+const PUBLISHABLE = new RegExp('\\.(' + PUBLISHABLE_EXTENSIONS.join('|') + ')$');
+// Other image extensions, refused with a hint: aliases of allowed formats (jfif, jpe, avifs, apng),
+// formats sharp's prebuilt binaries can't decode (HEIC), TIFF (its tags aren't reported by
+// metadata()), and camera RAW and the rest, which are unsuitable for the web.
+const OTHER_IMAGE_EXTENSION =
+  /\.(jfif|jfi|jpe|jif|pjpeg|pjp|avifs|apng|heic|heics|heif|heifs|hif|tiff?|bmp|dib|jxl|jp2|j2k|jpx|psd|dng|raw|cr2|cr3|nef|arw|orf|rw2|ico|cur|svgz)$/i;
 
 function listMedia(assetsDir) {
   if (!lstatSync(assetsDir, { throwIfNoEntry: false })?.isDirectory()) {
@@ -71,13 +74,6 @@ function listMedia(assetsDir) {
       throw new Error('Invalid media path in assets/publish.json: ' + JSON.stringify(name));
     }
     seen.add(key);
-    if (UNCHECKED_IMAGE_EXTENSION.test(name)) {
-      throw new Error(
-        'Unsupported image format for ' +
-          name +
-          ': export it as JPEG or PNG, then run pnpm assets:prepare <input> <output>',
-      );
-    }
 
     let source = root;
     let info;
@@ -91,6 +87,18 @@ function listMedia(assetsDir) {
       }
     }
     if (!info.isFile()) throw new Error('Only regular files may be published: ' + name);
+    if (!PUBLISHABLE.test(name)) {
+      if (OTHER_IMAGE_EXTENSION.test(name)) {
+        throw new Error(
+          'Unsupported image format for ' +
+            name +
+            ': export it as JPEG or PNG, then run pnpm assets:prepare <input> <output>',
+        );
+      }
+      throw new Error(
+        name + ' is not a publishable type. Allowed: ' + PUBLISHABLE_EXTENSIONS.join(', '),
+      );
+    }
     return { name, source, info };
   });
 }
@@ -110,16 +118,19 @@ function checkVariantCollisions(files) {
 }
 
 /**
- * Originals are published byte-for-byte, so every image (with or without variants) must not carry
- * EXIF, XMP or IPTC metadata, or PNG text chunks.
+ * Originals are published byte-for-byte, so no image may carry EXIF, XMP or IPTC metadata, or PNG
+ * text chunks. The check follows the content, not the name: every file sharp can read as an image
+ * is checked, so a photo renamed to `.pdf` is caught too. SVG is text and isn't checked.
  */
 async function checkImageMetadata(files) {
   for (const { name, source } of files) {
-    if (!IMAGE_EXTENSION.test(name)) continue;
+    if (name.endsWith('.svg')) continue;
     let metadata;
     try {
       metadata = await sharp(source).metadata();
     } catch (error) {
+      // sharp's prebuilt binaries can't decode PDFs, so a read failure means "not an image".
+      if (name.endsWith('.pdf')) continue;
       throw new Error(name + ': ' + error.message, { cause: error });
     }
     // `comments` holds PNG tEXt/iTXt/zTXt chunks (author, tool, file path). sharp doesn't report

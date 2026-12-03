@@ -49,7 +49,10 @@ async function fixture(t, { inspect } = {}) {
         { OutputKey: 'DistributionId', OutputValue: 'fixture-dist' },
       ]);
     if (args[0] === 's3') {
-      assert.deepEqual(readdirSync(args[2]), ['images']);
+      // Only listed files are staged: never the unlisted private.txt or README.md.
+      const stagedRoot = readdirSync(args[2]);
+      assert.ok(stagedRoot.includes('images'));
+      assert.ok(!stagedRoot.includes('private.txt') && !stagedRoot.includes('README.md'));
       const staged = join(args[2], 'images', 'photo.png');
       assert.deepEqual(readFileSync(staged), readFileSync(file));
       assert.equal(statSync(staged).mtimeMs, statSync(file).mtimeMs);
@@ -238,6 +241,59 @@ test('refuses image formats it cannot check, such as HEIC and TIFF', async (t) =
     );
   }
   assert.equal(calls.length, 0);
+});
+
+test('refuses EXIF-carrying JPEGs under other image extensions', async (t) => {
+  const { options, assetsDir, manifest, calls } = await fixture(t);
+  const jpegWithExif = await tiny()
+    .jpeg()
+    .withExif({ IFD0: { Copyright: 'test' } })
+    .toBuffer();
+  for (const name of ['photo.jfif', 'photo.jpe', 'photo.avifs', 'photo.apng']) {
+    writeFileSync(join(assetsDir, 'images', name), jpegWithExif);
+    manifest(['images/' + name]);
+    await assert.rejects(
+      publishAssets(options),
+      new RegExp('images/' + name.replace('.', '\\.') + '.*export it as JPEG or PNG', 'i'),
+    );
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('refuses file types that are not publishable', async (t) => {
+  const { options, assetsDir, manifest, calls } = await fixture(t);
+  for (const name of ['notes.txt', 'page.html', 'no-extension']) {
+    writeFileSync(join(assetsDir, name), 'text');
+    manifest([name]);
+    await assert.rejects(publishAssets(options), /not a publishable type.*jpg.*pdf/i);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('checks the content, not the name: refuses an EXIF-carrying JPEG saved as a PDF', async (t) => {
+  const { options, assetsDir, manifest, calls } = await fixture(t);
+  await tiny()
+    .jpeg()
+    .withExif({ IFD0: { Copyright: 'test' } })
+    .toFile(join(assetsDir, 'fake.pdf'));
+  manifest(['fake.pdf']);
+  await assert.rejects(publishAssets(options), /metadata \(exif\).*fake\.pdf/i);
+  assert.equal(calls.length, 0);
+});
+
+test('publishes a real PDF and a clean SVG unchanged', async (t) => {
+  const staged = [];
+  const { options, assetsDir, manifest } = await fixture(t, {
+    inspect: (staging) => staged.push(readdirSync(staging).toSorted()),
+  });
+  writeFileSync(
+    join(assetsDir, 'resume.pdf'),
+    '%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n',
+  );
+  writeFileSync(join(assetsDir, 'images', 'logo.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  manifest(['images/photo.png', 'resume.pdf', 'images/logo.svg']);
+  await publishAssets(options);
+  assert.deepEqual(staged[0], ['images', 'resume.pdf']);
 });
 
 /** A PNG with one extra text chunk (tEXt, iTXt or zTXt) right after IHDR. */
