@@ -57,17 +57,19 @@ When run locally, the contact service **logs** emails and messages instead of ca
 Set `MESSAGES_BUCKET` and `OWNER_EMAIL` to opt in to real AWS calls. The contact service listens
 on `127.0.0.1` in both modes.
 Put media in `assets/` (for example `assets/resume.pdf` or `assets/images/headshot.jpg`); in dev they're served at `/assets/...`.
+Run photos and screenshots through `pnpm assets:prepare <input> <output>` first: it strips metadata and caps the size.
 
-| Command                                         | What it does                                                                |
-| ----------------------------------------------- | --------------------------------------------------------------------------- |
-| `pnpm build`                                    | Builds `frontend/dist` and `backend/dist/apps/*/main.js` (Turbo, cached)    |
-| `pnpm test` / `pnpm typecheck`                  | All tests (Vitest everywhere) / type checks with TS 7 (Turbo, cached)       |
-| `pnpm synth`                                    | Builds what's needed, then `cdk synth` (Turbo, cached)                      |
-| `pnpm check`                                    | Everything CI runs: lint, format check, typecheck, test, build, synth       |
-| `pnpm lint` / `pnpm format`                     | oxlint / Prettier across the repo                                           |
-| `pnpm release:prepare …`                        | Verifies a downloaded assembly, publishes assets, and prepares a change set |
-| `pnpm assets:sync`                              | Uploads approved media to S3 `/assets/` and invalidates CloudFront          |
-| `pnpm --filter @portfolio/backend invoke:local` | Invokes the built Lambda bundle with a synthetic event                      |
+| Command                                         | What it does                                                                           |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `pnpm build`                                    | Builds `frontend/dist` and `backend/dist/apps/*/main.js` (Turbo, cached)               |
+| `pnpm test` / `pnpm typecheck`                  | All tests (Vitest everywhere) / type checks with TS 7 (Turbo, cached)                  |
+| `pnpm synth`                                    | Builds what's needed, then `cdk synth` (Turbo, cached)                                 |
+| `pnpm check`                                    | Everything CI runs: lint, format check, typecheck, test, build, synth                  |
+| `pnpm lint` / `pnpm format`                     | oxlint / Prettier across the repo                                                      |
+| `pnpm release:prepare …`                        | Verifies a downloaded assembly, publishes assets, and prepares a change set            |
+| `pnpm assets:sync`                              | Uploads approved media and generated variants to S3 `/assets/`, invalidates CloudFront |
+| `pnpm assets:prepare <in> <out>`                | Orients, caps at 2400 px and strips metadata from an image for `assets/`               |
+| `pnpm --filter @portfolio/backend invoke:local` | Invokes the built Lambda bundle with a synthetic event                                 |
 
 Turbo caches task results in `.turbo/` (gitignored), so a repeat `pnpm check` with no changes finishes in
 well under a second. Turbo runs in strict environment mode: any environment variable a task needs must be
@@ -106,6 +108,15 @@ Set `VITE_SITE_URL` (e.g. `https://example.com`) at build time to emit canonical
 Everything shown on the site lives in typed files under [frontend/src/content/](frontend/src/content/).
 Navigation entries and section anchors come from [pages.ts](frontend/src/content/pages.ts).
 Media paths are relative to `/assets/`.
+
+**Images.** List only the source image (`images/headshot.jpg`). `pnpm assets:sync` generates AVIF and
+WebP variants at 480, 960, 1600 and 2400 px plus a 960 px fallback (`images/headshot.w480.avif`, …)
+in its staging directory at publish time, from the shared naming in
+[imageVariants.ts](frontend/src/lib/imageVariants.ts). Variants are never stored in `assets/` or git.
+Components render them through `<picture>` with a `sizes` value that matches the image's rendered
+width. In dev, a variant URL serves the original. Sources must be metadata-free (no EXIF, XMP or
+IPTC): the sync refuses them, and `pnpm assets:prepare` fixes them. The site-wide social card is
+`site.shareImage` (`images/share.jpg`, 1200×630); its tags need `VITE_SITE_URL`.
 
 ### Adding a microservice
 
