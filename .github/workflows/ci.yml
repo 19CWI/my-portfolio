@@ -27,9 +27,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Check repository
         run: pnpm check
-        env:
-          CDK_DEFAULT_ACCOUNT: '000000000000'
-          HOSTED_ZONE_ID: Z0123456789ABCDEFGHIJ
       # The production release build sets VITE_SITE_URL before `pnpm check`; catch tests that
       # depend on it here rather than in the release.
       - name: Test the frontend with a site URL

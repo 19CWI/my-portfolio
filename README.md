@@ -59,17 +59,18 @@ on `127.0.0.1` in both modes.
 Put media in `assets/` (for example `assets/resume.pdf` or `assets/images/headshot.jpg`); in dev they're served at `/assets/...`.
 Run photos and screenshots through `pnpm assets:prepare <input> <output>` first: it strips metadata and caps the size.
 
-| Command                                         | What it does                                                                           |
-| ----------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `pnpm build`                                    | Builds `frontend/dist` and `backend/dist/apps/*/main.js` (Turbo, cached)               |
-| `pnpm test` / `pnpm typecheck`                  | All tests (Vitest everywhere) / type checks with TS 7 (Turbo, cached)                  |
-| `pnpm synth`                                    | Builds what's needed, then `cdk synth` (Turbo, cached)                                 |
-| `pnpm check`                                    | Everything CI runs: lint, format check, typecheck, test, build, synth                  |
-| `pnpm lint` / `pnpm format`                     | oxlint / Prettier across the repo                                                      |
-| `pnpm release:prepare …`                        | Verifies a downloaded assembly, publishes assets, and prepares a change set            |
-| `pnpm assets:sync`                              | Uploads approved media and generated variants to S3 `/assets/`, invalidates CloudFront |
-| `pnpm assets:prepare <in> <out>`                | Orients, caps at 2400 px and strips metadata from an image for `assets/`               |
-| `pnpm --filter @portfolio/backend invoke:local` | Invokes the built Lambda bundle with a synthetic event                                 |
+| Command                                         | What it does                                                                                                                                                        |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm build`                                    | Builds `frontend/dist` and `backend/dist/apps/*/main.js` (Turbo, cached)                                                                                            |
+| `pnpm test` / `pnpm typecheck`                  | All tests (Vitest everywhere) / type checks with TS 7 (Turbo, cached)                                                                                               |
+| `pnpm synth`                                    | Strict synth to `infra/cdk.out` (the release input); needs `HOSTED_ZONE_ID` when a domain is configured                                                             |
+| `pnpm synth:check`                              | Check-only synth to `infra/cdk.check.out`: fixture zone and account, marked so releases refuse it                                                                   |
+| `pnpm check`                                    | Everything CI runs: lint, format check, typecheck, test, build, synth via `synth:check`: fixture zone and account, output `infra/cdk.check.out`; releases refuse it |
+| `pnpm lint` / `pnpm format`                     | oxlint / Prettier across the repo                                                                                                                                   |
+| `pnpm release:prepare …`                        | Verifies a downloaded assembly, publishes assets, and prepares a change set                                                                                         |
+| `pnpm assets:sync`                              | Uploads approved media and generated variants to S3 `/assets/`, invalidates CloudFront                                                                              |
+| `pnpm assets:prepare <in> <out>`                | Orients, caps at 2400 px and strips metadata from an image for `assets/`                                                                                            |
+| `pnpm --filter @portfolio/backend invoke:local` | Invokes the built Lambda bundle with a synthetic event                                                                                                              |
 
 Turbo caches task results in `.turbo/` (gitignored), so a repeat `pnpm check` with no changes finishes in
 well under a second. Turbo runs in strict environment mode: any environment variable a task needs must be
@@ -210,7 +211,7 @@ variants. Otherwise those images return 404. A sync is idempotent: rerunning it 
 missing or changed, which also completes a sync that stopped part-way.
 
 1. **Build.** Run the release workflow from `main`. It has read-only repository permissions and
-   runs `pnpm check` before packaging. [Release workflow](.github/workflows/deploy.yml)
+   runs `pnpm check`, then a strict `pnpm synth`, before packaging. [Release workflow](.github/workflows/deploy.yml)
 
    ```sh
    gh workflow run deploy.yml --ref main -f target=production -f origin-stage=signed -f expire-messages=true

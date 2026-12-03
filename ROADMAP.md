@@ -74,9 +74,10 @@ launch content and post-launch operations.
     headers only).
 15. 📋 **Keep pinned dependencies current.** Dependabot or Renovate for the SHA-pinned actions and npm,
     so the pins don't go stale.
-16. 📋 **Make `pnpm check` work locally without settings.** `synth` fails locally unless
-    `HOSTED_ZONE_ID` is set (CI sets a fixture). Also tidy the conflicting `messageExpiration` comment
-    in `infra/lib/config.ts`.
+16. ✅ **Make `pnpm check` work locally without settings.** `pnpm check` runs the check-only
+    `synth:check` (fixture zone and account, `infra/cdk.check.out`, a template marker that releases
+    refuse); `pnpm synth` stays strict and the release workflow packages it. The `messageExpiration`
+    comment in `infra/lib/config.ts` is tidied.
 17. 📋 **Review and enable recommended CDK feature flags** (82 are unconfigured, per `cdk flags`).
 18. 📋 **CloudFront standard logs** → S3 with lifecycle (no contact bodies); privacy-friendly analytics
     (Plausible/Umami).

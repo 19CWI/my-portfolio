@@ -60,6 +60,26 @@ test('verifies run, commit, target and the whole assembly digest', (t) => {
   assert.throws(() => verifyRelease(release, expected), /digest/i);
 });
 
+test('refuses assemblies synthesized by the check-only fixture target', (t) => {
+  for (const template of [
+    { Metadata: { PortfolioSynthFixture: true }, Resources: {} },
+    {
+      Resources: {
+        R: {
+          Type: 'AWS::Route53::RecordSet',
+          Properties: { HostedZoneId: 'Z0123456789ABCDEFGHIJ' },
+        },
+      },
+    },
+  ]) {
+    const { source, release } = fixture(t);
+    writeFileSync(join(source, 'stack.template.json'), JSON.stringify(template));
+    const metadata = createRelease(source, release, identity);
+    const expected = { ...identity, ...target, digest: metadata.digest };
+    assert.throws(() => verifyRelease(release, expected), /check-only fixture/);
+  }
+});
+
 test('CDK runs on a verified copy so the downloaded release stays verifiable', (t) => {
   const { source, release } = fixture(t);
   const metadata = createRelease(source, release, identity);

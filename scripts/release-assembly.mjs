@@ -15,6 +15,9 @@ import { crc32, deflateRawSync } from 'node:zlib';
 const json = (path) => JSON.parse(readFileSync(path, 'utf8'));
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 const awsArn = (value) => value?.replace(/^arn:\$\{AWS::Partition\}:/, 'arn:aws:');
+// The check-only synth's hosted zone (SYNTH_FIXTURE_HOSTED_ZONE_ID in infra/lib/config.ts).
+// A release must never carry it.
+const FIXTURE_ZONE = 'Z0123456789ABCDEFGHIJ';
 
 function checkedPath(root, name) {
   if (
@@ -231,6 +234,9 @@ export function verifyRelease(directory, expected) {
   const template = json(templatePath);
   if (template.Transform || /"Fn::Transform"\s*:/.test(JSON.stringify(template))) {
     throw new Error('Executable CloudFormation transforms are not allowed in release assemblies.');
+  }
+  if (template.Metadata?.PortfolioSynthFixture || JSON.stringify(template).includes(FIXTURE_ZONE)) {
+    throw new Error('Release assembly was synthesized by the check-only fixture target.');
   }
   if (expected.qualifier) {
     const iam = 'arn:aws:iam::' + expected.account + ':role/';
