@@ -173,6 +173,17 @@ Tasks 1–8 Step 5 done (<pre-purge commit> … <pre-purge commit>); full gate p
 - Task 8 Step 5: the separate review was a self-review by the implementer (fixes in <pre-purge commit>), not a subagent review. Run `/code-review` before merging if a separate pass is wanted.
 - Measured on a scratchpad copy of the headshot: prepared original 1600×2400, 270.6 KiB, no metadata; largest variant 85.9 KiB (WebP 1600/2400); `headshot.w960.jpg` 81.0 KiB.
 
+### Security review resolutions (differential review of <pre-purge commit>..<pre-purge commit>, 2026-12-02)
+
+| Finding                                                      | Outcome                                | Detail                                                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------------------------------------------------ | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F1 metadata check skipped AVIF/GIF/HEIC/TIFF                 | Fixed (<pre-purge commit>)                        | The check runs on every `.jpg/.jpeg/.png/.webp/.avif/.gif`, with or without variants. Formats the prebuilt sharp can't decode or can't inspect (HEIC/HEIF, TIFF, raw camera formats, PSD, JXL, BMP, ICO and similar) are refused with "export as JPEG or PNG, then `pnpm assets:prepare`". A sharp 0.35.6 probe showed TIFF EXIF reports `exif:false`, so TIFF can't be checked.                |
+| F2 PNG text chunks, JPEG `COM`, GIF comments                 | Fixed in part (<pre-purge commit>); rest defended | PNG tEXt/iTXt/zTXt show up in sharp's `metadata().comments` and are now refused. sharp does not expose JPEG `COM` or GIF comment blocks; no custom parser was added. Defended: inputs are the owner's own files, `assets:prepare` strips both (tested), and `assets/README.md` says to prepare photos and screenshots before listing them.                                                      |
+| F3 frontend needs variants before release; passes not atomic | Defended, documented (<pre-purge commit>)         | Part B already orders B2 sync → B3 verify → G2 → B4 release. Re-running `assets:sync` is idempotent (variants take their source's mtime; `s3 sync` uploads only missing or changed files), so a partial sync is completed by re-running. README › Releasing and `assets/README.md` now say to sync before releasing a frontend that uses variants. No `release:verify` network check was added. |
+| F4 `sharp` missing from `allowBuilds`                        | Fixed (<pre-purge commit>)                        | `sharp: false` added; `pnpm install --frozen-lockfile` stays clean.                                                                                                                                                                                                                                                                                                                             |
+| F5 WebP `w960` variant encoded twice                         | Fixed (<pre-purge commit>)                        | `imageVariants()` skips the fallback when its format is already a modern format; B1's expected count is updated.                                                                                                                                                                                                                                                                                |
+| (follow-up) SVG originals are published unchecked            | Defended                               | No content entry or `publish.json` line references an SVG, and the manifest is owner-written and explicit, so an SVG is published only if the owner lists one. If one is ever added, strip `<metadata>`/editor attributes first; the csp-logging plan's CSP limits script in it.                                                                                                                |
+
 ---
 
 ## Task 1: Shared variant naming
@@ -666,7 +677,7 @@ Paste the complete output.
 **Agent validates:**
 
 - `Publishing approved media to s3://<bucket>/assets/` appears once.
-- `Generated …` lines: 9 per raster source, sizes within the Task 8 Step 3 budgets (share card's
+- `Generated …` lines: 9 per JPEG/PNG source, 8 per WebP source (its fallback is already a modern format), none for AVIF/GIF, sizes within the Task 8 Step 3 budgets (share card's
   own file ≤ 300 KiB on disk).
 - `(dryrun) upload:` lines: exactly the manifest files in the first pass, every `.avif` in the
   second, every `.webp` in the third. No `(dryrun) delete:` lines anywhere.
