@@ -21,6 +21,8 @@ describe('development media server', () => {
     await mkdir(siblingDir);
     await writeFile(join(mediaDir, 'sample.pdf'), 'sample résumé');
     await writeFile(join(mediaDir, 'sample.svg'), '<svg/>');
+    await writeFile(join(mediaDir, 'photo.jpg'), 'jpeg bytes');
+    await writeFile(join(siblingDir, 'outside.jpg'), 'outside jpeg');
     await writeFile(join(siblingDir, 'outside.svg'), '<svg>outside</svg>');
     // Windows junctions do not require developer mode or elevated privileges.
     await symlink(
@@ -63,14 +65,26 @@ describe('development media server', () => {
     expect(await response.text()).toBe(body);
   });
 
-  it.each(['missing.svg', 'directory', '..%2Fassets-extra%2Foutside.svg', 'linked/outside.svg'])(
-    'returns 404 for unavailable media at %s',
-    async (path) => {
-      const response = await fetch(`${origin}/assets/${path}`);
-      expect(response.status).toBe(404);
-      expect(await response.text()).toBe('Not found');
-    },
-  );
+  it('serves the original for a variant that only exists in production', async () => {
+    const response = await fetch(`${origin}/assets/photo.w960.avif`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('image/jpeg');
+    expect(await response.text()).toBe('jpeg bytes');
+  });
+
+  it.each([
+    'missing.svg',
+    'directory',
+    '..%2Fassets-extra%2Foutside.svg',
+    'linked/outside.svg',
+    'photo.w960.gif',
+    'missing.w960.avif',
+    'linked/outside.w960.jpg',
+  ])('returns 404 for unavailable media at %s', async (path) => {
+    const response = await fetch(`${origin}/assets/${path}`);
+    expect(response.status).toBe(404);
+    expect(await response.text()).toBe('Not found');
+  });
 
   it('returns a client error for malformed URL encoding', async () => {
     const response = await fetch(`${origin}/assets/%ZZ.svg`);
