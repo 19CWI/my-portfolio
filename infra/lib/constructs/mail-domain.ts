@@ -15,8 +15,8 @@ export const MAIL_FROM_SUBDOMAIN = 'mail';
 /**
  * Mirrors the live console identity that was imported into the stack (plan Task 0.10). Changing a
  * value here is a reviewed update of the live identity, and a value that differs from the live
- * identity shows up as drift after the import. PROVISIONAL: SES console defaults until Task 0.10
- * records the live values.
+ * identity shows up as drift after the import. The identity attributes were confirmed against the
+ * live identity on 2026-12-03; `dmarcValue` is provisional until the zone's records are read.
  */
 export const IMPORTED_IDENTITY = {
   mailFromBehaviorOnMxFailure: MailFromBehaviorOnMxFailure.USE_DEFAULT_VALUE,
