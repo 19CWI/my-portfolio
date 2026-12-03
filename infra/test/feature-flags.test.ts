@@ -10,6 +10,7 @@ import {
   EXPECTED_CHANGES,
   FLAG_BATCHES,
   type FlagBatch,
+  PRE_EXISTING_FLAGS,
   REJECTED_FLAGS,
 } from './flag-decisions';
 import { fakeBuilds } from './support';
@@ -17,14 +18,6 @@ import { fakeBuilds } from './support';
 const cdkContext: Record<string, unknown> = JSON.parse(
   readFileSync(resolve(__dirname, '../cdk.json'), 'utf8'),
 ).context;
-/** Flags cdk.json set before this record; they're at their recommended values already. */
-const PRE_EXISTING_FLAGS = [
-  '@aws-cdk/core:checkSecretUsage',
-  '@aws-cdk/aws-iam:minimizePolicies',
-  '@aws-cdk/aws-s3:createDefaultLoggingPolicy',
-  '@aws-cdk/aws-lambda:recognizeLayerVersion',
-];
-
 const recommended = CURRENTLY_RECOMMENDED_FLAGS as Record<string, unknown>;
 const batchFlags = Object.values(FLAG_BATCHES).flat();
 const decidedFlags = [...batchFlags, ...Object.keys(REJECTED_FLAGS)];
@@ -69,6 +62,11 @@ describe('CDK feature flag decisions', () => {
       (flag) => !decidedFlags.includes(flag) && flag in cdkContext,
     );
     expect(configuredUndecided.toSorted()).toEqual(PRE_EXISTING_FLAGS.toSorted());
+  });
+
+  it('leaves no recommended flag undecided', () => {
+    const known = [...decidedFlags, ...PRE_EXISTING_FLAGS];
+    expect(Object.keys(recommended).filter((flag) => !known.includes(flag))).toEqual([]);
   });
 
   const batches: (FlagBatch | 'rejected')[] = [

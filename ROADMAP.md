@@ -79,6 +79,9 @@ launch content and post-launch operations.
     refuse); `pnpm synth` stays strict and the release workflow packages it. The `messageExpiration`
     comment in `infra/lib/config.ts` is tidied.
 17. 📋 **Review and enable recommended CDK feature flags** (82 are unconfigured, per `cdk flags`).
+    All 86 recommended flags are decided in `infra/test/flag-decisions.ts` (84 adopted, 2 rejected);
+    `enablePartitionLiterals` changes the template and is done once its release (Part B of the flag
+    plan) is verified.
 18. 📋 **CloudFront standard logs** → S3 with lifecycle (no contact bodies); privacy-friendly analytics
     (Plausible/Umami).
 19. ✅ **Social share image** (`og:image`, `summary_large_image`). Released 2026-12-03 (53deacb).

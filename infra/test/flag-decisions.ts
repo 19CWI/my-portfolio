@@ -102,7 +102,8 @@ export const FLAG_BATCHES: Record<FlagBatch, string[]> = {
     '@aws-cdk/customresources:installLatestAwsSdkDefault',
     '@aws-cdk/s3-notifications:addS3TrustKeyPolicyForSnsSubscriptions',
   ],
-  'partition-literals': [],
+  // Batch 2: changes the template (value-identical ARNs), released alone through Part B.
+  'partition-literals': ['@aws-cdk/core:enablePartitionLiterals'],
 };
 
 export const REJECTED_FLAGS: Record<string, { value: false; reason: string }> = {
@@ -123,9 +124,23 @@ export const EXPECTED_CHANGES: Record<FlagBatch | 'rejected', string[]> = {
   core: [],
   'used-modules': [],
   'unused-modules': [],
-  'partition-literals': [],
+  // arn:${AWS::Partition}:… joins become arn:aws:… literals; the resolved values are identical.
+  'partition-literals': [
+    '~ /Resources/ContactFunctionServiceRole191540C4/Properties/PermissionsBoundary',
+    '~ /Resources/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265/Properties/PermissionsBoundary',
+    '~ /Resources/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRoleDefaultPolicy88902FDF/Properties/PolicyDocument/Statement',
+    '~ /Resources/OperationalAlarmsTopicPolicyF3EB4FEC/Properties/PolicyDocument/Statement',
+  ],
   rejected: [],
 };
+
+/** Recommended flags cdk.json set before this record; they're at their recommended values already. */
+export const PRE_EXISTING_FLAGS = [
+  '@aws-cdk/core:checkSecretUsage',
+  '@aws-cdk/aws-iam:minimizePolicies',
+  '@aws-cdk/aws-s3:createDefaultLoggingPolicy',
+  '@aws-cdk/aws-lambda:recognizeLayerVersion',
+];
 
 export function decidedValue(flag: string): unknown {
   return flag in REJECTED_FLAGS
