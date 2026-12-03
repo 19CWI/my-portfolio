@@ -20,12 +20,14 @@
     "format:check": "prettier --check .",
     "release:prepare": "node scripts/prepare-release.mjs",
     "release:verify": "node scripts/verify-release-assets.mjs",
-    "assets:sync": "node scripts/assets-sync.mjs"
+    "assets:sync": "node scripts/assets-sync.mjs",
+    "assets:prepare": "node scripts/assets-prepare.mjs"
   },
   "devDependencies": {
     "@typescript/native": "npm:typescript@^7.0.2",
     "oxlint": "^1.95.0",
     "prettier": "^3.10.1",
+    "sharp": "^0.35.6",
     "turbo": "^2.11.13",
     "typescript": "npm:@typescript/typescript6@^6.0.2"
   }
