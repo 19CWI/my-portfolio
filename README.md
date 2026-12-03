@@ -208,10 +208,6 @@ Pages request the AVIF/WebP variants that `pnpm assets:sync` generates, so run `
 variants. Otherwise those images return 404. A sync is idempotent: rerunning it uploads only what's
 missing or changed, which also completes a sync that stopped part-way.
 
-The first release that includes the alarms needs the toolkit update first, so that the alarm policy
-is attached before the change set is prepared, and the SNS subscription confirmed afterwards. See
-[Alarms](#alarms).
-
 1. **Build.** Run the release workflow from `main`. It has read-only repository permissions and
    runs `pnpm check` before packaging. [Release workflow](.github/workflows/deploy.yml)
 

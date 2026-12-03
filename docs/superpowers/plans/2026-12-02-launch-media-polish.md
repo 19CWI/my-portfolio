@@ -750,17 +750,10 @@ public,max-age=86400` per object for the operator to review and run, followed by
 
 - [ ] Follow [README › Releasing](../../../README.md#releasing) for the merged commit. The release
       deploys all of `main`, so check with the agent what else is merged and unreleased (for example
-      the alarms or SES plans) before preparing the change set. This plan adds no infra changes of
-      its own: on its own the change set would only update the site `BucketDeployment` custom resources.
-- [ ] **If the alarms (PR #6, merged 2026-12-03) are still unreleased**, this release carries them too. Either let
-      the alarms plan's Part B rollout ship first (`2026-12-01-operational-alarms.md`), or follow its order here:
-  1. Before preparing the change set, an IAM admin redeploys `PortfolioToolkit` and confirms the
-     `portfolio-<qualifier>-alarms-<region>` policy is attached to the CloudFormation execution role.
-  2. The change set may then also contain the alarms resources: 7 CloudWatch alarms, the SNS topic and
-     email subscription, the contact log metric filter and the SES event destination. Anything beyond
-     those and the site `BucketDeployment` updates → stop and paste it.
-  3. After the release, confirm the signed SNS subscription and run the delivery test in
-     [README › Alarms](../../../README.md#alarms).
+      the SES plan) before preparing the change set. This plan adds no infra changes: the change set
+      should only update the site `BucketDeployment` custom resources. Anything else unexpected → stop
+      and paste it. The alarms (#10) were released and verified on 2026-12-03 from `c83ca5b` (see the
+      alarms plan's rollout evidence), so they are not part of this change set.
 - [ ] Releasing before B2 won't page anyone: missing variants return 4xx, and the `-site-5xx-rate` alarm
       watches only 5xx. B2 still has to come first, because the page images would be broken.
 
