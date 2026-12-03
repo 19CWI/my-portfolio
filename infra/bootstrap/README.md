@@ -67,6 +67,11 @@ aws cloudformation deploy --stack-name PortfolioToolkit --template-file /tmp/too
 Compare the rendered template with `aws cloudformation get-template --stack-name PortfolioToolkit`
 before preparing a release that depends on the change.
 
+The SES domain identity was created in the console and imported into the application stack once,
+with a manual IMPORT change set ([plan, Part B](../../docs/superpowers/plans/2026-12-02-ses-domain-identity.md)).
+It carries `DeletionPolicy: Retain`, and the mail domain policy allows only reading and updating it,
+so a change that would replace it fails, and the prepare script flags its removal.
+
 ## Previous deployment path (retired)
 
 Earlier versions deployed from GitHub Actions through OIDC, using CDK's default bootstrap. On
