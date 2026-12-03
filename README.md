@@ -296,15 +296,15 @@ Changes to [infra/bootstrap/](infra/bootstrap/) take effect only after an IAM ad
 redeploys `PortfolioToolkit` ([update the toolkit](infra/bootstrap/README.md#update-the-toolkit)).
 Releases don't touch it.
 
-| Symptom                                                                 | Meaning                                                                                                                                 |
-| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `current credentials could not be used to assume ... Proceeding anyway` | Expected: the prepare session already is the role CDK tries to assume.                                                                  |
-| `Bootstrap stack outdated` notice                                       | Expected: the custom toolkit publishes version 6. Upgrading it is on the [roadmap](ROADMAP.md).                                         |
-| `cdk-portfolio-cfn-exec-role ... is not authorized to perform ...`      | The scoped execution policy lacks a permission. Add it to `portfolio-execution-policy.json` with a test, then update the toolkit.       |
-| `portfolio-portfolio-prepare-... is not authorized to perform ...`      | The prepare role lacks a permission. Add it to `toolkit.mjs` with a test, then update the toolkit.                                      |
-| `Release assembly digest does not match`                                | The download differs from the build. Download the artifact again; never edit it.                                                        |
-| Stack in `ROLLBACK_COMPLETE` after a failed first create                | Delete it with the admin profile before preparing again.                                                                                |
-| `UPDATE_ROLLBACK_FAILED`                                                | See [operator setup](infra/bootstrap/README.md#prepare-freeze-and-execute): fix the denied rollback action, then continue the rollback. |
+| Symptom                                                                 | Meaning                                                                                                                                                                                                                                 |
+| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `current credentials could not be used to assume ... Proceeding anyway` | Expected: the prepare session already is the role CDK tries to assume.                                                                                                                                                                  |
+| `Bootstrap stack outdated` notice                                       | Expected: the custom toolkit publishes version 6. Upgrading it is on the [roadmap](ROADMAP.md).                                                                                                                                         |
+| `cdk-portfolio-cfn-exec-role ... is not authorized to perform ...`      | Identify the denied action and resource. For alarm provisioning, review `portfolio-alarms-policy.json`. For other application resources, review `portfolio-execution-policy.json`. Test the scoped correction, then update the toolkit. |
+| `portfolio-portfolio-prepare-... is not authorized to perform ...`      | The prepare role lacks a permission. Add it to `toolkit.mjs` with a test, then update the toolkit.                                                                                                                                      |
+| `Release assembly digest does not match`                                | The download differs from the build. Download the artifact again; never edit it.                                                                                                                                                        |
+| Stack in `ROLLBACK_COMPLETE` after a failed first create                | Delete it with the admin profile before preparing again.                                                                                                                                                                                |
+| `UPDATE_ROLLBACK_FAILED`                                                | See [operator setup](infra/bootstrap/README.md#prepare-freeze-and-execute): fix the denied rollback action, then continue the rollback.                                                                                                 |
 
 The `validation` target builds an isolated rehearsal assembly. It uses the `portval` qualifier and
 `PORTFOLIO_VALIDATION_AWS_ACCOUNT`, and has no production DNS records.
@@ -325,6 +325,96 @@ input keeps them on by default. S3 expires objects asynchronously, and deleting 
 irreversible. Notification copies in the owner's mailbox, archive, trash and any exports have their
 own retention controls, so apply the same period there.
 [S3 lifecycle expiration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-expire-general-considerations.html)
+
+### Alarms
+
+The toolkit's alarm policy must be attached before the application release. If rolling back this
+feature, keep the policy attached until CloudFormation has finished removing the application alarm
+resources.
+
+After the application release, use the owner inbox to find the SNS confirmation email. Copy
+the link address locally without opening it. Check that its `TopicArn` matches the stack's
+`AlarmTopicArn` output in the approved account. Copy only the value of `Token` from that link, the
+part after `Token=` up to the next `&`. If it contains URL escapes, decode them locally before
+pasting. Keep the token and full link private.
+
+Run this in Git Bash with the `admin` profile for the approved account. The prompt hides the
+token and the CLI reads it from a temporary file removed when the command block exits.
+
+```sh
+(
+  set +x
+  set -e
+  account=$(aws sts get-caller-identity --profile admin --region us-east-1 \
+    --query Account --output text --no-cli-pager)
+  topic_arn=$(aws cloudformation describe-stacks --stack-name PortfolioStack \
+    --profile admin --region us-east-1 --no-cli-pager --output text \
+    --query "Stacks[0].Outputs[?OutputKey=='AlarmTopicArn'].OutputValue | [0]")
+  if [[ ! "$account" =~ ^[0-9]{12}$ || "$topic_arn" != "arn:aws:sns:us-east-1:$account:PortfolioStack-alarms" ]]; then
+    printf '%s\n' 'Check the admin account and the PortfolioStack AlarmTopicArn output.' >&2
+    exit 1
+  fi
+
+  umask 077
+  token_file=$(mktemp)
+  trap 'rm -f -- "$token_file"' EXIT
+  token_path=$(cygpath -m "$token_file")
+  IFS= read -r -s -p 'Paste the SNS confirmation token: ' token
+  printf '\n'
+  if [[ -z "$token" ]]; then exit 1; fi
+  printf '%s' "$token" > "$token_file"
+  unset token
+
+  subscription_arn=$(MSYS2_ARG_CONV_EXCL='file://' aws sns confirm-subscription --topic-arn "$topic_arn" \
+    --token "file://$token_path" --authenticate-on-unsubscribe true \
+    --profile admin --region us-east-1 --query SubscriptionArn --output text --no-cli-pager)
+  if [[ "$subscription_arn" != "$topic_arn":* ]]; then
+    printf '%s\n' 'SNS did not return a subscription ARN for the expected topic.' >&2
+    exit 1
+  fi
+  aws sns get-subscription-attributes --subscription-arn "$subscription_arn" \
+    --profile admin --region us-east-1 --output json --no-cli-pager \
+    --query 'Attributes.{PendingConfirmation:PendingConfirmation,ConfirmationWasAuthenticated:ConfirmationWasAuthenticated}'
+)
+```
+
+Expect `ConfirmationWasAuthenticated` to be `"true"` and `PendingConfirmation` to be `"false"`
+or absent (`null` in this output). The first attribute verifies that SNS authenticated the
+request. The signed command's `--authenticate-on-unsubscribe true` requires authentication for
+future unsubscribes. Resolve any pending or unauthenticated result through the stack-managed
+subscription before testing delivery. [SNS confirmation security](https://docs.aws.amazon.com/sns/latest/dg/sns-security-best-practices.html#enforce-authentication-on-unsubscribe) · [Subscription attributes](https://docs.aws.amazon.com/cli/latest/reference/sns/get-subscription-attributes.html)
+
+A transition to ALARM sends an email, and a transition to OK sends a recovery email. If email is
+missing, check the subscription status and review the alarm's action history in CloudWatch.
+
+| Alarm suffix                   | What triggers it                                           | What to check first                                      |
+| ------------------------------ | ---------------------------------------------------------- | -------------------------------------------------------- |
+| `-contact-errors`              | At least one contact Lambda error in five minutes          | Contact Lambda logs and the latest release               |
+| `-contact-throttles`           | At least one contact Lambda throttle in five minutes       | Lambda concurrency and contact traffic                   |
+| `-owner-notification-failures` | The contact handler logged an SES send failure             | The contact log and the owner/sender SES configuration   |
+| `-site-5xx-rate`               | CloudFront 5xx rate at least 5% in two five-minute periods | CloudFront errors and the health of its origins          |
+| `-waf-blocks`                  | At least 100 web ACL blocks in five minutes                | WAF rate-rule metrics and recent API traffic             |
+| `-ses-bounces`                 | At least one bounce from the contact configuration set     | The owner address and SES suppression or delivery status |
+| `-ses-complaints`              | At least one complaint from the contact configuration set  | The owner's inbox spam rules and SES sending reputation  |
+
+To test delivery after confirmation, check that `PortfolioStack-contact-errors` is OK in
+CloudWatch, then run the following with the admin profile. Check the inbox for the ALARM email
+and the recovery email when CloudWatch reevaluates the actual metric. Wait for an active alarm
+to recover before performing this test. [CloudWatch alarm state testing](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_SetAlarmState.html)
+
+```sh
+aws cloudwatch set-alarm-state --alarm-name PortfolioStack-contact-errors \
+  --state-value ALARM --state-reason 'Test alarm email delivery' --profile admin --region us-east-1
+```
+
+To intentionally stop delivery, an authorized principal in the topic or subscription owner's AWS
+account can run `aws sns unsubscribe --subscription-arn <subscription-arn> --profile admin --region us-east-1`.
+Direct unsubscribe changes the stack-managed subscription outside CloudFormation. To change the
+recipient, update the private `OwnerEmail` value in the toolkit and application release together,
+then confirm the replacement subscription using the signed procedure above. This also changes
+where the contact handler sends notifications. While SES is in the sandbox, verify the replacement
+owner as an SES recipient before changing the address. [SNS unsubscribe](https://docs.aws.amazon.com/cli/latest/reference/sns/unsubscribe.html)
+[SES sandbox requirements](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html)
 
 ### Security reviews
 
