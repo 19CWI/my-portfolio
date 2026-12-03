@@ -201,6 +201,11 @@ workflows use no secrets.
 
 ### Releasing
 
+Pages request the AVIF/WebP variants that `pnpm assets:sync` generates, so run `pnpm assets:sync`
+(from a checkout that has the variant-generating script) before releasing a frontend that uses
+variants. Otherwise those images return 404. A sync is idempotent: rerunning it uploads only what's
+missing or changed, which also completes a sync that stopped part-way.
+
 1. **Build.** Run the release workflow from `main`. It has read-only repository permissions and
    runs `pnpm check` before packaging. [Release workflow](.github/workflows/deploy.yml)
 

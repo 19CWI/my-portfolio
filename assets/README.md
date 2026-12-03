@@ -21,6 +21,10 @@ pnpm assets:sync --dry-run
 pnpm assets:sync
 ```
 
+Run `pnpm assets:sync` before releasing a frontend that uses image variants: the pages request the
+variants, and they exist only after a sync with the variant-generating script. Rerunning a sync is
+safe: it uploads only missing or changed files, so it also completes one that stopped part-way.
+
 Pruning deletes remote files omitted from the manifest. Use a complete manifest for the target stack
 and review the proposed deletions with `pnpm assets:sync --dry-run --prune` before running
 `pnpm assets:sync --prune`. Dry runs leave S3 and CloudFront unchanged.
