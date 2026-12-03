@@ -75,6 +75,22 @@ open questions below complete it.
 - Never put email or phone numbers in tags or alt text (the existing `PageMeta.test.tsx` regexes apply).
 - Baselines on this branch: `pnpm test:tools` 35 tests; frontend 64 tests in 10 files.
 
+## Sibling plans (unmerged on 2026-12-02)
+
+- **#14 CSP and access logs** (`csp-logging`): its Task 1 replaces `ImageContainer`'s
+  `aspectRatio?: string` with `aspect?: 'square' | 'video'`, adds `aspect` to `Carousel`, and adds a
+  "no inline `style` attributes" test to `prerender.test.tsx`. This plan edits the same three files.
+  Whichever merges second rebases and keeps both: `Picture` must not add `style=`, and the `sizes`
+  prop sits beside `aspect`. No CSP change is needed: variants are same-origin `/assets/` images
+  (`img-src 'self'`), `og:image` is a `<meta>`, and `preload()` emits a `<link>`, not an inline script.
+- **#21 Lighthouse budget** (`publication-cicd`, Part D): measure its baselines (D1 Step 1) after this
+  plan merges, because `<picture>`, `sizes` and the AVIF preload change the markup it measures. Its
+  frontend CD excludes `assets/*` and denies the frontend role on it, which matches `assets:sync`.
+- **#16 Local synth** (`synth-feature-flags`): once merged, Task 7 Step 2's `HOSTED_ZONE_ID=` prefix
+  is unnecessary but harmless.
+- **#10 Alarms** (`operational-alarms`): no dependency. This plan changes nothing under `infra/`;
+  B4 only checks whether alarms are merged and unreleased when the release is prepared.
+
 ## Review Focus
 
 1. **Naming drift between sync and frontend.** If the two sides disagree, every `srcset` 404s and only alt text shows. Both import `imageVariants.ts`; Task 2's test asserts the staged names equal `imageVariants()` output.
@@ -228,7 +244,7 @@ Existing tests to update:
 - `publishes only approved files and skips deletion by default`: now 5 calls (`describe-stacks`, three `s3 sync`, `create-invalidation`). Every `s3` call has `--no-follow-symlinks` and no `--delete`; the last call is `create-invalidation`.
 - `requires explicit pruning and skips invalidation during a dry run`: 4 calls; every `s3` call has `--delete` and `--dryrun`.
 
-New tests:
+New tests (the file uses top-level `test(…)`, not `it(…)`; follow the file):
 
 - `it('stages every variant of an approved image next to the original')`: in the mock, the staged `images/` listing (sorted) equals `['photo.png', ...imageVariants('images/photo.png').map(v => basename(v.path))]` sorted; `images/photo.w2400.avif` is 2400 px wide (`sharp(…).metadata()`), `images/photo.w960.png` is a PNG, and every variant's `mtimeMs` equals the source's.
 - `it('uploads AVIF and WebP with explicit content types')`: the three `s3` calls are exactly, in order, `[…base, '--exclude', '*.avif', '--exclude', '*.webp']`, `[…base, '--exclude', '*', '--include', '*.avif', '--content-type', 'image/avif']` and `[…base, '--exclude', '*', '--include', '*.webp', '--content-type', 'image/webp']`, where `base` is `['s3', 'sync', <staging>, 's3://fixture-bucket/assets/', '--no-follow-symlinks', '--cache-control', 'public,max-age=86400']`.
@@ -673,7 +689,9 @@ and the [Facebook Sharing Debugger](https://developers.facebook.com/tools/debug/
 `https://iwamototech.ca/about` (title, description, image). They cache previews; use their
 "re-scrape" after any fix.
 
-- [ ] Mark ROADMAP #4, #19 and #20 ✅ with the release commit (agent, small docs PR or the #5 PR).
+- [ ] Mark ROADMAP #4, #19 and #20 ✅ with the release commit, plus the Phase 1 media line and
+      header ("awaiting media") and the Phase 2 lines. Remove the media item from `TODO.md`
+      (agent, small docs PR or the #5 PR).
 
 ---
 
