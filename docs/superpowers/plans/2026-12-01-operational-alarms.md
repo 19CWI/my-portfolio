@@ -41,7 +41,8 @@ task had started. Verified against the code:
 
 - Infra baseline is 28 tests and tools baseline is 35. `aws-cdk-lib` 2.278 has
   `metric5xxErrorRate`, `Topic.enforceSSL` and `EventDestination.cloudWatchDimensions`.
-- `ContactWebAcl` is the web ACL's metric name, and the `contact.service.ts:52` log line is current.
+- The web ACL's visibility metric is named `ContactWebAcl`. The deployed CloudWatch aggregate uses
+  the ACL's physical name. The `contact.service.ts:52` log line is current.
 - `ses:configuration-set` is the documented auto-tag dimension for a message-tag source.
 
 Changes from the review:
@@ -55,8 +56,15 @@ It verified the active Lambda, stack-owned configuration set, contact delivery, 
 open publication. The 28 infrastructure tests and 35 tooling tests passed on the merged baseline.
 Task 1 is committed as `762d5a5`. The two new infrastructure tests failed for the missing resources
 before implementation. The full `pnpm check` then passed with synthetic CI settings. The operator
-gathers Task 0 evidence for Tasks 2 and 3. Re-review the design if the evidence requires a different
-WAF signal or grants outside the resource scope below.
+completed Task 0. The WAF alarm uses the same planned whole-ACL signal, with the observed dimensions.
+The available permissions scope to the named resources. Re-review if rollout produces evidence that
+an account-wide read, an additional role grant, or a different signal is required.
+
+Task 2 is committed as `fa33ce2` and Task 3 as `4913bb0`. The full local gate passed with 37
+infrastructure and 42 tooling tests. Local synthesis compared with the saved closeout template
+found exactly the 12 planned resource additions and no existing logical resources removed or
+retyped. The toolkit template preserves all prior resources and adds the scoped managed policy.
+Live change-set and delivery verification remain in Part B.
 
 ## Global Constraints
 
@@ -84,7 +92,7 @@ Run both blocks in Git Bash with the `admin` profile. `node.exe` reads the pipes
 including when the shell aliases `node` to `winpty node.exe`. Share only the printed action lists and
 dimension summaries. The commands exclude account IDs, resource ARNs and email addresses.
 
-- [ ] **Step 1: Read CloudFormation handler permissions** for each new resource type in `us-east-1`.
+- [x] **Step 1: Read CloudFormation handler permissions** for each new resource type in `us-east-1`.
 
 ```sh
 (
@@ -108,7 +116,17 @@ dimension summaries. The commands exclude account IDs, resource ARNs and email a
 Task 3 uses the create, read, update and delete handler permissions. A list API called by one of
 those handlers still counts. [CloudFormation `describe-type`](https://docs.aws.amazon.com/cli/latest/reference/cloudformation/describe-type.html)
 
-- [ ] **Step 2: Identify live WAF metric dimensions** for the contact ACL.
+Observed handler grants are reflected in the exact action lists in `infra/bootstrap/policy.test.mjs`.
+The SNS topic/subscription schemas also list `iam:GetRole` and `iam:PassRole`, and the SES destination
+schema lists `iam:PassRole`. Those cover role-bearing configurations such as SNS delivery status
+logging, Firehose subscriptions and SES Firehose destinations. The synthesized email subscription
+and SES CloudWatch destination use no role. The SES schema also lists the legacy
+`ses:DescribeConfigurationSet` read. The existing set statement already contains that action;
+the v2 event destination permission `ses:GetConfigurationSetEventDestinations` is scoped to the
+contact set. If rollout actually invokes the legacy read and fails, return for review before
+widening the scope. [SNS topic logging](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sns-topic.html#cfn-sns-topic-deliverystatuslogging) · [SNS subscriptions](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sns-subscription.html#cfn-sns-subscription-subscriptionrolearn) · [SES v2 authorization](https://docs.aws.amazon.com/service-authorization/latest/reference/list_sesv2.html)
+
+- [x] **Step 2: Identify live WAF metric dimensions** for the contact ACL.
 
 ```sh
 (
@@ -134,11 +152,12 @@ those handlers still counts. [CloudFormation `describe-type`](https://docs.aws.a
 )
 ```
 
-The documented CloudFront aggregate is `WebACL: ContactWebAcl`, `Rule: ALL`, with no `Region`
-dimension. The structural ACL name is included as a cross-check. `BlockedRequests` is sparse and
-requires a nonzero count. If its rows are absent, use `AllowedRequests` to corroborate the ACL
-dimension and record the absence of block data. If the observed rows contradict the documented
-aggregate, resolve the discrepancy before choosing the alarm dimensions. [AWS WAF dimensions](https://docs.aws.amazon.com/waf/latest/developerguide/waf-metrics.html) · [CloudWatch `list-metrics`](https://docs.aws.amazon.com/cli/latest/reference/cloudwatch/list-metrics.html)
+The operator observed no `BlockedRequests` rows for either candidate. `AllowedRequests` returned
+`WebACL: PortfolioStack-contact` with `Rule: ALL` and a separate `Rule: ContactWebAcl` row. Both
+had no `Region` dimension. The query for `WebACL: ContactWebAcl` returned no allowed rows. The
+alarm uses the observed `Rule: ALL` aggregate with the physical ACL name. AWS only reports
+`BlockedRequests` for nonzero counts, so the allowed series corroborates the dimension shape.
+No blocked datapoint was observed. [AWS WAF dimensions](https://docs.aws.amazon.com/waf/latest/developerguide/waf-metrics.html) · [CloudWatch `list-metrics`](https://docs.aws.amazon.com/cli/latest/reference/cloudwatch/list-metrics.html)
 
 ---
 
@@ -189,7 +208,7 @@ git commit -m "feat(infra): publish contact send failures, bounces and complaint
 - Create: `infra/test/support.ts` (move `config` and `fakeBuilds()` out of `portfolio-stack.test.ts` unchanged; that file imports them)
 - Create: `infra/test/operational-alarms.test.ts`
 - Modify: `infra/lib/portfolio-stack.ts` (construct after `site`, before the outputs; new `AlarmTopicArn` output)
-- Modify: `infra/lib/constructs/static-site.ts` (export `contactWebAclMetricName = 'ContactWebAcl'`, used by `contactWebAcl()`. Expose `readonly webAcl?: CfnWebACL` on `StaticSite`.)
+- Modify: `infra/lib/constructs/static-site.ts` (expose `readonly webAcl?: CfnWebACL` and reuse it for the distribution association.)
 
 **Interfaces:**
 
@@ -200,24 +219,23 @@ git commit -m "feat(infra): publish contact send failures, bounces and complaint
 export interface OperationalAlarmsProps {
   contactFunction: lambda.IFunction;
   ownerNotificationFailures: cloudwatch.IMetric;
-  distribution: cloudfront.Distribution;
+  distribution: cloudfront.IDistribution;
   /** undefined on the legacy origin stage (no web ACL), so the WAF alarm is omitted */
-  webAclMetricName?: string;
+  webAclName?: string;
   mailConfigurationSetName: string;
   notificationEmail: string;
 }
 export class OperationalAlarms extends Construct {
   readonly topic: sns.Topic;
-  readonly alarms: cloudwatch.Alarm[];
 }
 ```
 
-- [ ] **Step 1: Write failing tests** in `operational-alarms.test.ts` (synthesize `PortfolioStack` from `support.ts`)
+- [x] **Step 1: Write failing tests** in `operational-alarms.test.ts` (synthesize `PortfolioStack` from `support.ts`)
 
 - `it('creates one SSL-only alarm topic with an email subscription to the owner')`: one `AWS::SNS::Topic` named `TestStack-alarms` with no `KmsMasterKeyId`. One `AWS::SNS::Subscription`, `Protocol: 'email'`, `Endpoint: { Ref: 'OwnerEmail' }`.
 - `it('lets only this stack's CloudWatch alarms publish to the topic')`: the `AWS::SNS::TopicPolicy` has a statement with `Principal: { Service: 'cloudwatch.amazonaws.com' }`, `Action: 'sns:Publish'`, `Condition.StringEquals['aws:SourceAccount']` = the account, and `Condition.ArnLike['aws:SourceArn']` ending `:alarm:TestStack-*`. It also has the `aws:SecureTransport` deny.
 - `it('defines the seven alarms with the agreed names and thresholds')`: a table-driven test over the seven names in Global Constraints. For each, assert `MetricName`, `Namespace`, `Statistic` (`Average` for CloudFront and `Sum` for event counts), `Threshold`, `EvaluationPeriods`, `DatapointsToAlarm`, `Period: 300`, `ComparisonOperator: 'GreaterThanOrEqualToThreshold'` and `TreatMissingData: 'notBreaching'`. `AlarmActions` and `OKActions` each equal `[{ Ref: <topic logical id> }]`.
-- `it('watches CloudFront and WAF metrics with the dimensions AWS emits')`: the site alarm's dimensions are `DistributionId` (ref) and `Region: 'Global'`. The WAF alarm's dimensions are exactly the Task 0 Step 2 shape (e.g. `WebACL: 'ContactWebAcl'`, `Rule: 'ALL'`).
+- The site alarm's dimensions are `DistributionId` (ref) and `Region: 'Global'`. The WAF alarm uses `WebACL: 'TestStack-contact'` and `Rule: 'ALL'` with no `Region`, matching the aggregate shape from Task 0.
 - `it('watches SES events under the configuration-set dimension')`: the bounce and complaint alarms use namespace `AWS/SES`, metric `Bounce`/`Complaint`, and dimension `ses:configuration-set` = `TestStack-contact-mail`.
 - `it('prefixes every name with the stack name')`: synthesize again with id `PortfolioSecurityValidationStack`. Every alarm name and the topic name start with `PortfolioSecurityValidationStack-`.
 - `it('omits the WAF alarm without a web ACL')`: with `originStage: 'legacy'`, there are six alarms and none ends in `-waf-blocks`.
@@ -225,28 +243,28 @@ export class OperationalAlarms extends Construct {
 - [ ] **Step 2: Run them and see them fail**
 
 Run: `pnpm --filter @portfolio/infra test`
-Expected: the new file fails (missing module); the existing tests still pass after the `support.ts` move.
+Expected: the seven new assertions fail for missing alarms and topic, and the existing tests pass after the `support.ts` move.
 
-- [ ] **Step 3: Implement `OperationalAlarms`**
+- [x] **Step 3: Implement `OperationalAlarms`**
 
 Use ``new sns.Topic(this, 'Topic', { topicName: `${stackName}-alarms`, enforceSSL: true })``, then
 `topic.addToResourcePolicy(...)` for the CloudWatch grant and
 `topic.addSubscription(new EmailSubscription(props.notificationEmail))`. Build each alarm through
-one private helper `alarm(id, name, metric, threshold, periods)` that applies the shared settings
-and adds `SnsAction` to both alarm and OK actions. Use `fn.metricErrors()`, `fn.metricThrottles()`,
-`distribution.metric5xxErrorRate()` (it sets `Region: Global`), and plain `cloudwatch.Metric` for
-WAF and SES. In `PortfolioStack`, pass `site.webAcl ? contactWebAclMetricName : undefined` and add
-`new CfnOutput(this, 'AlarmTopicArn', { value: alarms.topic.topicArn })`.
+one private helper `addAlarm(name, metric, threshold, evaluationPeriods)` that applies the shared
+settings and adds `SnsAction` to both alarm and OK actions. Use `fn.metricErrors()`, `fn.metricThrottles()`,
+and plain `cloudwatch.Metric` for CloudFront, WAF and SES. Define the CloudFront dimensions
+explicitly because CDK 2.278's convenience metric omits `Region`. In `PortfolioStack`, pass
+`site.webAcl?.name` and add the `AlarmTopicArn` output. [CloudFront metrics](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/programming-cloudwatch-metrics.html)
 
-`webAclMetricName?` and the "omits the WAF alarm" test exist only for the `legacy` origin stage.
+`webAclName?` and the "omits the WAF alarm" test exist only for the `legacy` origin stage.
 ROADMAP #13 deletes that stage, and it should delete them along with it.
 
-- [ ] **Step 4: Run the infra tests and synth**
+- [x] **Step 4: Run the infra tests and synth**
 
 Run: `pnpm --filter @portfolio/infra test && HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ pnpm synth`
 Expected: all infra tests pass, and synth succeeds.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit** (`fa33ce2`).
 
 ```bash
 git add infra/lib infra/test
@@ -259,40 +277,48 @@ git commit -m "feat(infra): email the owner on contact, site, WAF and SES alarms
 
 **Files:**
 
-- Modify: `infra/bootstrap/portfolio-execution-policy.json` (new statements after `ContactConfigurationSet`; extend `ContactLogs`)
-- Modify: `infra/bootstrap/README.md:40-42` (name alarms, the topic and the event destination in the "first deployment surfaced" sentence)
+- Create: `infra/bootstrap/portfolio-alarms-policy.json` (four grants used only to provision the alarms and their signals)
+- Modify: `infra/bootstrap/toolkit.mjs` (attach `AlarmProvisioningPolicy` to the existing `CloudFormationExecutionRole`)
+- Modify: `infra/bootstrap/README.md` (document the resources covered by the execution policy)
 - Test: `infra/bootstrap/policy.test.mjs`
 
 **Interfaces:**
 
 - Consumes: the Global Constraints names, and the Task 0 Step 1 handler permissions.
 
-- [ ] **Step 1: Write failing tests** in `policy.test.mjs`, one per new statement, in the existing `ContactConfigurationSet` style. Each asserts the exact sorted action union from Task 0, the exact `Fn::Sub` resources, and no `*` in actions:
+Keep the existing application inline policy intact. With the alarm grants added there, a resolved
+validation policy was 10,192 characters with short example addresses, close to IAM's 10,240-character
+aggregate inline role limit. The new customer-managed policy has a separate 6,144-character limit.
+CloudFormation attaches it only to the existing execution role using its `Roles` property.
+[IAM policy quotas](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html)
+
+- [x] **Step 1: Write failing tests** in `policy.test.mjs`, one per grant, in the existing `ContactConfigurationSet` style. Each asserts the exact sorted applicable actions from Task 0 and the exact `Fn::Sub` resources.
 
 - `AlarmTopic`: SNS topic/subscription/topic-policy actions on exactly two resources, `arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${AppStackName}-alarms` and the same ARN followed by `:*`. The second resource is needed because `sns:Unsubscribe`, `sns:GetSubscriptionAttributes` and `sns:SetSubscriptionAttributes` are authorized against the subscription ARN (`<topic arn>:<uuid>`). Without it, a stack update or delete that touches the subscription fails at execute. Every SNS action supports the `topic` resource type (Service Authorization Reference, checked 2026-12-02), so this Sid needs no `Resource: "*"`.
 - `OperationalAlarms`: exact CloudWatch metric alarm and tag actions from the Task 0 handlers on `arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${AppStackName}-*`.
-- `ContactConfigurationSetEvents`: exact SES event-destination handler actions authorized on the existing `configuration-set/${AppStackName}-contact-mail` ARN. Reuse permissions already present for that resource and confirm whether dependent permissions apply to the CloudWatch-only path. Update the existing configuration-set isolation assertion to permit this Sid while still pinning its action list and resource.
-- `ContactLogs` now also contains the metric-filter actions from Task 0, with the same resources as before.
-- Use the service authorization references to scope each handler action. `cloudwatch:DescribeAlarms` supports alarm ARNs for metric alarms, and `logs:DescribeMetricFilters` supports its log group ARN. If a required list/describe action supports no resource restriction, put it in a separate Sid and test the exact exception. Return for review if a required mutation or role grant exceeds scope. [CloudWatch actions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_cloudwatch.html) · [CloudWatch Logs actions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_logs.html) · [SES actions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ses.html)
-- The workload boundary statements deep-equal their current values (pins "boundary unchanged").
+- `ContactConfigurationSetEvents`: the four new SES v2 event-destination handler actions authorized on the existing `configuration-set/${AppStackName}-contact-mail` ARN. Reuse existing configuration set permissions. The CloudWatch-only path passes no role. Update the configuration-set isolation assertion to permit this Sid while pinning its action list and resource.
+- `ContactMetricFilters`: the three metric-filter actions from Task 0 on the same log-group ARN patterns as `ContactLogs`.
+- `cloudwatch:DescribeAlarms` supports alarm ARNs for metric alarms, and `logs:DescribeMetricFilters` supports its log group ARN. No new account-wide grants are indicated. Return for review if a required action or role grant exceeds scope. [CloudWatch actions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_cloudwatch.html) · [CloudWatch Logs actions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_logs.html) · [SES v2 actions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_sesv2.html)
+- The workload boundary contains no permissions for provisioning the alarms or their signals. The execution role's existing role passing remains limited to Lambda.
+- Check the exact managed-policy attachment and verify its compact, resolved validation document fits the policy limit.
 
-- [ ] **Step 2: Run them and see them fail**
+- [x] **Step 2: Run them and see them fail**
 
 Run: `pnpm test:tools`
-Expected: the new tests fail; the 35 existing ones pass.
+Expected: the four grant tests fail on the missing permissions. The attachment and size tests also fail before the managed policy exists.
 
-- [ ] **Step 3: Implement** the statements and the README sentence.
+- [x] **Step 3: Implement** the policy, attachment and toolkit README.
 
-- [ ] **Step 4: Run the full gate**
+- [x] **Step 4: Run the full gate**
 
 Run: `HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ pnpm check`
 Expected: lint, format, tool tests, typecheck, tests, build and synth all pass.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit** (`4913bb0`).
 
 ```bash
 git add infra/bootstrap
-git commit -m "feat(toolkit): allow the stack's alarms, alarm topic and SES event destination"
+git commit -m "feat(toolkit): grant scoped alarm provisioning permissions"
 ```
 
 ---
@@ -304,9 +330,9 @@ git commit -m "feat(toolkit): allow the stack's alarms, alarm topic and SES even
 - Modify: `README.md` (new `### Alarms` section after `### Contact retention`)
 - Modify: `ROADMAP.md` (#10 → 🔜 until B5 passes, then ✅. Also update the Phase 2 alarms line.)
 
-- [ ] **Step 1: README › Alarms.** List what each alarm means and what to check first, the one-time subscription confirmation (the email arrives after the first release that creates the topic), and how to fire a test notification: `aws cloudwatch set-alarm-state --alarm-name <stack>-contact-errors --state-value ALARM --state-reason test`. Also cover how to unsubscribe or change the recipient (update the `OwnerEmail` parameter).
-- [ ] **Step 2:** `pnpm format:check`, then commit `docs: describe the operational alarms`.
-- [ ] **Step 3:** Request a whole-branch review (superpowers:requesting-code-review) and fix the findings.
+- [x] **Step 1: README › Alarms.** Describe the signals, first troubleshooting checks, how to confirm the subscription and trigger a test notification, and how to unsubscribe or change the recipient. Mark the release pending in ROADMAP #10 and the Phase 2 list.
+- [x] **Step 2:** Run `pnpm format:check` and commit the runbook and rollout records.
+- [x] **Step 3:** Complete a whole-branch review (superpowers:requesting-code-review) and address the runbook and release-record findings.
 - [ ] **Step 4:** Push the branch, open a PR to `main`, and wait for CI to pass. The owner reviews and merges; the agent never merges. Releases build only from `main`.
 
 ---
@@ -316,12 +342,12 @@ git commit -m "feat(toolkit): allow the stack's alarms, alarm topic and SES even
 The SES plan's Part B is the template. Run its B0–B4 steps with these differences:
 
 - **B0:** Confirm the currently active contact Lambda uses the TLS-required stack configuration set and that the verified one-owner-email smoke still describes the active release. PR #4 records that evidence for the 2026-12-02 release. Read `FreezeAssets` from the live toolkit again at rollout. If it is `true`, reconcile the active release/freeze state before preparing. [Release closeout](2026-12-01-security-audit-remediation.md#close-out-evidence-2026-12-02)
-- **B1:** Redeploy `PortfolioToolkit` from up-to-date `main`. Verify the new Sids are in the live `CloudFormationExecutionRole` policy.
-- **B2–B4:** Build, prepare, freeze/verify and execute as in [README › Releasing](../../../README.md#releasing). Expect these feature additions: `AWS::SNS::Topic`, `AWS::SNS::TopicPolicy`, `AWS::SNS::Subscription`, 7 × `AWS::CloudWatch::Alarm`, `AWS::Logs::MetricFilter` and `AWS::SES::ConfigurationSetEventDestination`. Investigate unexpected changes, and stop for any removal or replacement, including conditional replacement. If execution reports `is not authorized to perform …`, identify the exact action and resource, cover the scoped correction with a test, then repeat B1.
+- **B1:** Redeploy `PortfolioToolkit` from up-to-date `main` before preparing the application release. Expect the toolkit change set to add `AlarmProvisioningPolicy`. After the update, use `aws iam list-attached-role-policies` to check that the CloudFormation execution role has `portfolio-<qualifier>-alarms-<region>` attached. Inspect the active version with `get-policy` and `get-policy-version` and confirm its four scoped statements match the reviewed policy.
+- **B2–B4:** Build, prepare, freeze/verify and execute as in [README › Releasing](../../../README.md#releasing). Expect these feature additions: `AWS::SNS::Topic`, `AWS::SNS::TopicPolicy`, `AWS::SNS::Subscription`, 7 × `AWS::CloudWatch::Alarm`, `AWS::Logs::MetricFilter` and `AWS::SES::ConfigurationSetEventDestination`. Investigate unexpected changes, and stop for any removal or replacement, including conditional replacement. If execution reports `is not authorized to perform …`, identify the exact action and resource and cover the scoped correction with a test. Reconcile the failed change set and any rollback before reopening publication. Repeat B1, prepare a fresh change set, and freeze and verify publication assets again before execution.
 - [ ] **B5: Verify**
   - Confirm the subscription from the owner inbox. Resolve the email subscription ARN for `AlarmTopicArn` locally with `list-subscriptions-by-topic`. Run `get-subscription-attributes --subscription-arn <subscription-arn> --query Attributes.PendingConfirmation` with the `admin` profile and `us-east-1`. Expect `"false"`. Share confirmation status only. [SNS subscription attributes](https://docs.aws.amazon.com/cli/latest/reference/sns/get-subscription-attributes.html)
   - With `<stack>-contact-errors` in `OK`, use `set-alarm-state` (README › Alarms) and confirm one ALARM email. Wait for the actual metric evaluation to restore `OK` and confirm the recovery email. Use alarm history if the transition is too quick to see. Investigate genuine alarms before running the test. [CloudWatch `SetAlarmState`](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_SetAlarmState.html)
   - Record the UTC start time, send one synthetic message through the live form and confirm the owner receives it. Use `get-metric-statistics` in `us-east-1` with namespace `AWS/SES`, metric `Send`, the exact dimension `Name=ses:configuration-set,Value=<stack>-contact-mail`, and `--start-time <smoke-start-utc> --end-time <current-utc> --period 60 --statistics Sum --query 'Datapoints[].[Timestamp,Sum]'`. Wait for a nonzero `Sum` datapoint in the smoke window. [CloudWatch `get-metric-statistics`](https://docs.aws.amazon.com/cli/latest/reference/cloudwatch/get-metric-statistics.html)
   - Use `describe-alarms --alarm-name-prefix <stack>- --query 'MetricAlarms[].[AlarmName,StateValue,Namespace,MetricName,Dimensions]'` with the `admin` profile and `us-east-1`. Confirm all seven alarm configurations, compare the WAF alarm with Task 0, and investigate unexpected states after evaluation. `OK` alone does not prove a sparse metric exists. Record the results in the PR.
   - Reopen publication (`FreezeAssets=false`), as in the SES plan B5.
-- [ ] **B6:** Record the deployed commit and change-set ARN in this plan, and mark ROADMAP #10 ✅.
+- [ ] **B6:** Record the deployed commit and change-set ARN in this plan with the account ID masked as `<account>`. Mark ROADMAP #10 ✅.
