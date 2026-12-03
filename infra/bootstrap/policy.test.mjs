@@ -9,6 +9,32 @@ const actions = (role) => statements(role).flatMap((statement) => statement.Acti
 const principal = (role) =>
   resources[role].Properties.AssumeRolePolicyDocument.Statement[0].Principal;
 
+test('the toolkit has no legacy HTTP API parameter or permissions', () => {
+  assert.ok(!Object.hasOwn(toolkit.Parameters, 'LegacyHttpApiId'));
+  assert.doesNotMatch(JSON.stringify(toolkit), /LegacyHttpApiId|"apigateway:/i);
+});
+
+test('every template reference names a declared parameter, resource or pseudo parameter', () => {
+  const names = new Set([...Object.keys(toolkit.Parameters), ...Object.keys(resources)]);
+  function checkName(name) {
+    assert.ok(names.has(name) || name.startsWith('AWS::'), `Unknown template reference: ${name}`);
+  }
+
+  function checkReferences(value) {
+    if (typeof value !== 'object' || value === null) return;
+    if (value.Ref) checkName(value.Ref);
+    if (value['Fn::Sub']) {
+      const [template, substitutions = {}] = [value['Fn::Sub']].flat();
+      for (const [, name] of template.matchAll(/\$\{([^}!]+)\}/g)) {
+        if (!Object.hasOwn(substitutions, name)) checkName(name.split('.')[0]);
+      }
+    }
+    for (const child of Object.values(value)) checkReferences(child);
+  }
+
+  checkReferences(toolkit);
+});
+
 test('separates prepare, execute and file publisher trust and permissions', () => {
   assert.deepEqual(principal('PrepareRole'), { AWS: { Ref: 'PrepareOperatorArn' } });
   assert.deepEqual(principal('ExecuteRole'), { AWS: { Ref: 'ExecuteOperatorArn' } });

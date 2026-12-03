@@ -331,25 +331,6 @@
       }
     },
     {
-      "Sid": "LegacyApiRetirement",
-      "Effect": "Allow",
-      "Action": [
-        "apigateway:GET",
-        "apigateway:DELETE",
-        "apigateway:PATCH",
-        "apigateway:POST",
-        "apigateway:PUT"
-      ],
-      "Resource": [
-        {
-          "Fn::Sub": "arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/${LegacyHttpApiId}"
-        },
-        {
-          "Fn::Sub": "arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/${LegacyHttpApiId}/*"
-        }
-      ]
-    },
-    {
       "Sid": "DnsValidationAndAliases",
       "Effect": "Allow",
       "Action": ["route53:ChangeResourceRecordSets"],
