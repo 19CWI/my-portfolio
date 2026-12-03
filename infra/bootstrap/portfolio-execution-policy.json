@@ -112,6 +112,11 @@
       "Action": ["s3:GetObject", "s3:GetObjectVersion"],
       "Resource": {
         "Fn::Sub": "arn:${AWS::Partition}:s3:::cdk-${Qualifier}-assets-${AWS::AccountId}-${AWS::Region}/*"
+      },
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceAccount": { "Ref": "AWS::AccountId" }
+        }
       }
     },
     {
