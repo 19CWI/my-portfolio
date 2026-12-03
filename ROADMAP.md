@@ -60,9 +60,8 @@ launch content and post-launch operations.
 
 10. ✅ **Alarms → SNS email:** Lambda errors and throttles, owner notification failures, CloudFront
     5xx rate, WAF block spikes, and SES bounces and complaints. Deployed and verified on 2026-12-03.
-11. 🔜 **Narrow the toolkit's wildcard resource IDs.** `PortfolioToolkit` was created with `*` for the
-    distribution, OAC, origin request policy and certificate IDs because the stack didn't exist yet.
-    Redeploy it with the real IDs so the execution role can't touch other CloudFront resources.
+11. 🔜 **Narrow the toolkit's wildcard resource IDs.** R1 set and verified all five production
+    IDs. R2 will install the guard against restoring wildcards. [R1 rollout evidence](docs/superpowers/plans/2026-12-02-toolkit-hardening.md#b1-r1--narrow-the-five-ids-11-parameter-only).
 12. 🔜 **Upgrade the custom CDK bootstrap template.** The version 34 implementation is ready for
     review and preserves the prepare/execute split and scoped execution policy.
 13. 🔜 **Remove the origin migration code.** The branch removes the `legacy` and `cutover` stages,
@@ -185,7 +184,7 @@ A finding closes after its live evidence is recorded (#3).
 - 📋 Content-Security-Policy response header tuned for the app (#14)
 - ✅ Review and enable recommended CDK feature flags (`cdk flags`) (#17), released 2026-12-03
 - 📋 Dependabot/Renovate for SHA-pinned actions and npm dependencies (#15)
-- 🔜 Narrow the toolkit's wildcard resource IDs; upgrade the custom bootstrap template (#11, #12)
+- 🔜 Production toolkit IDs narrowed and verified. Wildcard guard and bootstrap upgrade pending (#11, #12)
 - 📋 Pre-publication history review, then secret scanning, push protection and a `main` ruleset (#7, #8)
 - 📋 Per-component CI/CD: path-filtered CI, frontend → S3, backend → Lambda versions and alias, infra → guarded change sets (#9)
 
