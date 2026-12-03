@@ -78,7 +78,7 @@ template. CloudFormation accepts up to 51,200 bytes inline. [Toolkit rollout and
 On the first production upgrade with `NarrowResourceIds`, finish and verify R1 before deploying
 the guarded template. R1 uses the current live template to set and verify all five physical IDs.
 Before R2, confirm the legacy HTTP API is absent. Repeat that inventory for any active validation
-environment before applying the same template there. [R1 narrowing and R2 prerequisites](../../docs/superpowers/plans/2026-12-02-toolkit-hardening.md#b1-r1--narrow-the-five-ids-11).
+environment before applying the same template there. [R1 narrowing and R2 prerequisites](../../docs/superpowers/plans/2026-12-02-toolkit-hardening.md#b1-r1--narrow-the-five-ids-11-parameter-only).
 
 ```sh
 node.exe infra/bootstrap/toolkit.mjs "$TMPDIR/toolkit-review.json"

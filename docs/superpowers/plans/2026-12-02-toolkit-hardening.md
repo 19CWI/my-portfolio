@@ -202,28 +202,101 @@ Keep `$TMPDIR/toolkit-live-before.json` as written by the helper. R1 and its rol
 
 ### Step 3 (operator, read-only, after the physical IDs are checked): simulator baseline
 
-This proves the simulator check in B1 can tell the two cases apart. With today's `*` IDs, both the real and the fake ARN must come back `allowed`.
+Set the five ID variables in the current Git Bash shell to the bare physical IDs verified in Step 2. Set `simulator_mode=baseline` before R1 or `simulator_mode=narrowed` after R1. Each run fetches the current inline execution policy and the boundary's current default version. It splits complete IAM statements into compact policies of at most 1,900 characters each, below the 2,000-character per-member limit encountered in R1. It reads `ResourceSpecificResults` for the exact requested ARNs because the top-level result is aggregate. [AWS CLI simulator reference](https://docs.aws.amazon.com/cli/latest/reference/iam/simulate-custom-policy.html).
 
 ```sh
-: "${TMPDIR:=/tmp}"
-acct=$(aws sts get-caller-identity --profile admin --query Account --output text)
-role="cdk-portfolio-cfn-exec-role-$acct-us-east-1"
-aws iam get-role-policy --role-name "$role" --policy-name ApplicationResources --profile admin \
-  --query PolicyDocument --output json > "$TMPDIR/exec-policy.json"
-bver=$(aws iam get-policy --policy-arn "arn:aws:iam::$acct:policy/portfolio-portfolio-workload-boundary" --profile admin --query Policy.DefaultVersionId --output text)
-aws iam get-policy-version --policy-arn "arn:aws:iam::$acct:policy/portfolio-portfolio-workload-boundary" --version-id "$bver" \
-  --profile admin --query PolicyVersion.Document --output json > "$TMPDIR/boundary.json"
-sim() { aws iam simulate-custom-policy --profile admin --policy-input-list "$(cat "$1")" --action-names "$2" \
-  --resource-arns "${@:3}" --query 'EvaluationResults[].[EvalActionName,EvalResourceName,EvalDecision]' --output text; }
-cf="arn:aws:cloudfront::$acct"
-sim "$TMPDIR/exec-policy.json" cloudfront:UpdateDistribution "$cf:distribution/<DistributionId>" "$cf:distribution/EFAKEFAKEFAKE0"
-sim "$TMPDIR/exec-policy.json" cloudfront:GetOriginRequestPolicy "$cf:origin-request-policy/<OriginRequestPolicyId>" "$cf:origin-request-policy/00000000-0000-0000-0000-000000000000"
-sim "$TMPDIR/exec-policy.json" cloudfront:GetOriginAccessControl "$cf:origin-access-control/<SiteOacId>" "$cf:origin-access-control/<ContactOacId>" "$cf:origin-access-control/EFAKEFAKEFAKE0"
-sim "$TMPDIR/exec-policy.json" acm:DescribeCertificate "arn:aws:acm:us-east-1:$acct:certificate/<CertificateId>" "arn:aws:acm:us-east-1:$acct:certificate/00000000-0000-0000-0000-000000000000"
-sim "$TMPDIR/boundary.json" cloudfront:CreateInvalidation "$cf:distribution/<DistributionId>" "$cf:distribution/EFAKEFAKEFAKE0"
+node.exe -e '
+  const { execFileSync } = require("node:child_process");
+  const [mode, ...ids] = process.argv.slice(1);
+  if (!["baseline", "narrowed"].includes(mode)) throw new Error("Set simulator_mode to baseline or narrowed");
+  if (ids.length !== 5 || ids.some(id => !/^[A-Za-z0-9-]+$/.test(id))) {
+    throw new Error("Set all five variables to the verified bare physical IDs");
+  }
+  const [distribution, requestPolicy, siteOac, contactOac, certificate] = ids;
+  const aws = (...args) => execFileSync("aws.exe", [
+    ...args, "--profile", "admin", "--region", "us-east-1", "--no-cli-pager"
+  ], { encoding: "utf8" }).trim();
+  const json = (...args) => JSON.parse(aws(...args, "--output", "json"));
+
+  function policyParts(body, name) {
+    const policy = typeof body === "string"
+      ? JSON.parse(body.trimStart().startsWith("{") ? body : decodeURIComponent(body))
+      : body;
+    const statements = [policy?.Statement].flat();
+    if (typeof policy?.Version !== "string" || !statements.length ||
+        statements.some(statement => !statement || typeof statement !== "object")) {
+      throw new Error(`Missing or empty ${name} policy`);
+    }
+    const encode = Statement => JSON.stringify({ Version: policy.Version, Statement });
+    const parts = [];
+    let chunk = [];
+    for (const statement of statements) {
+      if (encode([statement]).length > 1900) throw new Error(`Statement too large in ${name}`);
+      if (encode([...chunk, statement]).length > 1900) {
+        parts.push(encode(chunk));
+        chunk = [];
+      }
+      chunk.push(statement);
+    }
+    parts.push(encode(chunk));
+    return parts;
+  }
+
+  const account = aws("sts", "get-caller-identity", "--query", "Account", "--output", "text");
+  if (!/^\d{12}$/.test(account)) throw new Error("Expected a twelve-digit AWS account");
+  const role = `cdk-portfolio-cfn-exec-role-${account}-us-east-1`;
+  const execution = policyParts(json("iam", "get-role-policy", "--role-name", role,
+    "--policy-name", "ApplicationResources", "--query", "PolicyDocument"), "execution");
+  const boundaryArn = `arn:aws:iam::${account}:policy/portfolio-portfolio-workload-boundary`;
+  const version = aws("iam", "get-policy", "--policy-arn", boundaryArn,
+    "--query", "Policy.DefaultVersionId", "--output", "text");
+  if (!/^v\d+$/.test(version)) throw new Error("Expected the boundary default version");
+  const boundary = policyParts(json("iam", "get-policy-version", "--policy-arn", boundaryArn,
+    "--version-id", version, "--query", "PolicyVersion.Document"), "boundary");
+
+  const cf = `arn:aws:cloudfront::${account}`;
+  const acm = `arn:aws:acm:us-east-1:${account}:certificate`;
+  const fakeUuid = "00000000-0000-0000-0000-000000000000";
+  const fakeId = "EFAKEFAKEFAKE0";
+  const probes = [
+    [execution, "cloudfront:UpdateDistribution", [`${cf}:distribution/${distribution}`],
+      `${cf}:distribution/${fakeId}`],
+    [execution, "cloudfront:GetOriginRequestPolicy", [`${cf}:origin-request-policy/${requestPolicy}`],
+      `${cf}:origin-request-policy/${fakeUuid}`],
+    [execution, "cloudfront:GetOriginAccessControl",
+      [`${cf}:origin-access-control/${siteOac}`, `${cf}:origin-access-control/${contactOac}`],
+      `${cf}:origin-access-control/${fakeId}`],
+    [execution, "acm:DescribeCertificate", [`${acm}/${certificate}`], `${acm}/${fakeUuid}`],
+    [boundary, "cloudfront:CreateInvalidation", [`${cf}:distribution/${distribution}`],
+      `${cf}:distribution/${fakeId}`],
+  ];
+
+  let failures = 0;
+  for (const [parts, action, real, dummy] of probes) {
+    const arns = [...real, dummy];
+    if (new Set(arns).size !== arns.length) throw new Error(`Duplicate resource in ${action} probe`);
+    const rows = json("iam", "simulate-custom-policy", "--policy-input-list", ...parts,
+      "--action-names", action, "--resource-arns", ...arns, "--query",
+      "EvaluationResults[].ResourceSpecificResults[].[EvalResourceName,EvalResourceDecision]");
+    const decisions = new Map(rows ?? []);
+    if (rows?.length !== arns.length || decisions.size !== arns.length ||
+        arns.some(arn => !decisions.has(arn))) {
+      throw new Error(`Incomplete or unexpected resource-specific results for ${action}`);
+    }
+    for (const arn of arns) {
+      const decision = decisions.get(arn);
+      const expected = arn === dummy && mode === "narrowed" ? "implicitDeny" : "allowed";
+      if (decision !== expected) failures += 1;
+      console.log(action, arn === dummy ? "dummy" : "real", decision, `(expected ${expected})`);
+    }
+  }
+  if (failures) throw new Error(`${failures} simulator decisions differ from expectations`);
+' "${simulator_mode:?Set baseline or narrowed}" \
+  "${DistributionId:?}" "${OriginRequestPolicyId:?}" "${SiteOacId:?}" \
+  "${ContactOacId:?}" "${CertificateId:?}"
 ```
 
-Expected: every line `allowed`. Share the simulator rows with the AWS account ID masked as `<account>`.
+Expected: all 11 rows are `allowed` in baseline mode. In narrowed mode, the six real rows are `allowed` and the five dummy rows are `implicitDeny`. Share the labeled decisions, which omit account and resource IDs.
 
 ---
 
@@ -395,7 +468,7 @@ The narrowing itself is parameter values: no code, applied in B1. This task stop
 - [ ] Complete an independent review of the whole branch.
 - [ ] Open a PR to `main` once authorized. CI must pass before the owner reviews and merges.
 
-**Local implementation evidence:** Tasks 1–5 are committed as `<pre-purge commit>`, `<pre-purge commit>`, `<pre-purge commit>`, `<pre-purge commit>` and `<pre-purge commit>`. The final settings-free `pnpm check` passed with 78 tool tests and 68 infra tests. The reviewed R2 template renders to 24,531 bytes in compact JSON. Fresh synths and the R2 render are saved under `.turbo/toolkit-hardening/<pre-purge commit>/` in the worktree. Task 0 Steps 2 and 3 still need operator evidence before B1.
+**Local implementation evidence:** Tasks 1–5 are committed as `<pre-purge commit>`, `<pre-purge commit>`, `<pre-purge commit>`, `<pre-purge commit>` and `<pre-purge commit>`. The final settings-free `pnpm check` passed with 78 tool tests and 68 infra tests. The reviewed R2 template renders to 24,531 bytes in compact JSON. Fresh synths and the R2 render are saved under `.turbo/toolkit-hardening/<pre-purge commit>/` in the worktree.
 
 ---
 
@@ -410,7 +483,7 @@ The narrowing itself is parameter values: no code, applied in B1. This task stop
 
    | Class                  | Signature                                                                                                              | First diagnostic (admin, read-only)                                                                                                                                                                                                                                           |
    | ---------------------- | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | Narrowed policy denial | `… is not authorized to perform: <action> on resource: <arn>`                                                          | Compare `<arn>`'s ID with the recorded IDs. Re-run the matching Task 0 Step 3 `sim` line against the live policy.                                                                                                                                                             |
+   | Narrowed policy denial | `… is not authorized to perform: <action> on resource: <arn>`                                                          | Compare the denied resource ID with the recorded IDs. Re-run Task 0 Step 3 in narrowed mode using freshly fetched policies.                                                                                                                                                   |
    | Change-set failure     | `FAILED` change set, `UPDATE_ROLLBACK_*`, `Waiter StackUpdateComplete failed`                                          | `aws cloudformation describe-stack-events --stack-name <stack> --profile admin --region us-east-1 --output table --query "StackEvents[?contains(ResourceStatus,'FAILED') && !contains(ResourceStatusReason,'cancelled')].[LogicalResourceId,ResourceStatusReason] \| [0:10]"` |
    | Bootstrap version      | `requires bootstrap stack version`, `BootstrapVersionSsmConfirmationFailed`, `CheckBootstrapVersion` rule              | `aws ssm get-parameter --name /cdk-bootstrap/portfolio/version --profile admin --region us-east-1 --query Parameter.Value --output text`                                                                                                                                      |
    | Parameter validation   | `Parameter '<name>' must match pattern`, `Template validation error … Assertion`, `Parameters: [...] must have values` | Section 3 of Task 0 Step 2 (current parameters)                                                                                                                                                                                                                               |
@@ -421,11 +494,11 @@ The narrowing itself is parameter values: no code, applied in B1. This task stop
 
 ### B0: Gate before any toolkit redeploy
 
-- [ ] Re-run Task 0 Step 2 sections 3 and 4. Go only if `FreezeAssets=false`, `PortfolioStack` is `*_COMPLETE` and no change set is `AVAILABLE`. That means no release is half-done: a toolkit change between prepare and execute alters what the reviewed change set needs.
+- [ ] Re-run Task 0 Step 2 sections 3 and 4 before R2, even though this gate passed for R1. Go only if `FreezeAssets=false`, `PortfolioStack` is `*_COMPLETE` and no change set is `AVAILABLE`. That means no release is half-done: a toolkit change between prepare and execute alters what the reviewed change set needs.
 
 ### B1: R1 — narrow the five IDs (#11), parameter-only
 
-- [ ] **Create the change set** with the exact live template contents from Task 0's compact, size-checked file. Set the five shell variables below to the physical IDs recorded in Task 0:
+- [x] **Create the change set** with the exact live template contents from Task 0's compact, size-checked file. Set the five shell variables below to the physical IDs recorded in Task 0:
 
 ```sh
 aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$TMPDIR/toolkit-live-before.json" \
@@ -443,22 +516,29 @@ read -r -p 'Paste the new R1 change-set ARN: ' r1
 review_toolkit_change_set "$r1"
 ```
 
-- [ ] **Gate G1 (agent):** `Status: CREATE_COMPLETE`. `Changes` is exactly `Modify` on `CloudFormationExecutionRole` (`AWS::IAM::Role`) and `WorkloadBoundary` (`AWS::IAM::ManagedPolicy`), both with `R: "False"`. `Params` shows the five recorded IDs, `FreezeAssets=false` and everything else unchanged from Task 0. Anything else means delete the change set (`aws cloudformation delete-change-set --change-set-name "$r1" --profile admin --region us-east-1`) and stop.
-- [ ] **Execute:**
+- [x] **Gate G1 (agent):** `Status: CREATE_COMPLETE`. `Changes` is exactly `Modify` on `CloudFormationExecutionRole` (`AWS::IAM::Role`) and `WorkloadBoundary` (`AWS::IAM::ManagedPolicy`), both with `R: "False"`. `Params` shows the five recorded IDs, `FreezeAssets=false` and everything else unchanged from Task 0. Anything else means delete the change set (`aws cloudformation delete-change-set --change-set-name "$r1" --profile admin --region us-east-1`) and stop.
+- [x] **Execute:**
 
 ```sh
 aws cloudformation execute-change-set --change-set-name "$r1" --profile admin --region us-east-1
 aws cloudformation wait stack-update-complete --stack-name PortfolioToolkit --profile admin --region us-east-1 && echo R1 done
 ```
 
-- [ ] **Verify:** re-fetch `exec-policy.json` and `boundary.json`, then re-run the five `sim` lines (Task 0 Step 3). Expected: every real ID is `allowed`, and every `FAKE`/`0000…` resource is `implicitDeny`. A real ID that comes back `implicitDeny` means an ID was recorded wrong: take the B4 rollback for R1 and fix the value.
+- [x] **Verify:** set `simulator_mode=narrowed` and re-run Task 0 Step 3, which fetches both live policies again. Expect six real rows `allowed` and five dummy rows `implicitDeny`. For any mismatch, stop and investigate the recorded IDs and live policies before proceeding.
+
+**R1 evidence (operator verified):**
+
+- Task 0 and B0: both production stacks were `UPDATE_COMPLETE`, `FreezeAssets=false`, and there were no available application change sets. Bootstrap version was 6. The compact live toolkit template was 22,148 bytes and matched `main`. The boundary had two policy versions with `v2` as default. The HTTP API inventory was empty and drift reported `DETECTION_COMPLETE IN_SYNC`.
+- Baseline simulation: all 11 real and dummy probes were `allowed`.
+- The operator confirmed that the executed change-set ARN matched the reviewed ARN. The change set modified only `CloudFormationExecutionRole` and `WorkloadBoundary` in place, with no replacement.
+- After R1, freshly fetched policies returned `allowed` for all six real probes and `implicitDeny` for all five dummy probes. `PortfolioToolkit` reached `UPDATE_COMPLETE` with `FreezeAssets=false`.
 
 Known failures in B1:
 
 - `Parameter 'CertificateId' must match pattern [A-Za-z0-9-]+|\*`: a full ARN was pasted. Use only the UUID after `certificate/`.
 - `Templates with a size greater than 51,200 bytes must be deployed via an S3 Bucket`: verify that `--template-file` points to the compact file from Task 0. If the helper rejects the compact template as too large, stop before choosing an alternate delivery method.
 - `No changes to deploy`: use Task 0 Step 2 section 3 to confirm all five live values match the intended physical IDs. Record a no-op only after they match.
-- `LimitExceeded … PolicyVersionsPerPolicy` on `WorkloadBoundary`: delete the oldest non-default version (`aws iam delete-policy-version --policy-arn arn:aws:iam::$acct:policy/portfolio-portfolio-workload-boundary --version-id <vN> --profile admin`), then create a new R1 change set.
+- `LimitExceeded … PolicyVersionsPerPolicy` on `WorkloadBoundary`: set `acct` to the verified production account, then delete the oldest non-default version (`aws iam delete-policy-version --policy-arn arn:aws:iam::$acct:policy/portfolio-portfolio-workload-boundary --version-id <vN> --profile admin`) before creating a new R1 change set.
 - The next release fails on `cloudfront:CreateInvalidation` (BucketDeployment, boundary) or `cloudfront:UpdateDistribution` (execution role): the IDs don't match, or that release replaces the resource. Follow Review Focus 1 and the README procedure.
 
 ### B2: R2 — deploy the merged template (#12, #13, guard)
@@ -518,6 +598,7 @@ aws ssm get-parameter --name /cdk-bootstrap/portfolio/version --profile admin --
 aws sts get-caller-identity --profile portfolio-prepare --query Arn --output text   # …assumed-role/portfolio-portfolio-prepare-us-east-1/…
 aws sts get-caller-identity --profile portfolio-execute --query Arn --output text   # …assumed-role/portfolio-portfolio-execute-us-east-1/…
 aws ssm get-parameter --name /cdk-bootstrap/portfolio/version --profile portfolio-prepare --query Parameter.Value --output text   # 34
+acct=$(aws sts get-caller-identity --profile admin --region us-east-1 --query Account --output text)
 fp="arn:aws:iam::$acct:role/cdk-portfolio-file-publishing-role-$acct-us-east-1"
 aws sts assume-role --role-arn "$fp" --role-session-name smoke --profile portfolio-prepare --query AssumedRoleUser.Arn --output text   # succeeds
 aws sts assume-role --role-arn "$fp" --role-session-name smoke --external-id probe --profile portfolio-prepare 2>&1 | grep -o AccessDenied   # AccessDenied
@@ -546,7 +627,7 @@ Expected: `FAILED` with `The submitted information didn't contain changes…`. T
 
 ### B6: Close-out
 
-- [ ] Record in this plan the B1/B2 change-set ARNs, the deployed commit and the B5 result. Mark ROADMAP #11–#13 ✅ (and #12's Phase 2 line). Drop the "Bootstrap stack outdated: expected" wording if any survived.
+- [ ] Record the R2 change-set ARN, the deployed commit and the B5 result. The R1 evidence above records the operator's exact-ARN confirmation. Mark ROADMAP #11–#13 ✅ (and the Phase 2 line). Drop the "Bootstrap stack outdated: expected" wording if any survived.
 
 ---
 
