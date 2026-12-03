@@ -52,6 +52,19 @@ describe('PageMeta', () => {
     expect(html).not.toMatch(PHONE);
   });
 
+  it.each(Object.keys(pageSeo) as Array<keyof typeof pageSeo>)(
+    'names the site owner as the author of %s, with or without a site URL',
+    (path) => {
+      for (const siteUrl of ['https://example.com', '']) {
+        document.head.innerHTML = renderToString(
+          <PageMeta path={path} siteUrl={siteUrl} {...pageSeo[path]} />,
+        );
+        expect(head().querySelectorAll('meta[name="author"]')).toHaveLength(1);
+        expect(meta('name="author"')).toBe(site.name);
+      }
+    },
+  );
+
   it('omits canonical and og:url without a site URL', () => {
     document.head.innerHTML = renderToString(
       <PageMeta path="/contact" siteUrl="" {...pageSeo['/contact']} />,
