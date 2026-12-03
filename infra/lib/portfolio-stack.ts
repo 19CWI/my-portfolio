@@ -31,6 +31,13 @@ export class PortfolioStack extends Stack {
   constructor(scope: Construct, id: string, props: PortfolioStackProps) {
     super(scope, id, props);
     const { config } = props;
+    if (config.synthFixture) {
+      // Marks check-only output; verifyRelease (scripts/release-assembly.mjs) refuses it.
+      this.templateOptions.metadata = {
+        ...this.templateOptions.metadata,
+        PortfolioSynthFixture: true,
+      };
+    }
 
     const contact = new ContactService(this, 'Contact', {
       codePath: props.contactCodePath,

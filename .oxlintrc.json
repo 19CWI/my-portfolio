@@ -12,6 +12,7 @@
     "**/dist/**",
     "**/dist-ssr/**",
     "**/cdk.out/**",
+    "**/cdk.check.out/**",
     "**/coverage/**",
     "**/node_modules/**"
   ],
