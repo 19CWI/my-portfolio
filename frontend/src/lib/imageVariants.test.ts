@@ -15,6 +15,15 @@ describe('imageVariants', () => {
     expect(imageVariants('y.png').at(-1)?.format).toBe('png');
   });
 
+  it('lists each variant once for WebP sources, whose fallback is a modern format', () => {
+    const variants = imageVariants('images/z.webp');
+    expect(variants).toHaveLength(8);
+    expect(new Set(variants.map((variant) => variant.path)).size).toBe(8);
+    expect(variants.filter((variant) => variant.path === 'images/z.w960.webp')).toEqual([
+      { path: 'images/z.w960.webp', width: 960, format: 'webp' },
+    ]);
+  });
+
   it('publishes other media without variants', () => {
     for (const path of [
       'resume.pdf',
