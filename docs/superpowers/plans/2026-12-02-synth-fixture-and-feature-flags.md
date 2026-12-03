@@ -38,6 +38,24 @@ undecided flags and the 82 `<unset>` count are unchanged; per-flag synths on the
 and media included) confirmed 83 template-neutral flags, the two rejected flags' diffs, and the fourth
 partition-literals row. The alarms policy (`AlarmTopic`) already allows `sns:SetTopicAttributes`.
 
+### Part A implementation notes (Tasks 1–6, 2026-12-03, recorded by the orchestrator)
+
+Commits 3fc3b76 (Task 1), 332d49d (2), e5423b0 (3), 29c11e9 (4), bc16c50 (5), d4af2d8 (6). Tests: infra
+37 → 44 → 62, tools 63 → 66, frontend 107, backend 21. From Task 2 on, `env -u HOSTED_ZONE_ID -u
+CDK_DEFAULT_ACCOUNT pnpm check` passes with no `.env`; `release-assembly.mjs create` refuses real
+check-only output. Per batch, both configs: template `No changes.`, manifest differs only in
+`feature-flag-report` `userValue`; `cdk flags` `<unset>` went 82 → 72 → 60 → 1 (partition literals).
+Whole branch vs `main` `be529c0`: templates and stack manifest identical in both configs.
+
+Deviations: Task 1's gate still needed the `HOSTED_ZONE_ID` prefix (strict synth until Task 2); one
+test reads `artifact.environment.name` (the assembly API returns an object); the "undecided flags stay
+unconfigured" test pins the four flags `cdk.json` already set (`checkSecretUsage`, `minimizePolicies`,
+`createDefaultLoggingPolicy`, `recognizeLayerVersion`) as `PRE_EXISTING_FLAGS`; `.gitignore` uses
+`cdk.check.out/`; `bin/app.ts` checks the builds exist before the qualifier; the harness stubs
+`PORTFOLIO_BOOTSTRAP_QUALIFIER` and `HOSTED_ZONE_ID` empty. Observed: with AWS credentials on the host,
+the CDK CLI writes the credential account into a strict synth's asset URLs even with
+`CDK_DEFAULT_ACCOUNT=000000000000`; the fixture account pin keeps `synth:check` host-independent.
+
 ## Measured flag inventory (2026-12-02, this worktree)
 
 Commands (no AWS credentials: `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` pointed at nothing):
@@ -231,10 +249,10 @@ Expected: FAIL, cannot resolve `../scripts/template-diff`.
 - [ ] **Step 4: Run them and see them pass, then the refactor parity check from Task 1**
 
 Run: `pnpm --filter @portfolio/infra test`
-Expected: PASS (35 from Task 1, plus 4 diff tests and the harness tests).
+Expected: PASS (44 from Task 1, plus 4 diff tests and the harness tests).
 
-The parity check: `git diff main --stat -- infra/cdk.json` is empty at this point. Compare the strict template from `main`'s build with this branch's. To get `main`'s template, synthesize it once in a temporary detached worktree in the scratch directory (`git worktree add "$TMPDIR/main-wt" main && cd "$TMPDIR/main-wt" && pnpm install --frozen-lockfile --prefer-offline && HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ CDK_DEFAULT_ACCOUNT=000000000000 pnpm synth`). Then run `pnpm --filter @portfolio/infra exec tsx scripts/template-diff.ts "$TMPDIR/main-wt/infra/cdk.out/PortfolioStack.template.json" "$PWD/infra/cdk.out/PortfolioStack.template.json"` after the same strict synth here.
-Expected: `No changes.` Remove the temporary worktree afterwards with `git worktree remove "$TMPDIR/main-wt"`.
+The parity check: `git diff main --stat -- infra/cdk.json` is empty at this point. Compare the strict template from `main`'s build with this branch's. To get `main`'s template, synthesize it once in a temporary detached worktree in the scratch directory (`git worktree add --detach "$TMPDIR/main-wt" main && (cd "$TMPDIR/main-wt" && pnpm install --frozen-lockfile --prefer-offline && pnpm build && cd infra && HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ CDK_DEFAULT_ACCOUNT=000000000000 npx cdk synth --quiet)`). `--detach` because the main checkout has `main` checked out; `npx cdk synth` after a clean `pnpm build` because Turbo can replay a stale cached `cdk.out` when `frontend/dist` has leftover files. Run the same `npx cdk synth --quiet` in this branch's `infra/` after a clean `pnpm build`, then `pnpm --filter @portfolio/infra exec tsx scripts/template-diff.ts "$TMPDIR/main-wt/infra/cdk.out/PortfolioStack.template.json" "$PWD/infra/cdk.out/PortfolioStack.template.json"`.
+Expected: `No changes.` Remove the temporary worktree afterwards with `git worktree remove --force "$TMPDIR/main-wt"` (it has untracked builds).
 
 - [ ] **Step 5: Commit**
 
@@ -306,6 +324,8 @@ Expected: both template diffs print exactly the batch's `EXPECTED_CHANGES`, or `
 
 **Precondition:** open question 4 is answered "adopt" (owner decision 2026-12-03, including the alarms topic-policy row). If it's "reject", add the flag to `REJECTED_FLAGS` (value `false`, with the reason) instead. The expected changes are then `[]`, there's no release, and Part B is skipped.
 
+**Branching (proposed 2026-12-03; pending owner approval):** Tasks 1–6 merge as PR A from `worktree-synth-feature-flags` (no release; the PR description records the per-batch and whole-branch `No changes.` outputs). Task 7 is done on a fresh branch `feat/cdk-partition-literals` cut from `main` **after** PR A has merged **and** PR #8 has been released, so `main` has no unreleased change. Re-run the pinned diff on that `main`: any line beyond the four approved ones (for example from #6, #13 or #14 if they merged meanwhile) means stop and get approval. PR B merges only right before Part B, and nothing else merges to `main` between PR B's merge and B5.
+
 **Files:** `infra/cdk.json`, `infra/test/flag-decisions.ts`, `infra/test/feature-flags.test.ts`, `README.md`, `ROADMAP.md`
 
 - `FLAG_BATCHES['partition-literals'] = ['@aws-cdk/core:enablePartitionLiterals']`.
@@ -314,7 +334,7 @@ Expected: both template diffs print exactly the batch's `EXPECTED_CHANGES`, or `
   - `~ /Resources/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265/Properties/PermissionsBoundary`
   - `~ /Resources/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRoleDefaultPolicy88902FDF/Properties/PolicyDocument/Statement`
   - `~ /Resources/OperationalAlarmsTopicPolicyF3EB4FEC/Properties/PolicyDocument/Statement`
-- New test: `it('leaves no recommended flag undecided')`. Every key of `CURRENTLY_RECOMMENDED_FLAGS` is in a batch or in `REJECTED_FLAGS`.
+- New test: `it('leaves no recommended flag undecided')`. Every key of `CURRENTLY_RECOMMENDED_FLAGS` is in a batch, in `REJECTED_FLAGS`, or in `PRE_EXISTING_FLAGS` (the four flags `cdk.json` already set before this plan: move it from `feature-flags.test.ts` to `flag-decisions.ts` and export it).
 - In the Step 5 diff, each `after:` value must equal the `before:` value with `{"Fn::Join":["",["arn:",{"Ref":"AWS::Partition"},…]]}` resolved to `arn:aws…`, and no other text changed. The agent checks this by eye on the printed JSON and quotes the four before/after pairs in the PR description.
 - #10's topic policy line is included (owner-approved on re-review, 2026-12-03). Any other extra line (for example from #6 or #14) means stop and get explicit approval.
 - Docs: README gets a short "CDK feature flags" note under Notes & decisions: decisions live in `infra/test/flag-decisions.ts`, a new recommended flag fails `pnpm check` until it's decided, and the batch procedure is in this plan. ROADMAP #17 is ✅ after Part B (or after this task if rejected).
