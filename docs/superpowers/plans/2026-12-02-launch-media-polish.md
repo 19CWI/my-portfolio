@@ -121,7 +121,7 @@ Known failure modes per step are listed in the step.
 
 ## Task 0 (operator, YOU run, read-only): decisions and inventory
 
-- [ ] **Step 1:** Answer Q1–Q6 above in the chat.
+- [x] **Step 1:** Answer Q1–Q6 above in the chat.
 - [ ] **Step 2:** From the main checkout (`C:/Users/iwamo/Development/personal/portfolio`), in Git Bash:
 
 ```sh
@@ -150,7 +150,7 @@ orchestrator).
 | --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Q1  | Public resume PDF: no phone number and no personal email. Point to the contact form (or a role alias). Document properties contain nothing personal beyond the name. The owner supplies the redacted PDF in B0.                     |
 | Q2  | Only screenshots the owner owns or may show publicly (no client data, internal URLs, names or emails). None have been supplied yet, so Task 6 adds no experience/project entries and keeps only the guard test. Zero is acceptable. |
-| Q3  | Keep the name, describe the photo: `Christopher Iwamoto in a navy suit and striped tie, outdoors in front of a brick building` (agent wrote it from the current `assets/images/headshot.jpg`).                                      |
+| Q3  | Keep the name, describe the photo: `Christopher Iwamoto in a navy suit and striped tie, outdoors in front of a brick building` (written from the current `assets/images/headshot.jpg`; orchestrator checked it against the photo).  |
 | Q4  | A designed 1200×630 JPEG card, ≤ 300 KB, at `assets/images/share.jpg`. Alt: `Christopher Iwamoto, Full-Stack Developer`. The owner supplies the card in B0.                                                                         |
 | Q5  | Yes, re-export the 4000×6000 headshot with `pnpm assets:prepare` in B0.                                                                                                                                                             |
 | Q6  | NVDA first, then Narrator with Edge.                                                                                                                                                                                                |
