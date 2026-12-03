@@ -79,6 +79,17 @@ describe('prerendering', () => {
     expect(container.querySelector('title, meta')).toBeNull();
   });
 
+  // Page copy is ASCII-only ("resume", not the accented spelling). Accented Latin letters decompose
+  // (NFD) into a base letter plus a combining mark, so this covers text, attributes, head tags and
+  // JSON-LD in one check.
+  it.each([...prerenderPaths, '/does-not-exist'])(
+    '%s has no accented letters in its rendered copy',
+    async (path) => {
+      const { html } = await render(path);
+      expect(html.normalize('NFD')).not.toMatch(/[̀-ͯ]/);
+    },
+  );
+
   it('preloads the headshot as AVIF, not the original', async () => {
     await prerenderInto('/about');
     const preloads = Array.from(
