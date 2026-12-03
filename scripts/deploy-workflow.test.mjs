@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
+const read = (path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const workflow = (name) =>
   readFileSync(new URL('../.github/workflows/' + name + '.yml', import.meta.url), 'utf8');
 
@@ -39,9 +40,47 @@ test('CI runs only on pull requests targeting main and both workflows use full a
   }
 });
 
+test('CI also runs the frontend tests with a site URL, as the production release build does', () => {
+  // The release build sets VITE_SITE_URL (deploy.yml) and runs pnpm check, so a test that only
+  // passes without it must fail in the pull request, not in the release.
+  const ci = workflow('ci');
+  const step = ci.match(
+    /^ {6}- name: Test the frontend with a site URL\r?\n([\s\S]*?)(?=^ {6}- |(?![\s\S]))/m,
+  );
+  assert.ok(step, 'missing the "Test the frontend with a site URL" step');
+  assert.match(step[1], /^ {8}run: pnpm --filter @portfolio\/frontend test\s*$/m);
+  assert.match(step[1], /^ {10}VITE_SITE_URL: https:\/\/example\.com\s*$/m);
+});
+
 test('the origin stage must be chosen for every release build', () => {
   const source = workflow('deploy');
   const input = source.match(/^ {6}origin-stage:\r?\n([\s\S]*?)^ {6}\S/m)[1];
   assert.match(input, /default: choose/);
   assert.match(source, /PORTFOLIO_ORIGIN_STAGE" =~ \^\(legacy\|cutover\|signed\)\$/);
+});
+
+test('pnpm check synthesizes only the check-only target, and CI needs no synth settings', () => {
+  const root = JSON.parse(read('package.json'));
+  assert.match(root.scripts.check, /\bsynth:check\b/);
+  assert.doesNotMatch(root.scripts.check, /\bsynth(?!:)\b/);
+  const infra = JSON.parse(read('infra/package.json'));
+  assert.match(infra.scripts['synth:check'], /--context portfolio-synth-fixture=true/);
+  assert.match(infra.scripts['synth:check'], /--output cdk\.check\.out/);
+  assert.doesNotMatch(infra.scripts.synth, /fixture/);
+  assert.doesNotMatch(workflow('ci'), /HOSTED_ZONE_ID|CDK_DEFAULT_ACCOUNT/);
+  // Check-only synth pins the account, so the variable must not split its Turbo cache; strict
+  // synth still depends on it.
+  const { tasks } = JSON.parse(read('turbo.json'));
+  assert.ok(!tasks['@portfolio/infra#synth:check'].env.includes('CDK_DEFAULT_ACCOUNT'));
+  assert.ok(tasks['@portfolio/infra#synth:check'].env.includes('HOSTED_ZONE_ID'));
+  assert.ok(tasks['@portfolio/infra#synth'].env.includes('CDK_DEFAULT_ACCOUNT'));
+});
+
+test('release builds package a strict synth, never check-only output', () => {
+  const source = workflow('deploy');
+  const check = source.indexOf('run: pnpm check');
+  const synth = source.search(/run: pnpm synth\r?\n/);
+  const pack = source.indexOf('release-assembly.mjs create infra/cdk.out');
+  assert.ok(check >= 0 && check < synth && synth < pack, 'pnpm check, pnpm synth, then package');
+  assert.doesNotMatch(source, /synth-fixture|synth:check|cdk\.check\.out/);
 });

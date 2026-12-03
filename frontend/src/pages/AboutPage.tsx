@@ -23,6 +23,7 @@ export function AboutPage() {
             src={profile.headshot.src}
             alt={profile.headshot.alt}
             aspectRatio="1"
+            sizes="(min-width: 768px) 220px, 12rem"
             priority
             className="mx-auto w-48 rounded-full md:w-full"
           />
