@@ -1,7 +1,10 @@
 import type { Profile } from './types';
 
 export const profile: Profile = {
-  headshot: { src: 'images/headshot.jpg', alt: 'Headshot of Christopher Iwamoto' },
+  headshot: {
+    src: 'images/headshot.jpg',
+    alt: 'Christopher Iwamoto in a navy suit and striped tie, outdoors in front of a brick building',
+  },
   summary: [
     'Full-stack developer with proven team-building skills and 4+ years of experience across full-time and internship roles, building scalable web applications, backend services, cloud infrastructure, and developer tooling in agile startup environments.',
     'Experienced in system design, CI/CD, and AI-assisted development workflows, with a track record of delivering solutions that reduced memory usage in developer environments by ~50% and pipeline runtimes by as much as 30%. Passionate about deep learning.',
