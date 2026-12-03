@@ -2,6 +2,7 @@ pnpm-lock.yaml
 **/dist
 **/dist-ssr
 **/cdk.out
+**/cdk.check.out
 **/coverage
 prompt.md
 **/.turbo
