@@ -33,7 +33,9 @@ files named like `photo.w480.avif`. Use lower-case extensions, and don't give tw
 name with different extensions (`a.jpg` and `a.png`).
 
 Published originals are uploaded byte for byte, so they must carry no EXIF, XMP or IPTC metadata
-(GPS, camera, author). Prepare each photo or screenshot first; the tool never overwrites:
+(GPS, camera, author). The sync checks every listed JPEG, PNG, WebP, AVIF and GIF and refuses one
+that carries any. It also refuses HEIC, TIFF and other image formats it can't check: export those as
+JPEG or PNG. Prepare each photo or screenshot first; the tool never overwrites:
 
 ```sh
 pnpm assets:prepare ~/Pictures/headshot-original.jpg assets/images/headshot.jpg
