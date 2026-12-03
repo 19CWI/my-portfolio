@@ -68,6 +68,12 @@ test('pnpm check synthesizes only the check-only target, and CI needs no synth s
   assert.match(infra.scripts['synth:check'], /--output cdk\.check\.out/);
   assert.doesNotMatch(infra.scripts.synth, /fixture/);
   assert.doesNotMatch(workflow('ci'), /HOSTED_ZONE_ID|CDK_DEFAULT_ACCOUNT/);
+  // Check-only synth pins the account, so the variable must not split its Turbo cache; strict
+  // synth still depends on it.
+  const { tasks } = JSON.parse(read('turbo.json'));
+  assert.ok(!tasks['@portfolio/infra#synth:check'].env.includes('CDK_DEFAULT_ACCOUNT'));
+  assert.ok(tasks['@portfolio/infra#synth:check'].env.includes('HOSTED_ZONE_ID'));
+  assert.ok(tasks['@portfolio/infra#synth'].env.includes('CDK_DEFAULT_ACCOUNT'));
 });
 
 test('release builds package a strict synth, never check-only output', () => {

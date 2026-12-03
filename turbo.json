@@ -46,7 +46,6 @@
       "dependsOn": ["transit", "@portfolio/frontend#build", "@portfolio/backend#build"],
       "outputs": ["cdk.check.out/**"],
       "env": [
-        "CDK_DEFAULT_ACCOUNT",
         "PORTFOLIO_BOOTSTRAP_QUALIFIER",
         "PORTFOLIO_VALIDATION",
         "PORTFOLIO_ORIGIN_STAGE",
