@@ -47,25 +47,63 @@ in both the application policy and the boundary,
 because SES authorizes `SendEmail` against the configuration set as well as the identity. A new
 resource type will likely need a policy addition here before its release.
 
-The toolkit publishes bootstrap version 6, the minimum the release requires, so the CDK CLI shows
-a "Bootstrap stack outdated" notice (< 21). That notice concerns CDK's standard template. Bringing
-this template up to date is on the [roadmap](../../ROADMAP.md).
+The toolkit template publishes bootstrap version 34 in the SSM parameter and stack output. The
+policy tests compare it with the standard template from the pinned release CLI.
+
+| Standard bootstrap change                                              | Portfolio decision                                                                                                                                                                                                                                         |
+| ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BootstrapVariant`                                                     | Use a distinct fixed value. The standard CDK bootstrap compares variants before overwriting an existing toolkit.                                                                                                                                           |
+| `DenyExternalId` (v29)                                                 | Require an absent external ID when assuming the prepare, execute, and file-publishing roles.                                                                                                                                                               |
+| `sts:TagSession` (v22, v28)                                            | Allow session tags only when the prepare role assumes the file-publishing role.                                                                                                                                                                            |
+| `aws:ResourceAccount` (v21)                                            | Scope asset access by the prepare, file-publishing, CloudFormation execution, and bounded workload roles to buckets owned by this account.                                                                                                                 |
+| Staging lifecycle (v24, v25)                                           | Expire noncurrent versions after 30 days and abort incomplete multipart uploads after one day. Retain current release objects.                                                                                                                             |
+| Read bootstrap version (v20)                                           | Allow the prepare role to call `ssm:GetParameter` and `ssm:GetParameters` on the qualifier's version parameter.                                                                                                                                            |
+| Early validation and hook diagnostics (v30, v31)                       | Allow `DescribeEvents` on the application stack. Omit `GetHookResult` because AWS lists no resource-level scope for it. [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awscloudformation.html). |
+| Version (v34)                                                          | Publish the same version as the reviewed standard template from the pinned CLI.                                                                                                                                                                            |
+| Stack mutation, termination protection, and refactor grants (v23, v28) | Preserve the prepare/execute split and separate recovery path.                                                                                                                                                                                             |
+| Broad read policy, PassRole and cross-account pipeline access          | Retain the scoped stack reads and existing constrained PassRole grant.                                                                                                                                                                                     |
+| Administrator execution role and trusted account or boundary inputs    | Keep the application execution policy and mandatory workload boundary.                                                                                                                                                                                     |
+| KMS key, ECR and image publishing, lookup role                         | Keep SSE-S3 and file publishing. The app uses no image assets or lookups.                                                                                                                                                                                  |
+| File-publishing delete and wildcard S3 actions                         | Keep the explicit publishing actions.                                                                                                                                                                                                                      |
+| `aws-cdk:bootstrap-role` tags (v6, v8)                                 | Keep the existing role tags to avoid changing which policies in the account can match these roles.                                                                                                                                                         |
+| Bucket ACL and extra outputs                                           | Keep bucket-owner-enforced ownership and the outputs that the release uses.                                                                                                                                                                                |
 
 ## Update the toolkit
 
-Updates to `toolkit.mjs` or the toolkit's policy files take effect after an IAM administrator
-redeploys `PortfolioToolkit`. Parameters left out of `--parameter-overrides` keep their current values.
-For the alarms release, update the toolkit first and check that the CloudFormation execution role
-has the attached `portfolio-<qualifier>-alarms-<region>` policy before preparing the application
-change set. [Toolkit template](toolkit.mjs) · [Application policy](portfolio-execution-policy.json) · [Alarm provisioning policy](portfolio-alarms-policy.json)
+An IAM administrator deploys changes to `PortfolioToolkit`. Parameters omitted from
+`--parameter-overrides` keep their current values. Save the original live template for rollback
+and use the compact, size-checked JSON helper for both the saved live template and the proposed
+template. CloudFormation accepts up to 51,200 bytes inline. [Toolkit rollout and Git Bash helper](../../docs/superpowers/plans/2026-12-02-toolkit-hardening.md#step-2-operator-read-only-infrastructure-preflight-physical-ids-toolkit-state-standard-template).
 
 ```sh
-node infra/bootstrap/toolkit.mjs /tmp/toolkit.json
-aws cloudformation deploy --stack-name PortfolioToolkit --template-file /tmp/toolkit.json   --capabilities CAPABILITY_NAMED_IAM --region us-east-1
+node.exe infra/bootstrap/toolkit.mjs "$TMPDIR/toolkit-review.json"
+write_inline_toolkit "$TMPDIR/toolkit.json" < "$TMPDIR/toolkit-review.json"
 ```
 
-Compare the rendered template with `aws cloudformation get-template --stack-name PortfolioToolkit`
-before preparing a release that depends on the change.
+After both commands succeed, compare the proposed template with the saved live template and
+create the toolkit change set for review:
+
+```sh
+aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$TMPDIR/toolkit.json" \
+  --capabilities CAPABILITY_NAMED_IAM --no-execute-changeset --profile admin --region us-east-1
+```
+
+Set `toolkit_change_set_arn` to the ARN returned for that deployment. Review its resources and
+parameters before execution:
+
+```sh
+aws cloudformation describe-change-set --change-set-name "$toolkit_change_set_arn" \
+  --profile admin --region us-east-1
+```
+
+Execute only the reviewed ARN:
+
+```sh
+aws cloudformation execute-change-set --change-set-name "$toolkit_change_set_arn" \
+  --profile admin --region us-east-1
+aws cloudformation wait stack-update-complete --stack-name PortfolioToolkit \
+  --profile admin --region us-east-1
+```
 
 ### Replacing a CloudFront or ACM resource
 
@@ -94,7 +132,9 @@ repository.
   verified temporary copy of the release. On an update, CDK first deletes its earlier change sets,
   which the prepare role allows. See the [release checklist](../../README.md#aws-releases).
 - Record the prepared change-set ARN and verified artifact digest. Finish all preparation and
-  have the toolkit administrator set `FreezeAssets=true`. Wait for the toolkit update, then run
+  have the toolkit administrator fetch the current toolkit template with `fetch_toolkit_template`
+  and set `FreezeAssets=true` as the sole parameter override, using the compact file and the
+  [toolkit review steps](#update-the-toolkit). Wait for the toolkit update, then run
   `pnpm release:verify <release-directory> <commit> <run-id> <assembly-sha256> <change-set-arn>`
   in a read-only administrator session. [It](../../scripts/verify-release-assets.mjs) exits nonzero
   unless the bucket policy holds the unconditional deny for all principals on the resolved release
@@ -104,7 +144,8 @@ repository.
   release, so the publisher uploads those exact archives. Don't execute after a failure.
 - Review the entire change set from the execute session. Approve any managed SES identity removal
   or replacement explicitly. Apply only the reviewed ARN. Wait for the application stack and run
-  the smoke checks before the toolkit administrator reopens publication for the next release.
+  the smoke checks before the toolkit administrator reopens publication for the next release by
+  setting `FreezeAssets=false` using the same compact live template and toolkit review steps.
 - Handle `UPDATE_ROLLBACK_FAILED` with the separate AWS recovery operator. Review the failed
   rollback operation, repair the scoped permission if necessary, and continue the rollback.
   Restore the intended execution role after any use of a recovery execution role.

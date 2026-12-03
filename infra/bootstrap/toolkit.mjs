@@ -1,6 +1,9 @@
 ﻿import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
+export const BOOTSTRAP_VERSION = '34';
+const bootstrapVariant = 'Portfolio: prepare/execute split with scoped execution policy';
+
 const ref = (name) => ({ Ref: name });
 const sub = (value) => ({ 'Fn::Sub': value });
 const arn = (service, resource, region = '${AWS::Region}', account = '${AWS::AccountId}') =>
@@ -18,10 +21,19 @@ const stringParameter = (AllowedPattern, Default) => ({
   ...(Default !== undefined && { Default }),
 });
 const policy = (PolicyName, statements) => ({ PolicyName, PolicyDocument: document(statements) });
-const trust = (Principal) => document([{ Effect: 'Allow', Principal, Action: 'sts:AssumeRole' }]);
-const role = (RoleName, Principal, Policies) => ({
+const assumeRole = (Principal, Condition) => ({
+  Effect: 'Allow',
+  Principal,
+  Action: 'sts:AssumeRole',
+  ...(Condition && { Condition }),
+});
+const role = (RoleName, trustStatements, Policies) => ({
   Type: 'AWS::IAM::Role',
-  Properties: { RoleName: sub(RoleName), AssumeRolePolicyDocument: trust(Principal), Policies },
+  Properties: {
+    RoleName: sub(RoleName),
+    AssumeRolePolicyDocument: document(trustStatements),
+    Policies,
+  },
 });
 
 const assetName = 'cdk-${Qualifier}-assets-${AWS::AccountId}-${AWS::Region}';
@@ -42,15 +54,20 @@ const readStack = allow(
     'cloudformation:DescribeStacks',
     'cloudformation:GetTemplate',
     'cloudformation:DescribeStackEvents',
+    'cloudformation:DescribeEvents',
     'cloudformation:ListStackResources',
   ],
   stackArn,
 );
+const assetAccount = { StringEquals: { 'aws:ResourceAccount': ref('AWS::AccountId') } };
 const assetRead = [
-  allow(['s3:GetBucketLocation', 's3:ListBucket'], assetBucket),
-  allow(['s3:GetObject', 's3:GetObjectVersion'], assetObjects),
+  allow(['s3:GetBucketLocation', 's3:ListBucket'], assetBucket, assetAccount),
+  allow(['s3:GetObject', 's3:GetObjectVersion'], assetObjects, assetAccount),
 ];
-const assetWrite = [...assetRead, allow(['s3:PutObject', 's3:AbortMultipartUpload'], assetObjects)];
+const assetWrite = [
+  ...assetRead,
+  allow(['s3:PutObject', 's3:AbortMultipartUpload'], assetObjects, assetAccount),
+];
 const preparation = [
   readStack,
   allow('cloudformation:CreateChangeSet', stackArn, {
@@ -63,7 +80,10 @@ const preparation = [
   allow('iam:PassRole', roleArn(cfnRole), {
     StringEquals: { 'iam:PassedToService': 'cloudformation.amazonaws.com' },
   }),
-  allow('ssm:GetParameter', arn('ssm', 'parameter/cdk-bootstrap/${Qualifier}/version')),
+  allow(
+    ['ssm:GetParameter', 'ssm:GetParameters'],
+    arn('ssm', 'parameter/cdk-bootstrap/${Qualifier}/version'),
+  ),
   allow('sts:AssumeRole', roleArn(fileRole)),
   ...assetWrite,
 ];
@@ -111,7 +131,8 @@ const scopedResourceIds = [
 ];
 const operator = stringParameter('arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+');
 const email = { ...stringParameter('[^@\\s*?]+@[^@\\s*?]+'), NoEcho: true };
-const grantFileRole = { 'Fn::GetAtt': ['PrepareRole', 'Arn'] };
+const filePublisherPrincipal = { AWS: { 'Fn::GetAtt': ['PrepareRole', 'Arn'] } };
+const noExternalId = { Null: { 'sts:ExternalId': 'true' } };
 const assetFreeze = {
   Effect: 'Deny',
   Principal: '*',
@@ -124,6 +145,11 @@ export const toolkit = {
   Description:
     'Portfolio operator roles and CDK file assets. Deploy with the bootstrap administrator.',
   Parameters: {
+    BootstrapVariant: {
+      Type: 'String',
+      Default: bootstrapVariant,
+      AllowedValues: [bootstrapVariant],
+    },
     Qualifier: stringParameter('[a-z0-9]{1,10}', 'portfolio'),
     AppStackName: {
       Type: 'String',
@@ -179,6 +205,20 @@ export const toolkit = {
           ],
         },
         VersioningConfiguration: { Status: 'Enabled' },
+        LifecycleConfiguration: {
+          Rules: [
+            {
+              Id: 'CleanupOldVersions',
+              Status: 'Enabled',
+              NoncurrentVersionExpiration: { NoncurrentDays: 30 },
+            },
+            {
+              Id: 'AbortIncompleteMultipartUploads',
+              Status: 'Enabled',
+              AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 },
+            },
+          ],
+        },
         OwnershipControls: { Rules: [{ ObjectOwnership: 'BucketOwnerEnforced' }] },
         PublicAccessBlockConfiguration: {
           BlockPublicAcls: true,
@@ -209,7 +249,7 @@ export const toolkit = {
       Properties: {
         Name: sub('/cdk-bootstrap/${Qualifier}/version'),
         Type: 'String',
-        Value: '6',
+        Value: BOOTSTRAP_VERSION,
       },
     },
     WorkloadBoundary: {
@@ -219,9 +259,11 @@ export const toolkit = {
         PolicyDocument: document(boundary),
       },
     },
-    CloudFormationExecutionRole: role(cfnRole, { Service: 'cloudformation.amazonaws.com' }, [
-      { PolicyName: 'ApplicationResources', PolicyDocument: executionPolicy },
-    ]),
+    CloudFormationExecutionRole: role(
+      cfnRole,
+      [assumeRole({ Service: 'cloudformation.amazonaws.com' })],
+      [{ PolicyName: 'ApplicationResources', PolicyDocument: executionPolicy }],
+    ),
     AlarmProvisioningPolicy: {
       Type: 'AWS::IAM::ManagedPolicy',
       Properties: {
@@ -230,19 +272,28 @@ export const toolkit = {
         Roles: [ref('CloudFormationExecutionRole')],
       },
     },
-    PrepareRole: role(prepareRole, { AWS: ref('PrepareOperatorArn') }, [
-      policy('Prepare', preparation),
-    ]),
-    ExecuteRole: role(executeRole, { AWS: ref('ExecuteOperatorArn') }, [
-      policy('Execute', execution),
-    ]),
-    FilePublishingRole: role(fileRole, { AWS: grantFileRole }, [
-      policy('PublishFiles', assetWrite),
-    ]),
+    PrepareRole: role(
+      prepareRole,
+      [assumeRole({ AWS: ref('PrepareOperatorArn') }, noExternalId)],
+      [policy('Prepare', preparation)],
+    ),
+    ExecuteRole: role(
+      executeRole,
+      [assumeRole({ AWS: ref('ExecuteOperatorArn') }, noExternalId)],
+      [policy('Execute', execution)],
+    ),
+    FilePublishingRole: role(
+      fileRole,
+      [
+        assumeRole(filePublisherPrincipal, noExternalId),
+        { Effect: 'Allow', Principal: filePublisherPrincipal, Action: 'sts:TagSession' },
+      ],
+      [policy('PublishFiles', assetWrite)],
+    ),
   },
   Outputs: {
     BucketName: { Value: ref('StagingBucket') },
-    BootstrapVersion: { Value: '6' },
+    BootstrapVersion: { Value: BOOTSTRAP_VERSION },
     PrepareRoleArn: { Value: { 'Fn::GetAtt': ['PrepareRole', 'Arn'] } },
     ExecuteRoleArn: { Value: { 'Fn::GetAtt': ['ExecuteRole', 'Arn'] } },
   },
