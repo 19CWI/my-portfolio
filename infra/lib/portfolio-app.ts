@@ -37,6 +37,9 @@ export function definePortfolioApp(
         useLookupRoleForStackOperations: false,
       }),
       description: 'Portfolio SPA (S3 + CloudFront OAC) and Lambda microservices',
+      // Stack-level tag, which CloudFormation propagates; with @aws-cdk/core:explicitStackTags,
+      // Tags.of(app) below only tags resources.
+      tags: { project: 'portfolio' },
       config,
       ...builds,
     },
