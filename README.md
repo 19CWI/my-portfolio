@@ -469,3 +469,9 @@ aws s3 cp s3://<MessagesBucketName>/messages/ ./messages --recursive
   of injected classes (decorator metadata); `no-new` is off in `infra/` (CDK idiom).
 - **pnpm 11** enforces a minimum release age for dependencies and blocks install scripts.
   `allowBuilds` in `pnpm-workspace.yaml` lists the packages that safely ship prebuilt binaries.
+- **CDK feature flags:** every flag `aws-cdk-lib` recommends has a recorded decision in
+  [infra/test/flag-decisions.ts](infra/test/flag-decisions.ts): adopted in a batch, rejected with a
+  reason (`useCdkManagedLogGroup`, `enableAdditionalMetadataCollection`), or set in `cdk.json` before
+  the record existed. Tests pin each batch's exact template change, and a newly recommended flag (for
+  example after an `aws-cdk-lib` upgrade) fails `pnpm check` until it's decided. The batch procedure
+  is in the [flag plan](docs/superpowers/plans/2026-12-02-synth-fixture-and-feature-flags.md).
