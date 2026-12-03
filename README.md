@@ -214,7 +214,7 @@ missing or changed, which also completes a sync that stopped part-way.
    runs `pnpm check`, then a strict `pnpm synth`, before packaging. [Release workflow](.github/workflows/deploy.yml)
 
    ```sh
-   gh workflow run deploy.yml --ref main -f target=production -f origin-stage=signed -f expire-messages=true
+   gh workflow run deploy.yml --ref main -f target=production -f expire-messages=true
    sleep 10   # let the new run register; check `gh run list --workflow deploy.yml` if unsure
    run_id=$(gh run list --workflow deploy.yml --limit 1 --json databaseId -q '.[0].databaseId')
    gh run watch "$run_id" --exit-status
@@ -313,11 +313,8 @@ The `validation` target builds an isolated rehearsal assembly. It uses the `port
 
 ### Contact origin
 
-CloudFront serves the contact API only through the IAM-signed Lambda function URL origin
-(`origin-stage=signed`), with the WAF rate limits in front. The `legacy` and `cutover` stages were
-written to migrate the original HTTP API stack in place. That stack was deleted and recreated at
-`signed` on 2026-12-01 instead, so always build with `signed`. The extra stages are scheduled for
-removal ([roadmap](ROADMAP.md)).
+CloudFront serves the contact API through an IAM-authenticated Lambda function URL. Its origin
+access control signs requests, and AWS WAF rate-limits requests to the contact API.
 
 ### Contact retention
 

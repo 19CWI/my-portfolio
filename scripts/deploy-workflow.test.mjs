@@ -52,11 +52,14 @@ test('CI also runs the frontend tests with a site URL, as the production release
   assert.match(step[1], /^ {10}VITE_SITE_URL: https:\/\/example\.com\s*$/m);
 });
 
-test('the origin stage must be chosen for every release build', () => {
-  const source = workflow('deploy');
-  const input = source.match(/^ {6}origin-stage:\r?\n([\s\S]*?)^ {6}\S/m)[1];
-  assert.match(input, /default: choose/);
-  assert.match(source, /PORTFOLIO_ORIGIN_STAGE" =~ \^\(legacy\|cutover\|signed\)\$/);
+test('release builds have no contact origin stage', () => {
+  const originStage = /origin-stage|PORTFOLIO_ORIGIN_STAGE/;
+  assert.doesNotMatch(workflow('deploy'), originStage);
+  assert.doesNotMatch(read('.env.example'), originStage);
+  const { tasks } = JSON.parse(read('turbo.json'));
+  for (const task of ['@portfolio/infra#synth', '@portfolio/infra#synth:check']) {
+    assert.ok(!tasks[task].env.includes('PORTFOLIO_ORIGIN_STAGE'), task);
+  }
 });
 
 test('pnpm check synthesizes only the check-only target, and CI needs no synth settings', () => {
