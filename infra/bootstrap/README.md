@@ -21,7 +21,8 @@ and asset bucket the application synthesizer expects.
 3. For validation use `PortfolioSecurityValidationToolkit`, `AppStackName=PortfolioSecurityValidationStack`,
    `Qualifier=portval`, separate source principals and test SES identities. Set
    `PORTFOLIO_VALIDATION=true` for synthesis and preparation. Validation uses a distinct asset
-   bucket and CloudFront's default domain.
+   bucket and CloudFront's default domain. For initial creation, pass `AllowWildcardIds=true`
+   with the wildcard IDs required by the rehearsal.
 
 | Parameters                                                                              | Values                                                                                                                                              |
 | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -29,7 +30,8 @@ and asset bucket the application synthesizer expects.
 | `PrepareOperatorArn`, `ExecuteOperatorArn`                                              | Exact IAM role ARNs approved for the two operator sessions.                                                                                         |
 | `SiteBucketPattern`, `MessagesBucketPattern`                                            | `portfoliostack-sitesitebucket*` and `portfoliostack-contactmessagesbucket*` (the stack-specific generated prefixes), or the exact bucket names.    |
 | `OwnerEmail`, `SenderEmail`                                                             | Runtime boundary values, matching the two private release parameters. For address changes, review the toolkit and application change sets together. |
-| `DistributionId`, `OriginRequestPolicyId`, `SiteOacId`, `ContactOacId`, `CertificateId` | `*` until the stack exists (production was created this way). Then narrow them to the physical IDs from the stack resources.                        |
+| `DistributionId`, `OriginRequestPolicyId`, `SiteOacId`, `ContactOacId`, `CertificateId` | Use the physical IDs from the stack resources. Initial creation or a reviewed replacement can use `*` with `AllowWildcardIds=true`.                 |
+| `AllowWildcardIds`                                                                      | Defaults to `false`. Set back to `false` after replacing temporary wildcards with physical IDs.                                                     |
 | `HostedZoneId`, `DomainName`                                                            | The hosted zone and domain in use.                                                                                                                  |
 | `FreezeAssets`                                                                          | Start with `false` to prepare and publish. Set `true` before inspecting and executing.                                                              |
 
@@ -64,6 +66,14 @@ aws cloudformation deploy --stack-name PortfolioToolkit --template-file /tmp/too
 
 Compare the rendered template with `aws cloudformation get-template --stack-name PortfolioToolkit`
 before preparing a release that depends on the change.
+
+### Replacing a CloudFront or ACM resource
+
+Review any change set that adds, removes, or replaces a CloudFront distribution, origin access
+control, origin request policy, or ACM certificate. If provisioning needs access beyond the
+current physical ID, complete a reviewed toolkit update with `AllowWildcardIds=true` and `*`
+for the affected ID before preparing the application change set. After the release, use the
+new physical ID and return `AllowWildcardIds` to `false` through a reviewed toolkit update.
 
 ## Previous deployment path (retired)
 

@@ -35,6 +35,73 @@ test('every template reference names a declared parameter, resource or pseudo pa
   checkReferences(toolkit);
 });
 
+test('production resource IDs cannot be wildcards unless explicitly allowed', () => {
+  const ids = [
+    'DistributionId',
+    'OriginRequestPolicyId',
+    'SiteOacId',
+    'ContactOacId',
+    'CertificateId',
+  ];
+  assert.deepEqual(toolkit.Parameters.AllowWildcardIds, {
+    Type: 'String',
+    AllowedValues: ['true', 'false'],
+    Default: 'false',
+  });
+  const rule = toolkit.Rules.NarrowResourceIds;
+  assert.deepEqual(rule.RuleCondition, { 'Fn::Equals': [{ Ref: 'AllowWildcardIds' }, 'false'] });
+  assert.deepEqual(
+    rule.Assertions.map(({ Assert }) => Assert),
+    ids.map((id) => ({ 'Fn::Not': [{ 'Fn::Equals': [{ Ref: id }, '*'] }] })),
+  );
+  for (const id of ids) assert.ok(!Object.hasOwn(toolkit.Parameters[id], 'Default'), id);
+  assert.deepEqual(
+    toolkit.Rules.SeparateOperators.Assertions.map(({ Assert }) => Assert),
+    [
+      {
+        'Fn::Not': [
+          { 'Fn::Equals': [{ Ref: 'PrepareOperatorArn' }, { Ref: 'ExecuteOperatorArn' }] },
+        ],
+      },
+    ],
+  );
+});
+
+test('CloudFront and ACM management is scoped to the ID parameters', () => {
+  const execution = statements('CloudFormationExecutionRole');
+  const cloudFront = 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:';
+  const distribution = cloudFront + 'distribution/${DistributionId}';
+  for (const [sid, arns] of Object.entries({
+    Distribution: [distribution],
+    OriginRequestPolicy: [cloudFront + 'origin-request-policy/${OriginRequestPolicyId}'],
+    OriginAccessControls: [
+      cloudFront + 'origin-access-control/${SiteOacId}',
+      cloudFront + 'origin-access-control/${ContactOacId}',
+    ],
+    ManageCertificate: [
+      'arn:${AWS::Partition}:acm:${AWS::Region}:${AWS::AccountId}:certificate/${CertificateId}',
+    ],
+  })) {
+    const grant = execution.find((statement) => statement.Sid === sid);
+    assert.deepEqual(
+      [grant.Resource].flat().map((resource) => resource['Fn::Sub']),
+      arns,
+      sid,
+    );
+  }
+  const invalidate = resources.WorkloadBoundary.Properties.PolicyDocument.Statement.find(
+    ({ Action }) => [Action].flat().includes('cloudfront:CreateInvalidation'),
+  );
+  assert.deepEqual(invalidate.Resource, { 'Fn::Sub': distribution });
+  assert.deepEqual(
+    execution
+      .filter(({ Resource }) => [Resource].flat().includes('*'))
+      .map(({ Sid }) => Sid)
+      .toSorted(),
+    ['CreateCloudFrontResources', 'FindLogGroups', 'RequestCertificate'],
+  );
+});
+
 test('separates prepare, execute and file publisher trust and permissions', () => {
   assert.deepEqual(principal('PrepareRole'), { AWS: { Ref: 'PrepareOperatorArn' } });
   assert.deepEqual(principal('ExecuteRole'), { AWS: { Ref: 'ExecuteOperatorArn' } });
