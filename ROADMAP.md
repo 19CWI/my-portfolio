@@ -78,10 +78,10 @@ launch content and post-launch operations.
     `synth:check` (fixture zone and account, `infra/cdk.check.out`, a template marker that releases
     refuse); `pnpm synth` stays strict and the release workflow packages it. The `messageExpiration`
     comment in `infra/lib/config.ts` is tidied.
-17. 📋 **Review and enable recommended CDK feature flags** (82 are unconfigured, per `cdk flags`).
-    All 86 recommended flags are decided in `infra/test/flag-decisions.ts` (84 adopted, 2 rejected);
-    `enablePartitionLiterals` changes the template and is done once its release (Part B of the flag
-    plan) is verified.
+17. ✅ **Review and enable recommended CDK feature flags.** All 86 recommended flags are decided in
+    `infra/test/flag-decisions.ts` (84 adopted, 2 rejected), and a newly recommended flag fails
+    `pnpm check` until it's decided. Released 2026-12-03 (c07e674); the partition-literal template is
+    live with no resource updates.
 18. 📋 **CloudFront standard logs** → S3 with lifecycle (no contact bodies); privacy-friendly analytics
     (Plausible/Umami).
 19. ✅ **Social share image** (`og:image`, `summary_large_image`). Released 2026-12-03 (53deacb).
@@ -185,7 +185,7 @@ A finding closes after its live evidence is recorded (#3).
 - 📋 Lighthouse CI budget in PR checks (#21)
 - ✅ Dark/light theme: follows system, header toggle, persisted, no flash (inline head script)
 - 📋 Content-Security-Policy response header tuned for the app (#14)
-- 📋 Review and enable recommended CDK feature flags (`cdk flags`) (#17)
+- ✅ Review and enable recommended CDK feature flags (`cdk flags`) (#17), released 2026-12-03
 - 📋 Dependabot/Renovate for SHA-pinned actions and npm dependencies (#15)
 - 📋 Narrow the toolkit's wildcard resource IDs; upgrade the custom bootstrap template (#11, #12)
 - 📋 Pre-publication history review, then secret scanning, push protection and a `main` ruleset (#7, #8)

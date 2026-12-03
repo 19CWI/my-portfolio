@@ -143,7 +143,7 @@ When any command (agent or operator) gives output that differs from the step's *
 - Produces (`config.ts`): `export const SYNTH_FIXTURE_CONTEXT = 'portfolio-synth-fixture'`, `export const SYNTH_FIXTURE_HOSTED_ZONE_ID = 'Z0123456789ABCDEFGHIJ'`, `export const SYNTH_FIXTURE_ACCOUNT = '000000000000'`. `PortfolioConfig.synthFixture?: boolean`.
 - Produces (`portfolio-app.ts`): `export function definePortfolioApp(app: App, builds: { siteDistPath: string; contactCodePath: string }): PortfolioStack`. It reads `PORTFOLIO_VALIDATION` and `PORTFOLIO_BOOTSTRAP_QUALIFIER` from `process.env`, and keeps the qualifier check, boundary, synthesizer, stack id and `Tags.of(app).add('project', 'portfolio')` exactly as `bin/app.ts` has them today. It doesn't load `.env` (that stays in `bin/app.ts`).
 
-- [ ] **Step 1: Write the failing tests** in `infra/test/portfolio-app.test.ts`. Use `vi.stubEnv` for `HOSTED_ZONE_ID`, `CDK_DEFAULT_ACCOUNT`, `PORTFOLIO_VALIDATION` and `PORTFOLIO_BOOTSTRAP_QUALIFIER` in each test, with `afterEach(() => vi.unstubAllEnvs())`. The context is `{ portfolio: <cdk.json context.portfolio> }`, read from `resolve(__dirname, '../cdk.json')`, plus each test's extras. Assemble with `app.synth().getStackByName(id)`.
+- [x] **Step 1: Write the failing tests** in `infra/test/portfolio-app.test.ts`. Use `vi.stubEnv` for `HOSTED_ZONE_ID`, `CDK_DEFAULT_ACCOUNT`, `PORTFOLIO_VALIDATION` and `PORTFOLIO_BOOTSTRAP_QUALIFIER` in each test, with `afterEach(() => vi.unstubAllEnvs())`. The context is `{ portfolio: <cdk.json context.portfolio> }`, read from `resolve(__dirname, '../cdk.json')`, plus each test's extras. Assemble with `app.synth().getStackByName(id)`.
   - `it('synthesizes the production stack through the toolkit roles with the project tag')`: `HOSTED_ZONE_ID=ZREALZONE0000000000`, `CDK_DEFAULT_ACCOUNT=123456789012`. Expect `artifact.assumeRoleArn` to be `'arn:${AWS::Partition}:iam::123456789012:role/portfolio-portfolio-prepare-us-east-1'`, `artifact.tags` to equal `{ project: 'portfolio' }`, `artifact.environment` to be `'aws://123456789012/us-east-1'`, and `artifact.template.Metadata?.PortfolioSynthFixture` to be undefined.
   - `it('still requires a hosted zone ID without the check-only context')`: `HOSTED_ZONE_ID=''`. Expect `definePortfolioApp` to throw `/hostedZoneId is required/`.
   - `it('fills a missing hosted zone ID and marks the template in check-only synth')`: context `'portfolio-synth-fixture': 'true'`, `HOSTED_ZONE_ID=''`. Expect `loadConfig(app).domain?.hostedZoneId` to be `SYNTH_FIXTURE_HOSTED_ZONE_ID` and `template.Metadata.PortfolioSynthFixture` to be `true`. The `AWS::Route53::RecordSet` `HostedZoneId` is `'Z0123456789ABCDEFGHIJ'`.
@@ -152,27 +152,27 @@ When any command (agent or operator) gives output that differs from the step's *
   - `it('treats only true as the check-only switch')`: context value `'false'`, then `'yes'`, with `HOSTED_ZONE_ID=''`. Both throw `/hostedZoneId is required/`.
   - `it('builds the isolated validation stack with the portval qualifier')`: `PORTFOLIO_VALIDATION=true`, no zone. Expect stack id `PortfolioSecurityValidationStack`, no `AWS::Route53::RecordSet`, and `assumeRoleArn` ending in `role/portfolio-portval-prepare-us-east-1`.
 
-- [ ] **Step 2: Run them and see them fail**
+- [x] **Step 2: Run them and see them fail**
 
 Run: `pnpm --filter @portfolio/infra exec vitest run test/portfolio-app.test.ts`
 Expected: FAIL, cannot resolve `../lib/portfolio-app`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
   - `config.ts`: `synthFixture = [true, 'true'].includes(app.node.tryGetContext(SYNTH_FIXTURE_CONTEXT))`. `account: synthFixture ? SYNTH_FIXTURE_ACCOUNT : env.CDK_DEFAULT_ACCOUNT`. `hostedZoneId: env.HOSTED_ZONE_ID || ctx.domain.hostedZoneId || (synthFixture ? SYNTH_FIXTURE_HOSTED_ZONE_ID : '')`. Return `synthFixture`. Replace the two conflicting JSDoc blocks on `messageExpiration` (lines 23–24) with one: `/** Expire contact messages under messages/ after 180 days and noncurrent versions after 7 (default on; PORTFOLIO_MESSAGE_EXPIRATION=false keeps them). */`. Document the three constants: "check-only synth (`pnpm check`); never in a release, see verifyRelease".
   - `portfolio-stack.ts`: when `config.synthFixture`, set `this.templateOptions.metadata = { ...this.templateOptions.metadata, PortfolioSynthFixture: true }`.
   - `portfolio-app.ts` and `bin/app.ts` as in Interfaces. `bin/app.ts` keeps the `.env` load, the `repoRoot` paths and the missing-build error, then calls `definePortfolioApp(app, { siteDistPath, contactCodePath })`.
 
-- [ ] **Step 4: Run them and see them pass**
+- [x] **Step 4: Run them and see them pass**
 
 Run: `pnpm --filter @portfolio/infra test`
 Expected: PASS, 44 tests (37 + 7).
 
-- [ ] **Step 5: The strict synth still works (local)**
+- [x] **Step 5: The strict synth still works (local)**
 
 Run: `HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ CDK_DEFAULT_ACCOUNT=000000000000 pnpm synth`
 Expected: success, with no `PortfolioSynthFixture` in `infra/cdk.out/PortfolioStack.template.json`. Byte equality with `main`'s template is checked in Task 3 Step 4, once the diff tool exists.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add infra/lib/portfolio-app.ts infra/bin/app.ts infra/lib/config.ts infra/lib/portfolio-stack.ts infra/test/portfolio-app.test.ts
@@ -198,19 +198,19 @@ git commit -m "refactor(infra): define the app in lib and add a check-only synth
 - Consumes: Task 1's context key, fixture zone and marker.
 - Produces: `verifyRelease` throws `Error('Release assembly was synthesized by the check-only fixture target.')` when `template.Metadata?.PortfolioSynthFixture` is truthy or the serialized template contains `Z0123456789ABCDEFGHIJ`. Keep the constant in the script with a comment pointing at `SYNTH_FIXTURE_HOSTED_ZONE_ID`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `deploy-assembly.test.mjs`, `test('refuses assemblies synthesized by the check-only fixture target')`: build `fixture(t)`, overwrite `source/stack.template.json` with `{ Metadata: { PortfolioSynthFixture: true }, Resources: {} }`, `createRelease`, then `assert.throws(() => verifyRelease(release, expected), /check-only fixture/)`. Repeat with a fresh fixture whose template is `{ Resources: { R: { Type: 'AWS::Route53::RecordSet', Properties: { HostedZoneId: 'Z0123456789ABCDEFGHIJ' } } } }`.
   - `deploy-workflow.test.mjs`, `test('pnpm check synthesizes only the check-only target, and CI needs no synth settings')`: the root `package.json` `scripts.check` matches `/\bsynth:check\b/` and doesn't match `/\bsynth(?!:)\b/`. `infra/package.json` `scripts['synth:check']` contains `--context portfolio-synth-fixture=true` and `--output cdk.check.out`. `scripts.synth` doesn't match `/fixture/`. `ci.yml` doesn't match `/HOSTED_ZONE_ID|CDK_DEFAULT_ACCOUNT/`.
   - `deploy-workflow.test.mjs`, `test('release builds package a strict synth, never check-only output')`: in `deploy.yml`, `indexOf('run: pnpm check') < indexOf('run: pnpm synth\n')` (allow `\r\n`) `< indexOf('release-assembly.mjs create infra/cdk.out')`, and the source doesn't match `/synth-fixture|synth:check|cdk\.check\.out/`.
 
-- [ ] **Step 2: Run them and see them fail**
+- [x] **Step 2: Run them and see them fail**
 
 Run: `pnpm test:tools`
 Expected: the three new tests FAIL, and the other 63 pass.
 
-- [ ] **Step 3: Implement** the file changes listed above. README: `pnpm synth` "Strict synth to `infra/cdk.out` (the release input); needs `HOSTED_ZONE_ID` when a domain is configured". `pnpm check` "… synth via `synth:check`: fixture zone and account, output `infra/cdk.check.out`; releases refuse it". `.env.example`: `# Needed by pnpm synth for the custom domain. pnpm check uses a fixture when empty.`
+- [x] **Step 3: Implement** the file changes listed above. README: `pnpm synth` "Strict synth to `infra/cdk.out` (the release input); needs `HOSTED_ZONE_ID` when a domain is configured". `pnpm check` "… synth via `synth:check`: fixture zone and account, output `infra/cdk.check.out`; releases refuse it". `.env.example`: `# Needed by pnpm synth for the custom domain. pnpm check uses a fixture when empty.`
 
-- [ ] **Step 4: Run them and see them pass, then the settings-free check**
+- [x] **Step 4: Run them and see them pass, then the settings-free check**
 
 ```sh
 pnpm test:tools                                                   # 66 pass
@@ -223,7 +223,7 @@ grep -c PortfolioSynthFixture infra/cdk.out/PortfolioStack.template.json        
 
 Known failure: if Turbo replays a cached `synth:check` that is missing `cdk.check.out`, the `outputs` glob is wrong. Fix `turbo.json`, don't add `--force` to scripts.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add infra/package.json turbo.json package.json .gitignore .prettierignore .oxlintrc.json .github/workflows/ci.yml .github/workflows/deploy.yml scripts/release-assembly.mjs scripts/deploy-assembly.test.mjs scripts/deploy-workflow.test.mjs README.md .env.example ROADMAP.md
@@ -244,7 +244,7 @@ git commit -m "build: run a settings-free check-only synth and keep release synt
 - Produces (`test/flag-decisions.ts`): `export type FlagBatch = 'core' | 'used-modules' | 'unused-modules' | 'partition-literals'`. `export const FLAG_BATCHES: Record<FlagBatch, string[]>` (all empty in this task). `export const REJECTED_FLAGS: Record<string, { value: false; reason: string }>` (empty). `export const EXPECTED_CHANGES: Record<FlagBatch | 'rejected', string[]>` (all `[]`). `export function decidedValue(flag: string): unknown` returns `REJECTED_FLAGS[flag].value` or `CURRENTLY_RECOMMENDED_FLAGS[flag]`.
 - Produces (`feature-flags.test.ts`): `synthPortfolio(context: Record<string, unknown>, validation: boolean): { template: unknown; tags: Record<string, string> }`. It uses `definePortfolioApp(new App({ context: { ...context, 'portfolio-synth-fixture': 'true' }, analyticsReporting: true }), fakeBuilds())` (`fakeBuilds` imported from `./support`), with `vi.stubEnv('PORTFOLIO_VALIDATION', String(validation))`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `template-diff.test.ts`: `it('reports added, removed and changed paths')` with `{a:1,b:{c:2}}` → `{b:{c:3},d:4}` gives `['- /a', '~ /b/c', '+ /d']`. `it('treats arrays as whole values')`: `{s:[1,2]}` → `{s:[2,1]}` gives `['~ /s']`. `it('escapes keys as JSON Pointer')`: key `'@aws-cdk/core:x'` gives the path `/@aws-cdk~1core:x`. `it('returns nothing for equal documents')`.
   - `feature-flags.test.ts`. Use `cdkContext`, the parsed `infra/cdk.json` `context`.
     - `it('decides each flag at most once, and only flags aws-cdk-lib recommends')`: the batch lists and the `REJECTED_FLAGS` keys don't overlap, and each is a key of `CURRENTLY_RECOMMENDED_FLAGS`.
@@ -253,14 +253,14 @@ git commit -m "build: run a settings-free check-only synth and keep release synt
     - `it.each` over every `FlagBatch` plus `'rejected'`, × `[false, true]` validation: `'%s batch changes the template exactly as reviewed (validation=%s)'`. `formatChange` over `templateDiff(synthPortfolio(withoutBatch, v).template, synthPortfolio(cdkContext, v).template)` equals `EXPECTED_CHANGES[batch]`, where `withoutBatch` is `cdkContext` minus the batch's keys.
     - `it('keeps the project tag on the stack')`: `tags` equals `{ project: 'portfolio' }` in both configs.
 
-- [ ] **Step 2: Run them and see them fail**
+- [x] **Step 2: Run them and see them fail**
 
 Run: `pnpm --filter @portfolio/infra exec vitest run test/template-diff.test.ts test/feature-flags.test.ts`
 Expected: FAIL, cannot resolve `../scripts/template-diff`.
 
-- [ ] **Step 3: Implement** the three modules as in Interfaces.
+- [x] **Step 3: Implement** the three modules as in Interfaces.
 
-- [ ] **Step 4: Run them and see them pass, then the refactor parity check from Task 1**
+- [x] **Step 4: Run them and see them pass, then the refactor parity check from Task 1**
 
 Run: `pnpm --filter @portfolio/infra test`
 Expected: PASS (44 from Task 1, plus 4 diff tests and the harness tests).
@@ -268,7 +268,7 @@ Expected: PASS (44 from Task 1, plus 4 diff tests and the harness tests).
 The parity check: `git diff main --stat -- infra/cdk.json` is empty at this point. Compare the strict template from `main`'s build with this branch's. To get `main`'s template, synthesize it once in a temporary detached worktree in the scratch directory (`git worktree add --detach "$TMPDIR/main-wt" main && (cd "$TMPDIR/main-wt" && pnpm install --frozen-lockfile --prefer-offline && pnpm build && cd infra && HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ CDK_DEFAULT_ACCOUNT=000000000000 npx cdk synth --quiet)`). `--detach` because the main checkout has `main` checked out; `npx cdk synth` after a clean `pnpm build` because Turbo can replay a stale cached `cdk.out` when `frontend/dist` has leftover files. Run the same `npx cdk synth --quiet` in this branch's `infra/` after a clean `pnpm build`, then `pnpm --filter @portfolio/infra exec tsx scripts/template-diff.ts "$TMPDIR/main-wt/infra/cdk.out/PortfolioStack.template.json" "$PWD/infra/cdk.out/PortfolioStack.template.json"`.
 Expected: `No changes.` Remove the temporary worktree afterwards with `git worktree remove --force "$TMPDIR/main-wt"` (it has untracked builds).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add infra/scripts/template-diff.ts infra/test/template-diff.test.ts infra/test/flag-decisions.ts infra/test/feature-flags.test.ts infra/tsconfig.json
@@ -372,8 +372,11 @@ aws cloudformation describe-stacks --stack-name PortfolioStack --profile admin -
 aws cloudformation describe-stacks --stack-name PortfolioToolkit --profile admin --region us-east-1 \
   --query "Stacks[0].Parameters[?ParameterKey=='FreezeAssets'].ParameterValue" --output text
 for t in AWS::IAM::Role AWS::IAM::Policy AWS::SNS::TopicPolicy; do
-  aws cloudformation describe-type --type RESOURCE --type-name "$t" --profile admin --region us-east-1 --query Schema --output text \
-    | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(process.argv[1],JSON.stringify(j.handlers?.update?.permissions??null))})" "$t"
+  f="schema-${t//::/-}.json"   # a file, not a pipe: Git Bash's winpty node alias can't read stdin
+  aws cloudformation describe-type --type RESOURCE --type-name "$t" --profile admin --region us-east-1 \
+    --query Schema --output text > "$f"
+  node.exe -e "const j=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));console.log(process.argv[2],JSON.stringify(j.handlers?.update?.permissions??null))" "$f" "$t"
+  rm -f "$f"
 done
 ```
 
@@ -455,9 +458,12 @@ The agent then asks the operator for GO.
 **Operator commands** (admin). These use the live toolkit template, so a `toolkit.mjs` change on `main` that isn't deployed yet (#11–#13) can't ride along:
 
 ```sh
+f="$release_dir/toolkit-live.json"   # $TMPDIR is usually unset in Git Bash
 aws cloudformation get-template --stack-name PortfolioToolkit --profile admin --region us-east-1 \
-  --query TemplateBody --output json > "$TMPDIR/toolkit-live.json"
-aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$TMPDIR/toolkit-live.json" \
+  --query TemplateBody --output json > "$f"
+# get-template pretty-prints (> 51,200 bytes, too big to deploy inline); minify first
+node.exe -e "const fs=require('fs');const p=process.argv[1];fs.writeFileSync(p,JSON.stringify(JSON.parse(fs.readFileSync(p,'utf8'))))" "$f"
+aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$f" \
   --capabilities CAPABILITY_NAMED_IAM --parameter-overrides FreezeAssets=true --profile admin --region us-east-1
 AWS_PROFILE=admin pnpm release:verify "$release_dir" "$commit" "$run_id" "$assembly_sha256" "$change_set_arn"; echo "exit=$?"
 ```
@@ -509,13 +515,24 @@ Then run the README › Releasing step 4 checks (`curl` the site, the IAM-only f
 ### B7: Reopen publication (admin)
 
 ```sh
-aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$TMPDIR/toolkit-live.json" \
+aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$release_dir/toolkit-live.json" \
   --capabilities CAPABILITY_NAMED_IAM --parameter-overrides FreezeAssets=false --profile admin --region us-east-1
 ```
 
 **Paste:** the output. **Agent check:** `Successfully created/updated stack - PortfolioToolkit`. Then record the run ID, commit, assembly SHA-256 and change-set ARN in the PR or ROADMAP #17 entry, and mark #17 ✅.
 
-**Rollback after a successful execute:** if B6 fails, follow protocol step 6 (revert the flag via a PR) and repeat B1–B7. The expected B3 rows are then the same four, in reverse.
+**Rollback after a successful execute:** if B6 fails, follow protocol step 6 (revert the flag via a PR) and repeat B1–B7. As the release showed, CloudFormation reports no rows for the partition-literal properties in either direction.
+
+### Part B evidence (2026-12-03, recorded by the orchestrator)
+
+- **B0:** `PortfolioStack` `UPDATE_COMPLETE` (last updated by the media release), `FreezeAssets=false`. Update-handler actions: `AWS::IAM::Role` lists `UpdateRole`, `UpdateRoleDescription` and `DeleteRolePermissionsBoundary`, which the execution policy doesn't grant; none applies to an identical boundary with unchanged description and session duration. `AWS::IAM::Policy` needs only `PutRolePolicy`/`DeleteRolePolicy` (granted); `AWS::SNS::TopicPolicy` needs `sns:SetTopicAttributes` (granted by `AlarmTopic`). The Git Bash `node` alias (winpty) can't read a pipe; the working form saves each schema to a file and calls `node.exe`.
+- **B1:** run `47205574546`, commit `c07e674adf4de370d26d9950c4a5771f1ca7ea69`, assembly SHA-256 `9c4e32e04f3f39a24848474146484bd3badca1151fc0303226dc747372d361b9`; `PortfolioSynthFixture` count `0`. First release built by `pnpm check` then strict `pnpm synth`.
+- **B2:** `exit=0`; change set `arn:aws:cloudformation:us-east-1:<account>:changeSet/portfolio-c07e674adf4d-47205574546-a8090149/2e60fb60-1c6a-4b1d-8529-0becfd86f385`. Only the two site assets and the template were published.
+- **B3 (deviation, accepted):** the change set had **two** rows, `Modify Custom::CDKBucketDeployment` `SiteDeployShell…` and `SiteDeployStatic…` (Conditional, `SourceObjectKeys` only), and **none** of the four partition-literal rows. The release template did contain the literal ARNs at all four paths. CloudFormation resolves static pseudo-parameters (`AWS::Partition`) before comparing (`"Evaluation":"Static"`), so a value-identical rewrite is not a change: executing stores the new template and makes no IAM or SNS call. The owner accepted the two-row change set as a strict subset of the approved six.
+- **B4:** the first freeze attempt failed with `Templates with a size greater than 51,200 bytes must be deployed via an S3 Bucket` (`get-template` pretty-prints); `release:verify` correctly refused ("asset freeze is not in effect"). Minified to 22,148 bytes, the toolkit update succeeded and verify printed "Verified 6 frozen objects … and 6 change-set asset references". B4 and B7 now minify.
+- **B5:** executed the reviewed ARN; the table matched B3; `stack-update-complete`.
+- **B6:** both roles' boundary `arn:aws:iam::<account>:policy/portfolio-portfolio-workload-boundary`; topic policy `aws:SourceArn` `arn:aws:cloudwatch:us-east-1:<account>:alarm:PortfolioStack-*`; the stored stack template has the literal boundary ARN twice (flag adopted); `/` → `200 https://iwamototech.ca/about`; `<meta name="author" content="Christopher Iwamoto"/>` live (PR #8); function URL `403`; one contact message → one owner email.
+- **B7:** `FreezeAssets=false`. ROADMAP #17 ✅.
 
 ---
 
