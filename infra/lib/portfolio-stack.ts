@@ -7,14 +7,15 @@ import { Certificate, CertificateValidation } from 'aws-cdk-lib/aws-certificatem
 import {
   AaaaRecord,
   ARecord,
-  HostedZone,
-  type IHostedZone,
+  type IPublicHostedZone,
+  PublicHostedZone,
   RecordTarget,
 } from 'aws-cdk-lib/aws-route53';
 import { CloudFrontTarget } from 'aws-cdk-lib/aws-route53-targets';
 import type { Construct } from 'constructs';
 import type { PortfolioConfig } from './config';
 import { ContactService } from './constructs/contact-service';
+import { MailDomain } from './constructs/mail-domain';
 import { OperationalAlarms } from './constructs/operational-alarms';
 import { ServicesApi } from './constructs/services-api';
 import { StaticSite } from './constructs/static-site';
@@ -62,7 +63,7 @@ export class PortfolioStack extends Stack {
     // --- Optional custom domain (Route 53 + ACM, DNS-validated) -----------------------------
     let domainNames: string[] | undefined;
     let certificate: Certificate | undefined;
-    let zone: IHostedZone | undefined;
+    let zone: IPublicHostedZone | undefined;
     if (config.domain) {
       if (this.region !== 'us-east-1') {
         throw new Error('CloudFront certificates must be in us-east-1; deploy this stack there.');
@@ -73,7 +74,7 @@ export class PortfolioStack extends Stack {
           'domain.hostedZoneId is required: set it in cdk.json or the HOSTED_ZONE_ID env var.',
         );
       }
-      zone = HostedZone.fromHostedZoneAttributes(this, 'Zone', {
+      zone = PublicHostedZone.fromPublicHostedZoneAttributes(this, 'Zone', {
         hostedZoneId: hostedZoneId.replace(/^\/hostedzone\//, ''),
         zoneName: hostedZoneName,
       });
@@ -83,6 +84,8 @@ export class PortfolioStack extends Stack {
         subjectAlternativeNames: domainNames.slice(1),
         validation: CertificateValidation.fromDns(zone),
       });
+      // The SES domain identity (imported from the console) and its DKIM, MAIL FROM and DMARC records.
+      new MailDomain(this, 'Mail', { zone });
     }
 
     // --- Static site ------------------------------------------------------------------------

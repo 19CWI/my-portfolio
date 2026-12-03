@@ -1,7 +1,7 @@
 import { App } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { loadConfig } from '../lib/config';
+import { loadConfig, type PortfolioConfig } from '../lib/config';
 import { findPrerenderedRoutes, spaRewriteCode } from '../lib/constructs/static-site';
 import { PortfolioStack } from '../lib/portfolio-stack';
 import { config, fakeBuilds } from './support';
@@ -378,6 +378,21 @@ describe('PortfolioStack', () => {
       Name: stackName + '-contact-mail',
     });
     expect((stackName + '-contact-mail').length).toBeLessThanOrEqual(64);
+    // Without a custom domain the stack writes no DNS records.
+    expect(named.findResources('AWS::Route53::RecordSet')).toEqual({});
+  });
+
+  it('creates no domain identity without a custom domain', () => {
+    const identities = template.findResources('AWS::SES::EmailIdentity');
+    expect(Object.keys(identities).toSorted()).toEqual([
+      expect.stringMatching(/^ContactOwnerIdentity/),
+      expect.stringMatching(/^ContactSenderIdentity/),
+    ]);
+    expect(
+      template.findResources('AWS::SES::EmailIdentity', {
+        Properties: { EmailIdentity: 'example.com' },
+      }),
+    ).toEqual({});
   });
 
   it.each(['legacy', 'cutover'] as const)('preserves the original API during %s', (originStage) => {
@@ -411,6 +426,104 @@ describe('PortfolioStack', () => {
         ],
       },
     });
+  });
+});
+
+const domainConfig: PortfolioConfig = {
+  ...config,
+  domain: {
+    domainName: 'example.com',
+    hostedZoneName: 'example.com',
+    hostedZoneId: 'Z0123456789ABCDEFGHIJ',
+    includeWww: true,
+  },
+};
+
+describe('PortfolioStack with a custom domain', () => {
+  let template: Template;
+
+  beforeAll(() => {
+    const stack = new PortfolioStack(new App(), 'TestStack', {
+      env: { account: config.account, region: config.region },
+      config: domainConfig,
+      ...fakeBuilds(),
+    });
+    template = Template.fromStack(stack);
+  });
+
+  it('keeps the certificate and alias records unchanged', () => {
+    // Captured from the template before the mail domain existed: a Replacement here would
+    // re-validate the CloudFront certificate or rewrite the site's alias records.
+    const zoneId = 'Z0123456789ABCDEFGHIJ';
+    expect(template.findResources('AWS::CertificateManager::Certificate')).toEqual({
+      Certificate4E7ABB08: expect.objectContaining({
+        Properties: {
+          DomainName: 'example.com',
+          DomainValidationOptions: [
+            { DomainName: 'example.com', HostedZoneId: zoneId },
+            { DomainName: 'www.example.com', HostedZoneId: zoneId },
+          ],
+          SubjectAlternativeNames: ['www.example.com'],
+          Tags: [{ Key: 'Name', Value: 'TestStack/Certificate' }],
+          ValidationMethod: 'DNS',
+        },
+      }),
+    });
+    const aliasTarget = {
+      DNSName: { 'Fn::GetAtt': ['SiteDistribution390DED28', 'DomainName'] },
+      HostedZoneId: {
+        'Fn::FindInMap': [
+          'AWSCloudFrontPartitionHostedZoneIdMap',
+          { Ref: 'AWS::Partition' },
+          'zoneId',
+        ],
+      },
+    };
+    const aliases = {
+      AliasA040FEB8BA: ['example.com.', 'A'],
+      AliasAAAA0089C2F1D: ['example.com.', 'AAAA'],
+      AliasA189FE2762: ['www.example.com.', 'A'],
+      AliasAAAA1509A1B0A: ['www.example.com.', 'AAAA'],
+    };
+    const records = template.findResources('AWS::Route53::RecordSet');
+    for (const [id, [Name, Type]] of Object.entries(aliases)) {
+      expect(records[id]?.Properties).toEqual({
+        AliasTarget: aliasTarget,
+        HostedZoneId: zoneId,
+        Name,
+        Type,
+      });
+    }
+  });
+
+  it('keeps the mail logical IDs the import and the records release depend on', () => {
+    // The import change set (plan Part B) and the records release name these IDs.
+    expect(Object.keys(template.findResources('AWS::SES::EmailIdentity')).toSorted()).toEqual([
+      expect.stringMatching(/^ContactOwnerIdentity/),
+      expect.stringMatching(/^ContactSenderIdentity/),
+      'MailIdentity4EC7C521',
+    ]);
+    template.hasResource('AWS::SES::EmailIdentity', {
+      Properties: Match.objectLike({ EmailIdentity: 'example.com' }),
+      DeletionPolicy: 'Retain',
+    });
+    expect(
+      Object.keys(
+        template.findResources('AWS::SES::EmailIdentity', {
+          Properties: { EmailIdentity: 'example.com' },
+        }),
+      ),
+    ).toEqual(['MailIdentity4EC7C521']);
+    const records = Object.keys(template.findResources('AWS::Route53::RecordSet'));
+    expect(records.filter((id) => !id.startsWith('Alias')).toSorted()).toEqual([
+      'MailDmarc4B2A0B50',
+      'MailIdentityDkimDnsToken14AE1C4D7',
+      'MailIdentityDkimDnsToken2EF36ED52',
+      'MailIdentityDkimDnsToken370B9A5DC',
+      'MailIdentityMailFromMxRecord50681DC6',
+      'MailIdentityMailFromTxtRecord65318810',
+    ]);
+    expect(records).toHaveLength(4 + 6);
   });
 });
 
