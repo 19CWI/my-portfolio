@@ -102,6 +102,13 @@ const alarmPolicy = JSON.parse(
 );
 
 const idPattern = '[A-Za-z0-9-]+|\\*';
+const scopedResourceIds = [
+  'DistributionId',
+  'OriginRequestPolicyId',
+  'SiteOacId',
+  'ContactOacId',
+  'CertificateId',
+];
 const operator = stringParameter('arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+');
 const email = { ...stringParameter('[^@\\s*?]+@[^@\\s*?]+'), NoEcho: true };
 const grantFileRole = { 'Fn::GetAtt': ['PrepareRole', 'Arn'] };
@@ -128,12 +135,13 @@ export const toolkit = {
     MessagesBucketPattern: stringParameter('[a-z0-9][a-z0-9-]+-contactmessagesbucket[a-z0-9*-]+'),
     OwnerEmail: email,
     SenderEmail: email,
-    // Newly allocated resource IDs may require '*' for an isolated initial rehearsal.
+    // Initial creation or a reviewed replacement may use '*' with AllowWildcardIds=true.
     DistributionId: stringParameter(idPattern),
     OriginRequestPolicyId: stringParameter(idPattern),
     SiteOacId: stringParameter(idPattern),
     ContactOacId: stringParameter(idPattern),
     CertificateId: stringParameter(idPattern),
+    AllowWildcardIds: { Type: 'String', AllowedValues: ['true', 'false'], Default: 'false' },
     HostedZoneId: stringParameter('[A-Z0-9]+', 'UNUSED'),
     DomainName: stringParameter('[a-z0-9][a-z0-9.-]+', 'unused.invalid'),
     FreezeAssets: { Type: 'String', AllowedValues: ['true', 'false'], Default: 'false' },
@@ -148,6 +156,13 @@ export const toolkit = {
           AssertDescription: 'Choose separate operator principals for preparation and execution.',
         },
       ],
+    },
+    NarrowResourceIds: {
+      RuleCondition: { 'Fn::Equals': [ref('AllowWildcardIds'), 'false'] },
+      Assertions: scopedResourceIds.map((id) => ({
+        Assert: { 'Fn::Not': [{ 'Fn::Equals': [ref(id), '*'] }] },
+        AssertDescription: `${id} must be the physical ID from PortfolioStack. Set AllowWildcardIds=true for initial creation or a reviewed replacement.`,
+      })),
     },
   },
   Conditions: { AssetsFrozen: { 'Fn::Equals': [ref('FreezeAssets'), 'true'] } },
