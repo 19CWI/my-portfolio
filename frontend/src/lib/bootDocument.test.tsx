@@ -34,7 +34,7 @@ describe('contact isolation decided from the document as it booted', () => {
 
     const load = vi.spyOn(documentNavigation, 'loadDocument').mockImplementation(() => {});
     renderRoute('/CONTACT');
-    await waitFor(() => expect(load).toHaveBeenCalledWith('/contact'));
+    await waitFor(() => expect(load).toHaveBeenCalledWith('/contact?isolated=1'));
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /send/i })).not.toBeInTheDocument();
   });
@@ -47,4 +47,52 @@ describe('contact isolation decided from the document as it booted', () => {
     expect((await screen.findAllByRole('textbox')).length).toBeGreaterThan(0);
     expect(load).not.toHaveBeenCalled();
   });
+});
+
+describe('contact isolation reloads at most once', () => {
+  afterEach(() => {
+    document.querySelectorAll('script[src]').forEach((script) => script.remove());
+    vi.unstubAllEnvs();
+  });
+
+  it('reloads with the marker on the first boot with the beacon', async () => {
+    addBeacon();
+    const { documentNavigation, renderRoute } = await boot();
+    const load = vi.spyOn(documentNavigation, 'loadDocument').mockImplementation(() => {});
+    renderRoute('/contact');
+    await waitFor(() => expect(load).toHaveBeenCalledWith('/contact?isolated=1'));
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+  });
+
+  it('stops after one reload when the marked document still has the beacon', async () => {
+    addBeacon();
+    const { documentNavigation, renderRoute } = await boot();
+    const load = vi.spyOn(documentNavigation, 'loadDocument').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    renderRoute('/contact?isolated=1');
+    expect(await screen.findByText(/couldn.t be isolated/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /open the contact form/i })).toHaveAttribute(
+      'href',
+      '/contact',
+    );
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(load).not.toHaveBeenCalled();
+    await waitFor(() => expect(warn).toHaveBeenCalledTimes(1));
+  });
+
+  it.each(['/contact', '/contact?isolated=1'])(
+    'renders the form at %s in a document that booted without the beacon',
+    async (url) => {
+      vi.stubEnv('VITE_SITE_URL', 'https://site.invalid');
+      const { documentNavigation, renderRoute } = await boot();
+      const load = vi.spyOn(documentNavigation, 'loadDocument').mockImplementation(() => {});
+      renderRoute(url);
+      expect((await screen.findAllByRole('textbox')).length).toBeGreaterThan(0);
+      expect(load).not.toHaveBeenCalled();
+      // The marker never reaches the canonical link.
+      const canonical = document.head.querySelector('link[rel="canonical"]');
+      expect(canonical).toHaveAttribute('href', 'https://site.invalid/contact');
+    },
+  );
 });
