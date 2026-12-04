@@ -24,6 +24,42 @@ Answer these before Task 2 (Q1, Q7), Task 6 (Q2, Q3) and Part C (Q4, Q5). The pl
 | Q6  | Privacy notice                    | Add one sentence to the site later (footer or Contact page): "Cookie-free analytics (Umami). Server logs keep no IP addresses and expire after 30 days." Out of scope here; track it with #19-#21 content work.                                                                                                                                                                                                        | None, since nothing identifying is stored.                                                                                                                                                                                                                                                                                                                       |
 | Q7  | Umami Cloud data region           | EU if the signup offers a choice (umami.is: "servers are located in the US and EU"). The region decides the script origin, so paste the exact snippet in Task 0 Step 6.                                                                                                                                                                                                                                                | US.                                                                                                                                                                                                                                                                                                                                                              |
 
+### Decisions (2026-12-04, owner; recorded by the orchestrator)
+
+1. **Q1: Cloudflare Web Analytics (free), not Umami.** No database or server on our side. It works
+   without proxying through Cloudflare ("free, privacy-first analytics for your website without
+   changing your DNS or using Cloudflare's proxy", developers.cloudflare.com/web-analytics/about), set up
+   as a "site not proxied through Cloudflare" with a manually embedded snippet (automatic injection
+   needs the orange-clouded proxy). Facts from the current docs (read 2026-12-04;
+   developers.cloudflare.com/web-analytics/ get-started, faq, limits, get-started/web-analytics-spa,
+   data-metrics/data-origin-and-collection) that change the plan:
+   - **Snippet:** one external module script, no inline code:
+     `<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "<site token>"}'></script>`.
+     The token is public (it ships in every page), so it can live in a repository variable.
+   - **CSP:** the script and the beacon use **different origins**. `script-src` needs
+     `https://static.cloudflareinsights.com` (the FAQ shows the full `/beacon.min.js` path; a query
+     string would have to be included too, so use the `data-cf-beacon` form, not `?token=`), and
+     `connect-src` needs `https://cloudflareinsights.com` (beacons `POST` to `/cdn-cgi/rum` for sites
+     not proxied). The plan's single `analyticsOrigins` list becomes separate script and connect
+     allowlists.
+   - **No SRI:** "there is no current way to safely apply an `integrity` attribute because we do not
+     support version-pinning our beacon script". Accepted: the CSP pins the origin, not the bytes.
+   - **SPA:** route changes are tracked automatically (Soft Navigations, Navigation API or patched
+     `pushState`/`popstate`); keep the default.
+   - **Referrer:** the beacon needs the `Referer` (moving to `Origin`) header; the site's
+     `strict-origin-when-cross-origin` sends the origin cross-site, which is enough.
+   - **Limits:** 10 non-proxied sites per account (soft), no custom events, unsampled for 7 days then
+     about 10%, 6 months of dashboard history, query strings never logged. Rules are proxied-only.
+   - **Privacy:** "does not collect or use your visitors' personal data"; the docs are silent on
+     cookies, storage, IP handling and Do Not Track. There's no `data-do-not-track` option, so that
+     attribute is dropped, and the Q6 notice must not claim more than the docs say.
+2. **Q7 (data region): moot.** Cloudflare offers no region choice for Web Analytics.
+3. **D3 (hosts counted): moot.** Cloudflare accepts beacons by hostname postfix ("if you set up
+   analytics for `example.com`, we will allow analytics from `www.example.com` …"), so one site for
+   `iwamototech.ca` counts the apex and `www`; `*.cloudfront.net` and local previews don't match and
+   aren't counted. There's no `data-domains` equivalent, so that attribute is dropped. (The postfix
+   match also accepts look-alike hosts such as `fooiwamototech.ca`; noise only, accepted.)
+
 ## Design decisions
 
 | Decision                | Choice                                                                                                                                                                                                                                                                                                                                                              | Why                                                                                                                                                                                                                                                                                                                                                                                   |
