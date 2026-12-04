@@ -214,7 +214,7 @@ missing or changed, which also completes a sync that stopped part-way.
    runs `pnpm check`, then a strict `pnpm synth`, before packaging. [Release workflow](.github/workflows/deploy.yml)
 
    ```sh
-   gh workflow run deploy.yml --ref main -f target=production -f origin-stage=signed -f expire-messages=true
+   gh workflow run deploy.yml --ref main -f target=production -f expire-messages=true
    sleep 10   # let the new run register; check `gh run list --workflow deploy.yml` if unsure
    run_id=$(gh run list --workflow deploy.yml --limit 1 --json databaseId -q '.[0].databaseId')
    gh run watch "$run_id" --exit-status
@@ -301,8 +301,9 @@ Releases don't touch it.
 | Symptom                                                                 | Meaning                                                                                                                                                                                                                                 |
 | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `current credentials could not be used to assume ... Proceeding anyway` | Expected: the prepare session already is the role CDK tries to assume.                                                                                                                                                                  |
-| `Bootstrap stack outdated` notice                                       | Expected: the custom toolkit publishes version 6. Upgrading it is on the [roadmap](ROADMAP.md).                                                                                                                                         |
+| `Bootstrap stack outdated` notice                                       | Check the deployed bootstrap version against the pinned CLI's standard template. After a toolkit update, allow for the CLI's notice cache. [Toolkit setup](infra/bootstrap/README.md#update-the-toolkit).                               |
 | `cdk-portfolio-cfn-exec-role ... is not authorized to perform ...`      | Identify the denied action and resource. For alarm provisioning, review `portfolio-alarms-policy.json`. For other application resources, review `portfolio-execution-policy.json`. Test the scoped correction, then update the toolkit. |
+| CloudFront or ACM ID denied during execution                            | Check the physical ID and review the toolkit steps for a replacement. [Replacing a CloudFront or ACM resource](infra/bootstrap/README.md#replacing-a-cloudfront-or-acm-resource).                                                       |
 | `portfolio-portfolio-prepare-... is not authorized to perform ...`      | The prepare role lacks a permission. Add it to `toolkit.mjs` with a test, then update the toolkit.                                                                                                                                      |
 | `Release assembly digest does not match`                                | The download differs from the build. Download the artifact again; never edit it.                                                                                                                                                        |
 | Stack in `ROLLBACK_COMPLETE` after a failed first create                | Delete it with the admin profile before preparing again.                                                                                                                                                                                |
@@ -313,11 +314,8 @@ The `validation` target builds an isolated rehearsal assembly. It uses the `port
 
 ### Contact origin
 
-CloudFront serves the contact API only through the IAM-signed Lambda function URL origin
-(`origin-stage=signed`), with the WAF rate limits in front. The `legacy` and `cutover` stages were
-written to migrate the original HTTP API stack in place. That stack was deleted and recreated at
-`signed` on 2026-12-01 instead, so always build with `signed`. The extra stages are scheduled for
-removal ([roadmap](ROADMAP.md)).
+CloudFront serves the contact API through an IAM-authenticated Lambda function URL. Its origin
+access control signs requests, and AWS WAF rate-limits requests to the contact API.
 
 ### Contact retention
 

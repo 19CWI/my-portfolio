@@ -1,8 +1,6 @@
 import { CfnOutput, Stack, type StackProps } from 'aws-cdk-lib';
-import { HttpOrigin, FunctionUrlOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
-import { OriginProtocolPolicy } from 'aws-cdk-lib/aws-cloudfront';
+import { FunctionUrlOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
 import { FunctionUrlAuthType } from 'aws-cdk-lib/aws-lambda';
-import { HttpMethod } from 'aws-cdk-lib/aws-apigatewayv2';
 import { Certificate, CertificateValidation } from 'aws-cdk-lib/aws-certificatemanager';
 import {
   AaaaRecord,
@@ -16,7 +14,6 @@ import type { Construct } from 'constructs';
 import type { PortfolioConfig } from './config';
 import { ContactService } from './constructs/contact-service';
 import { OperationalAlarms } from './constructs/operational-alarms';
-import { ServicesApi } from './constructs/services-api';
 import { StaticSite } from './constructs/static-site';
 
 export interface PortfolioStackProps extends StackProps {
@@ -44,20 +41,12 @@ export class PortfolioStack extends Stack {
       messageExpiration: config.messageExpiration,
       reservedConcurrency: config.contactReservedConcurrency,
     });
-    const legacyApi = config.originStage === 'signed' ? undefined : new ServicesApi(this, 'Api');
-    legacyApi?.addLambdaRoute('Contact', '/api/contact', [HttpMethod.POST], contact.fn);
-    const signedOrigin = config.originStage !== 'legacy';
-    if (signedOrigin && this.region !== 'us-east-1') {
+    if (this.region !== 'us-east-1') {
       throw new Error('CloudFront WAF ACLs require us-east-1');
     }
-    const contactOrigin =
-      legacyApi && !signedOrigin
-        ? new HttpOrigin(legacyApi.originDomainName, {
-            protocolPolicy: OriginProtocolPolicy.HTTPS_ONLY,
-          })
-        : FunctionUrlOrigin.withOriginAccessControl(
-            contact.fn.addFunctionUrl({ authType: FunctionUrlAuthType.AWS_IAM }),
-          );
+    const contactOrigin = FunctionUrlOrigin.withOriginAccessControl(
+      contact.fn.addFunctionUrl({ authType: FunctionUrlAuthType.AWS_IAM }),
+    );
 
     // --- Optional custom domain (Route 53 + ACM, DNS-validated) -----------------------------
     let domainNames: string[] | undefined;
@@ -89,7 +78,6 @@ export class PortfolioStack extends Stack {
     const site = new StaticSite(this, 'Site', {
       siteDistPath: props.siteDistPath,
       contactOrigin,
-      signedOrigin,
       domainNames,
       certificate,
       // Mirrors the client router's index redirect (frontend/src/router.tsx).
@@ -108,7 +96,7 @@ export class PortfolioStack extends Stack {
       contactFunction: contact.fn,
       ownerNotificationFailures: contact.ownerNotificationFailures,
       distribution: site.distribution,
-      webAclName: site.webAcl?.name,
+      webAclName: site.webAclName,
       mailConfigurationSetName: contact.mailConfigurationSetName,
       notificationEmail: contact.ownerEmail,
     });
@@ -123,6 +111,5 @@ export class PortfolioStack extends Stack {
     new CfnOutput(this, 'SiteBucketName', { value: site.bucket.bucketName });
     new CfnOutput(this, 'MessagesBucketName', { value: contact.messagesBucket.bucketName });
     new CfnOutput(this, 'AlarmTopicArn', { value: alarms.topic.topicArn });
-    if (legacyApi) new CfnOutput(this, 'ApiEndpoint', { value: legacyApi.api.apiEndpoint });
   }
 }

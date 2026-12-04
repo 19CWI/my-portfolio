@@ -6,7 +6,6 @@ import type { PortfolioConfig } from '../lib/config';
 export const config: PortfolioConfig = {
   account: '123456789012',
   region: 'us-east-1',
-  originStage: 'signed',
   messageExpiration: true,
   domain: null,
 };

@@ -1,13 +1,113 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { devNull, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { toolkit } from './toolkit.mjs';
+import { fileURLToPath } from 'node:url';
+import { CDK_CLI_VERSION } from '../../scripts/prepare-release.mjs';
+import * as toolkitTemplate from './toolkit.mjs';
 
+const { toolkit } = toolkitTemplate;
 const resources = toolkit.Resources;
 const statements = (role) =>
   resources[role].Properties.Policies.flatMap((policy) => policy.PolicyDocument.Statement);
 const actions = (role) => statements(role).flatMap((statement) => statement.Action);
 const principal = (role) =>
   resources[role].Properties.AssumeRolePolicyDocument.Statement[0].Principal;
+
+test('the toolkit has no legacy HTTP API parameter or permissions', () => {
+  assert.ok(!Object.hasOwn(toolkit.Parameters, 'LegacyHttpApiId'));
+  assert.doesNotMatch(JSON.stringify(toolkit), /LegacyHttpApiId|"apigateway:/i);
+});
+
+test('every template reference names a declared parameter, resource or pseudo parameter', () => {
+  const names = new Set([...Object.keys(toolkit.Parameters), ...Object.keys(resources)]);
+  function checkName(name) {
+    assert.ok(names.has(name) || name.startsWith('AWS::'), `Unknown template reference: ${name}`);
+  }
+
+  function checkReferences(value) {
+    if (typeof value !== 'object' || value === null) return;
+    if (value.Ref) checkName(value.Ref);
+    if (value['Fn::Sub']) {
+      const [template, substitutions = {}] = [value['Fn::Sub']].flat();
+      for (const [, name] of template.matchAll(/\$\{([^}!]+)\}/g)) {
+        if (!Object.hasOwn(substitutions, name)) checkName(name.split('.')[0]);
+      }
+    }
+    for (const child of Object.values(value)) checkReferences(child);
+  }
+
+  checkReferences(toolkit);
+});
+
+test('production resource IDs cannot be wildcards unless explicitly allowed', () => {
+  const ids = [
+    'DistributionId',
+    'OriginRequestPolicyId',
+    'SiteOacId',
+    'ContactOacId',
+    'CertificateId',
+  ];
+  assert.deepEqual(toolkit.Parameters.AllowWildcardIds, {
+    Type: 'String',
+    AllowedValues: ['true', 'false'],
+    Default: 'false',
+  });
+  const rule = toolkit.Rules.NarrowResourceIds;
+  assert.deepEqual(rule.RuleCondition, { 'Fn::Equals': [{ Ref: 'AllowWildcardIds' }, 'false'] });
+  assert.deepEqual(
+    rule.Assertions.map(({ Assert }) => Assert),
+    ids.map((id) => ({ 'Fn::Not': [{ 'Fn::Equals': [{ Ref: id }, '*'] }] })),
+  );
+  for (const id of ids) assert.ok(!Object.hasOwn(toolkit.Parameters[id], 'Default'), id);
+  assert.deepEqual(
+    toolkit.Rules.SeparateOperators.Assertions.map(({ Assert }) => Assert),
+    [
+      {
+        'Fn::Not': [
+          { 'Fn::Equals': [{ Ref: 'PrepareOperatorArn' }, { Ref: 'ExecuteOperatorArn' }] },
+        ],
+      },
+    ],
+  );
+});
+
+test('CloudFront and ACM management is scoped to the ID parameters', () => {
+  const execution = statements('CloudFormationExecutionRole');
+  const cloudFront = 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:';
+  const distribution = cloudFront + 'distribution/${DistributionId}';
+  for (const [sid, arns] of Object.entries({
+    Distribution: [distribution],
+    OriginRequestPolicy: [cloudFront + 'origin-request-policy/${OriginRequestPolicyId}'],
+    OriginAccessControls: [
+      cloudFront + 'origin-access-control/${SiteOacId}',
+      cloudFront + 'origin-access-control/${ContactOacId}',
+    ],
+    ManageCertificate: [
+      'arn:${AWS::Partition}:acm:${AWS::Region}:${AWS::AccountId}:certificate/${CertificateId}',
+    ],
+  })) {
+    const grant = execution.find((statement) => statement.Sid === sid);
+    assert.deepEqual(
+      [grant.Resource].flat().map((resource) => resource['Fn::Sub']),
+      arns,
+      sid,
+    );
+  }
+  const invalidate = resources.WorkloadBoundary.Properties.PolicyDocument.Statement.find(
+    ({ Action }) => [Action].flat().includes('cloudfront:CreateInvalidation'),
+  );
+  assert.deepEqual(invalidate.Resource, { 'Fn::Sub': distribution });
+  assert.deepEqual(
+    execution
+      .filter(({ Resource }) => [Resource].flat().includes('*'))
+      .map(({ Sid }) => Sid)
+      .toSorted(),
+    ['CreateCloudFrontResources', 'FindLogGroups', 'RequestCertificate'],
+  );
+});
 
 test('separates prepare, execute and file publisher trust and permissions', () => {
   assert.deepEqual(principal('PrepareRole'), { AWS: { Ref: 'PrepareOperatorArn' } });
@@ -21,9 +121,29 @@ test('separates prepare, execute and file publisher trust and permissions', () =
   assert.ok(actions('PrepareRole').includes('cloudformation:CreateChangeSet'));
   // On updates CDK deletes its earlier change sets before creating a new one.
   assert.ok(actions('PrepareRole').includes('cloudformation:DeleteChangeSet'));
-  for (const action of ['ExecuteChangeSet', 'CreateStack', 'UpdateStack', 'DeleteStack']) {
+  for (const action of ['ExecuteChangeSet', 'CreateStack', 'UpdateStack']) {
     assert.ok(!actions('PrepareRole').includes('cloudformation:' + action));
   }
+  for (const role of ['PrepareRole', 'ExecuteRole']) {
+    for (const action of [
+      'DeleteStack',
+      'RollbackStack',
+      'ContinueUpdateRollback',
+      'UpdateTerminationProtection',
+      'CreateStackRefactor',
+      'ExecuteStackRefactor',
+    ]) {
+      assert.ok(!actions(role).includes('cloudformation:' + action), `${role}: ${action}`);
+    }
+  }
+  const readVersion = statements('PrepareRole').find(({ Action }) =>
+    [Action].flat().includes('ssm:GetParameter'),
+  );
+  assert.deepEqual(readVersion.Action, ['ssm:GetParameter', 'ssm:GetParameters']);
+  assert.deepEqual(readVersion.Resource, {
+    'Fn::Sub':
+      'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/cdk-bootstrap/${Qualifier}/version',
+  });
   assert.ok(actions('ExecuteRole').includes('cloudformation:ExecuteChangeSet'));
   for (const action of [
     'cloudformation:CreateChangeSet',
@@ -35,6 +155,126 @@ test('separates prepare, execute and file publisher trust and permissions', () =
   }
   assert.ok(actions('FilePublishingRole').includes('s3:PutObject'));
   assert.ok(!actions('FilePublishingRole').includes('s3:DeleteObject'));
+});
+
+test('publishes the bootstrap version of the pinned CDK CLI standard template', () => {
+  const infra = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(infra.devDependencies['aws-cdk'], CDK_CLI_VERSION);
+  const cli = fileURLToPath(new URL('../node_modules/aws-cdk/bin/cdk', import.meta.url));
+  const cwd = mkdtempSync(join(tmpdir(), 'portfolio-bootstrap-'));
+  let standardTemplate;
+  try {
+    standardTemplate = execFileSync(
+      process.execPath,
+      [cli, 'bootstrap', '--show-template', '--no-notices'],
+      {
+        cwd,
+        env: {
+          ...process.env,
+          AWS_CONFIG_FILE: devNull,
+          AWS_SHARED_CREDENTIALS_FILE: devNull,
+          AWS_EC2_METADATA_DISABLED: 'true',
+          AWS_PROFILE: '',
+        },
+        encoding: 'utf8',
+      },
+    );
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+  const version = standardTemplate.match(/CdkBootstrapVersion:[\s\S]*?Value: "(\d+)"/)?.[1];
+  assert.ok(version, 'standard toolkit template has a bootstrap version');
+  assert.equal(resources.BootstrapVersion.Properties.Value, version);
+  assert.equal(toolkitTemplate.BOOTSTRAP_VERSION, version);
+  assert.equal(toolkit.Outputs.BootstrapVersion.Value, version);
+});
+
+test('declares a custom bootstrap variant so cdk bootstrap will not overwrite it', () => {
+  const variant = 'Portfolio: prepare/execute split with scoped execution policy';
+  assert.deepEqual(toolkit.Parameters.BootstrapVariant, {
+    Type: 'String',
+    Default: variant,
+    AllowedValues: [variant],
+  });
+  assert.notEqual(variant, 'AWS CDK: Default Resources');
+});
+
+test('every human or CDK assumed role rejects external IDs', () => {
+  for (const role of ['PrepareRole', 'ExecuteRole', 'FilePublishingRole']) {
+    assert.deepEqual(resources[role].Properties.AssumeRolePolicyDocument.Statement[0].Condition, {
+      Null: { 'sts:ExternalId': 'true' },
+    });
+  }
+  assert.deepEqual(
+    resources.CloudFormationExecutionRole.Properties.AssumeRolePolicyDocument.Statement,
+    [
+      {
+        Effect: 'Allow',
+        Principal: { Service: 'cloudformation.amazonaws.com' },
+        Action: 'sts:AssumeRole',
+      },
+    ],
+  );
+});
+
+test('the file publishing role lets only the prepare role tag its session', () => {
+  const trust = resources.FilePublishingRole.Properties.AssumeRolePolicyDocument.Statement;
+  assert.deepEqual(
+    trust.map(({ Action }) => Action),
+    ['sts:AssumeRole', 'sts:TagSession'],
+  );
+  for (const statement of trust) {
+    assert.deepEqual(statement.Principal, { AWS: { 'Fn::GetAtt': ['PrepareRole', 'Arn'] } });
+  }
+});
+
+test('asset bucket access is limited to buckets this account owns', () => {
+  for (const policy of [
+    statements('PrepareRole'),
+    statements('FilePublishingRole'),
+    resources.WorkloadBoundary.Properties.PolicyDocument.Statement,
+    statements('CloudFormationExecutionRole'),
+  ]) {
+    const assets = policy.filter(({ Resource }) =>
+      [Resource].flat().some((value) => value['Fn::Sub']?.includes('cdk-${Qualifier}-assets-')),
+    );
+    assert.ok(assets.length > 0, 'expected asset bucket grants');
+    for (const statement of assets) {
+      assert.deepEqual(statement.Condition?.StringEquals?.['aws:ResourceAccount'], {
+        Ref: 'AWS::AccountId',
+      });
+    }
+  }
+});
+
+test('the staging bucket expires old versions and incomplete uploads like the standard template', () => {
+  assert.deepEqual(resources.StagingBucket.Properties.LifecycleConfiguration?.Rules, [
+    {
+      Id: 'CleanupOldVersions',
+      Status: 'Enabled',
+      NoncurrentVersionExpiration: { NoncurrentDays: 30 },
+    },
+    {
+      Id: 'AbortIncompleteMultipartUploads',
+      Status: 'Enabled',
+      AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 },
+    },
+  ]);
+});
+
+test('both operator roles can read early-validation events for the app stack only', () => {
+  for (const role of ['PrepareRole', 'ExecuteRole']) {
+    const [events, ...others] = statements(role).filter(({ Action }) =>
+      [Action].flat().includes('cloudformation:DescribeEvents'),
+    );
+    assert.ok(events, role);
+    assert.deepEqual(events.Resource, {
+      'Fn::Sub':
+        'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AppStackName}/*',
+    });
+    assert.equal(others.length, 0, role);
+    assert.ok(!actions(role).includes('cloudformation:GetHookResult'), role);
+  }
 });
 
 test('allows the asset bucket to be frozen before change-set review', () => {

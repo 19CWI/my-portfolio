@@ -28,8 +28,6 @@ export interface DomainConfig {
 export interface PortfolioConfig {
   account?: string;
   region: string;
-  /** Existing sites progress from legacy to cutover to signed. Fresh installations use signed. */
-  originStage: 'legacy' | 'cutover' | 'signed';
   /** Expire contact messages under messages/ after 180 days and noncurrent versions after 7 (default on; PORTFOLIO_MESSAGE_EXPIRATION=false keeps them). */
   messageExpiration: boolean;
   /** Optional custom domain. When null the site uses the *.cloudfront.net domain. */
@@ -45,10 +43,6 @@ export function loadConfig(app: App): PortfolioConfig {
   const env = process.env;
   const synthFixture = [true, 'true'].includes(app.node.tryGetContext(SYNTH_FIXTURE_CONTEXT));
 
-  const originStage = env.PORTFOLIO_ORIGIN_STAGE ?? ctx.originStage ?? 'signed';
-  if (!['legacy', 'cutover', 'signed'].includes(originStage)) {
-    throw new Error('PORTFOLIO_ORIGIN_STAGE must be legacy, cutover or signed');
-  }
   const expiration = env.PORTFOLIO_MESSAGE_EXPIRATION ?? String(ctx.messageExpiration ?? true);
   if (expiration !== 'true' && expiration !== 'false') {
     throw new Error('PORTFOLIO_MESSAGE_EXPIRATION must be true or false');
@@ -57,7 +51,6 @@ export function loadConfig(app: App): PortfolioConfig {
     account: synthFixture ? SYNTH_FIXTURE_ACCOUNT : env.CDK_DEFAULT_ACCOUNT,
     // Not CDK_DEFAULT_REGION: the CLI fills it from the host's AWS defaults. Change it in cdk.json.
     region: ctx.region || 'us-east-1',
-    originStage: originStage as PortfolioConfig['originStage'],
     messageExpiration: expiration === 'true',
     domain: ctx.domain
       ? {

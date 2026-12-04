@@ -10,16 +10,6 @@ on:
         options:
           - production
           - validation
-      origin-stage:
-        description: Contact origin migration stage (legacy -> cutover -> signed for an existing stack)
-        type: choice
-        required: true
-        default: choose
-        options:
-          - choose
-          - legacy
-          - cutover
-          - signed
       expire-messages:
         description: Expire contact messages after 180 days
         type: boolean
@@ -42,7 +32,6 @@ jobs:
       PORTFOLIO_VALIDATION: ${{ inputs.target == 'validation' }}
       HOSTED_ZONE_ID: ${{ vars.HOSTED_ZONE_ID }}
       PORTFOLIO_BOOTSTRAP_QUALIFIER: ${{ inputs.target == 'validation' && 'portval' || vars.PORTFOLIO_BOOTSTRAP_QUALIFIER }}
-      PORTFOLIO_ORIGIN_STAGE: ${{ inputs.origin-stage }}
       PORTFOLIO_MESSAGE_EXPIRATION: ${{ inputs.expire-messages }}
       VITE_SITE_URL: ${{ inputs.target == 'production' && vars.VITE_SITE_URL || '' }}
     steps:
@@ -67,10 +56,6 @@ jobs:
           fi
           if [[ "$PORTFOLIO_VALIDATION" != true && -z "$HOSTED_ZONE_ID" ]]; then
             echo 'Set HOSTED_ZONE_ID for production.'
-            exit 1
-          fi
-          if [[ ! "$PORTFOLIO_ORIGIN_STAGE" =~ ^(legacy|cutover|signed)$ ]]; then
-            echo 'Choose the origin stage: legacy -> cutover -> signed for an existing stack, signed for a new one.'
             exit 1
           fi
           echo "CDK_DEFAULT_ACCOUNT=$target_account" >> "$GITHUB_ENV"
