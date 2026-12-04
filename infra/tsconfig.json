@@ -8,6 +8,6 @@
     "noEmit": true,
     "noUnusedLocals": true
   },
-  "include": ["bin", "lib", "test"],
+  "include": ["bin", "lib", "scripts", "test"],
   "exclude": ["cdk.out", "node_modules"]
 }

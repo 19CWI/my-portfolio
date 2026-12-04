@@ -29,7 +29,6 @@ export interface StaticSiteProps {
   /** Vite build output (frontend/dist). Hashed files live in dist/static/. */
   siteDistPath: string;
   contactOrigin: IOrigin;
-  signedOrigin: boolean;
   /** Custom domain(s) + us-east-1 ACM certificate. Omit to use *.cloudfront.net. */
   domainNames?: string[];
   certificate?: ICertificate;
@@ -126,10 +125,10 @@ function contactRateRule(aggregateKeyType: 'IP' | 'CONSTANT', priority: number, 
   };
 }
 
-function contactWebAcl(scope: Construct) {
+function contactWebAcl(scope: Construct, name: string) {
   return new CfnWebACL(scope, 'ContactWebAcl', {
     // Named explicitly: the bootstrap execution policy only allows web ACLs named <stack>-*.
-    name: Stack.of(scope).stackName + '-contact',
+    name,
     scope: 'CLOUDFRONT',
     defaultAction: { allow: {} },
     visibilityConfig: visibility('ContactWebAcl'),
@@ -149,6 +148,7 @@ function contactWebAcl(scope: Construct) {
 export class StaticSite extends Construct {
   readonly bucket: Bucket;
   readonly distribution: Distribution;
+  readonly webAclName: string;
 
   constructor(scope: Construct, id: string, props: StaticSiteProps) {
     super(scope, id);
@@ -192,24 +192,22 @@ export class StaticSite extends Construct {
       compress: true,
     };
 
-    const contactGuard = props.signedOrigin
-      ? new CfFunction(this, 'ContactGuard', {
-          functionName: stackName + '-contact-guard',
-          runtime: FunctionRuntime.JS_2_0,
-          code: FunctionCode.fromInline(contactViewerCode),
-        })
-      : undefined;
-    const contactRequestPolicy = props.signedOrigin
-      ? new OriginRequestPolicy(this, 'ContactRequestPolicy', {
-          // x-amz-content-sha256 is not allowed here. OAC uses the viewer's header when it signs
-          // the Lambda URL request, and ContactGuard requires the viewer to send it.
-          headerBehavior: OriginRequestHeaderBehavior.allowList('content-type'),
-        })
-      : OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER;
+    const contactGuard = new CfFunction(this, 'ContactGuard', {
+      functionName: stackName + '-contact-guard',
+      runtime: FunctionRuntime.JS_2_0,
+      code: FunctionCode.fromInline(contactViewerCode),
+    });
+    const contactRequestPolicy = new OriginRequestPolicy(this, 'ContactRequestPolicy', {
+      // x-amz-content-sha256 is not allowed here. OAC uses the viewer's header when it signs
+      // the Lambda URL request, and ContactGuard requires the viewer to send it.
+      headerBehavior: OriginRequestHeaderBehavior.allowList('content-type'),
+    });
 
+    this.webAclName = stackName + '-contact';
+    const webAcl = contactWebAcl(this, this.webAclName);
     this.distribution = new Distribution(this, 'Distribution', {
       comment: 'Portfolio SPA',
-      webAclId: props.signedOrigin ? contactWebAcl(this).attrArn : undefined,
+      webAclId: webAcl.attrArn,
       defaultRootObject: 'index.html',
       httpVersion: HttpVersion.HTTP2_AND_3,
       priceClass: PriceClass.PRICE_CLASS_100,
@@ -228,9 +226,9 @@ export class StaticSite extends Construct {
         '/assets/*': s3Behavior,
         '/api/*': {
           origin: props.contactOrigin,
-          functionAssociations: contactGuard
-            ? [{ function: contactGuard, eventType: FunctionEventType.VIEWER_REQUEST }]
-            : undefined,
+          functionAssociations: [
+            { function: contactGuard, eventType: FunctionEventType.VIEWER_REQUEST },
+          ],
           viewerProtocolPolicy: ViewerProtocolPolicy.HTTPS_ONLY,
           allowedMethods: AllowedMethods.ALLOW_ALL,
           cachePolicy: CachePolicy.CACHING_DISABLED,

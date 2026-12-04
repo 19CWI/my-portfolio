@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { assetUrl } from '../../lib/assetUrl';
 import { cn } from '../../lib/cn';
+import { Picture } from './Picture';
 
 interface ImageContainerProps {
   /** Path relative to `/assets/` (or an absolute URL). */
@@ -10,18 +10,21 @@ interface ImageContainerProps {
   /** CSS aspect-ratio, e.g. "16 / 9" or "1". */
   aspectRatio?: string;
   fit?: 'cover' | 'contain';
-  /** Load eagerly for above-the-fold images. */
+  /** `sizes` for the responsive srcsets: the image's rendered width per breakpoint. */
+  sizes?: string;
+  /** Load eagerly (and preload) for above-the-fold images. */
   priority?: boolean;
   className?: string;
 }
 
-/** Fixed-aspect image frame with lazy loading and a graceful placeholder when the file is missing. */
+/** Fixed-aspect responsive image frame with lazy loading and a graceful placeholder when the file is missing. */
 export function ImageContainer({
   src,
   alt,
   caption,
   aspectRatio = '16 / 9',
   fit = 'cover',
+  sizes = '100vw',
   priority = false,
   className,
 }: ImageContainerProps) {
@@ -36,11 +39,11 @@ export function ImageContainer({
             {alt}
           </div>
         ) : (
-          <img
-            src={assetUrl(src)}
+          <Picture
+            src={src}
             alt={alt}
-            loading={priority ? 'eager' : 'lazy'}
-            decoding="async"
+            sizes={sizes}
+            priority={priority}
             onError={() => setFailed(true)}
             className={cn(
               'absolute inset-0 h-full w-full',

@@ -2,6 +2,7 @@ node_modules/
 dist/
 coverage/
 cdk.out/
+cdk.check.out/
 # CDK lookup cache: keyed by AWS account ID. This app avoids lookups (see README → Custom domain).
 cdk.context.json
 *.tsbuildinfo

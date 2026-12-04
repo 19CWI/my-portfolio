@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createRelease, verifyRelease } from './release-assembly.mjs';
+import { createRelease, SYNTH_FIXTURE_HOSTED_ZONE_ID, verifyRelease } from './release-assembly.mjs';
 import {
   releaseParameters,
   inspectChangeSet,
@@ -11,6 +19,7 @@ import {
   stageAssembly,
 } from './prepare-release.mjs';
 
+const read = (path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const identity = { repository: 'example/portfolio', commit: 'a'.repeat(40), run: '123' };
 const target = { stack: 'PortfolioStack', account: '123456789012', region: 'us-east-1' };
 
@@ -58,6 +67,40 @@ test('verifies run, commit, target and the whole assembly digest', (t) => {
   assert.throws(() => verifyRelease(release, { ...expected, account: '999999999999' }), /target/i);
   writeFileSync(join(release, 'assembly', 'asset.123'), 'changed');
   assert.throws(() => verifyRelease(release, expected), /digest/i);
+});
+
+test('refuses assemblies synthesized by the check-only fixture target', (t) => {
+  for (const template of [
+    { Metadata: { PortfolioSynthFixture: true }, Resources: {} },
+    {
+      Resources: {
+        R: {
+          Type: 'AWS::Route53::RecordSet',
+          Properties: { HostedZoneId: SYNTH_FIXTURE_HOSTED_ZONE_ID },
+        },
+      },
+    },
+  ]) {
+    const { source, release } = fixture(t);
+    writeFileSync(join(source, 'stack.template.json'), JSON.stringify(template));
+    const metadata = createRelease(source, release, identity);
+    const expected = { ...identity, ...target, digest: metadata.digest };
+    assert.throws(() => verifyRelease(release, expected), /check-only fixture/);
+  }
+});
+
+test('release guards refuse exactly the check-only synth fixture values', () => {
+  const config = read('infra/lib/config.ts');
+  const constant = (name) =>
+    config.match(new RegExp('export const ' + name + " = '([^']+)';"))?.[1];
+  // infra/lib/config.ts is the source of truth for the fixture values.
+  assert.equal(SYNTH_FIXTURE_HOSTED_ZONE_ID, constant('SYNTH_FIXTURE_HOSTED_ZONE_ID'));
+  const account = constant('SYNTH_FIXTURE_ACCOUNT');
+  assert.match(account, /^[0-9]{12}$/);
+  assert.ok(read('scripts/prepare-release.mjs').includes("target.account === '" + account + "'"));
+  assert.ok(
+    read('.github/workflows/deploy.yml').includes('"$target_account" == ' + account + ' ]]'),
+  );
 });
 
 test('CDK runs on a verified copy so the downloaded release stays verifiable', (t) => {
