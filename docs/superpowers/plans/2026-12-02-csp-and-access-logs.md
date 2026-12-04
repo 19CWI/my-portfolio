@@ -224,6 +224,23 @@ gh variable set VITE_CF_ANALYTICS_TOKEN --body '<token from the snippet>'
 gh variable list
 ```
 
+### Task 0 results (2026-12-04, recorded by the orchestrator)
+
+- **Step 1 (handler permissions), authoritative for Task 7:**
+  - `ResponseHeadersPolicy`: create `CreateResponseHeadersPolicy`; read `Get…`; update `Update…` + `Get…`; delete `Delete…` + `Get…`. No tagging actions and no create-only properties. `SiteHeadersPolicy` = Get/Update/Delete; `CreateSiteHeadersPolicy` = Create on `*`, as planned.
+  - `DeliverySource`: create `PutDeliverySource`, `GetDeliverySource`, `ListTagsForResource`, `TagResource`, `logs:AllowVendedLogDeliveryForResource` (plus `codewhisperer:`/`autoloop:`/`workmail:AllowVendedLogDeliveryForResource`, which belong to other services' sources: don't grant them). Update adds `UntagResource`; delete is `DeleteDeliverySource`. Create-only: `Name` only.
+  - The handler does **not** list `cloudfront:AllowVendedLogDeliveryForResource`, but Step 2's template names it as CloudFront's `allowedActionForAllowVendedLogsDeliveryForResource`. Grant both: `cloudfront:AllowVendedLogDeliveryForResource` on `distribution/${DistributionId}` (`AllowDistributionLogDelivery`), and `logs:AllowVendedLogDeliveryForResource` in `SiteAccessLogDelivery`, with its resource scope taken from the Service Authorization Reference (if it has no resource type, it goes in the `*` Sid and the `*`-Sid test lists it).
+  - `DeliveryDestination`: create `PutDeliveryDestination`, `GetDeliveryDestination`, `ListTagsForResource`, `TagResource`, `UntagResource`, `PutDeliveryDestinationPolicy`, `GetDeliveryDestinationPolicy`; update adds `DeleteDeliveryDestinationPolicy`; delete `DeleteDeliveryDestination`, `DeleteDeliveryDestinationPolicy`. Create-only: `Name`, `OutputFormat`, `DestinationResourceArn`, `DeliveryDestinationType`.
+  - `Delivery`: create `CreateDelivery`, `GetDelivery`, `DescribeDeliveries`, `ListTagsForResource`, `TagResource`, `GetDeliverySource`, `GetDeliveryDestination`; update `GetDelivery`, `ListTagsForResource`, `TagResource`, `UntagResource`, `UpdateDeliveryConfiguration`; delete `DeleteDelivery`, `ListTagsForResource`, `UntagResource`. Create-only: `DeliverySourceName`, `DeliveryDestinationArn`. `DescribeDeliveries` is the `DescribeLogDeliveries` candidate for `*`.
+  - No delivery handler needs `s3:GetBucketPolicy`/`s3:PutBucketPolicy`, so the execution role doesn't get them and the log service can't append its own statement (Review Focus 4).
+  - `Distribution`: the handler also lists `CreateConnectionGroup`, `GetConnectionGroup`, `GetVpcOrigin`, `UpdateDistributionWithStagingConfig` and `CreateDistributionWithTags`, which the existing `Distribution` Sid lacks. Every release so far has updated the distribution without them (connection groups, VPC origins and staging aren't used), so the Sid is unchanged.
+  - **Review Focus 3 addition:** the source and destination have fixed names, so changing the destination's `OutputFormat` or bucket (create-only) forces a replacement that CloudFormation refuses for a named resource. Such a change also needs a new destination name. A comment on the destination says so.
+- **Step 2 (log template):** every `ACCESS_LOG_FIELDS` name is in `allowedFields` (all optional); `json` is allowed; `DistributionId`, `yyyy`, `MM`, `dd` and `HH` are allowed suffix fields. The default field set includes `c-ip`, `cs(User-Agent)`, `cs(Cookie)` and others, so the explicit `RecordFields` list is required.
+- **Step 3:** the managed policy sends `X-XSS-Protection: 1; mode=block`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Content-Type-Options: nosniff` and HSTS `max-age=31536000`, with no CSP. That matches the "Other security headers" decision. Toolkit: `UPDATE_COMPLETE`, version `34`, `FreezeAssets=false`, `AllowWildcardIds=false`, none of the five IDs is `*`, no `ResponseHeadersPolicyId` or `LogsBucketPattern`.
+- **Step 4:** `Logging.Enabled` is `false` (no bucket), no delivery source for the distribution, and no custom response headers policies in the account (`null`).
+- **Step 5:** pending (the agent's `curl` was blocked; the operator runs it).
+- **Step 6:** pending.
+
 ---
 
 ## Part A — Code changes (branch `worktree-csp-logging`)
