@@ -64,6 +64,8 @@ jobs:
       - run: pnpm check
       # pnpm check only synthesizes check-only fixture output; the release packages this strict one.
       - run: pnpm synth
+      # The release's own CSP must cover the pages it ships (beacon tag included).
+      - run: node scripts/csp-coverage.mjs frontend/dist infra/cdk.out
       - name: Package and fingerprint the release assembly
         run: node scripts/release-assembly.mjs create infra/cdk.out release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
