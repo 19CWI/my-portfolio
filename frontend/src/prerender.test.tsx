@@ -83,6 +83,12 @@ describe('prerendering', () => {
     expect(container.querySelector('title, meta')).toBeNull();
   });
 
+  // style-src has no 'unsafe-inline': a prerendered style attribute would be blocked by the CSP.
+  it.each(prerenderPaths)('%s has no inline style attributes', async (path) => {
+    const { container } = await prerenderInto(path);
+    expect(container.querySelectorAll('[style]')).toHaveLength(0);
+  });
+
   // Page copy is ASCII-only ("resume", not the accented spelling). Accented Latin letters decompose
   // (NFD) into a base letter plus a combining mark, so this covers text, attributes, head tags and
   // JSON-LD in one check.
