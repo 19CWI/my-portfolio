@@ -238,10 +238,13 @@ missing or changed, which also completes a sync that stopped part-way.
 2. **Prepare** with the prepare role. Review the commit and dependency changes first.
 
    ```sh
-   eval "$(aws configure export-credentials --profile portfolio-prepare --format env)"
-   pnpm release:prepare "$release_dir" "$commit" "$run_id" "$assembly_sha256"
-   unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION
+   AWS_PROFILE=portfolio-prepare pnpm release:prepare "$release_dir" "$commit" "$run_id" "$assembly_sha256"
    ```
+
+   `AWS_PROFILE` scopes the role to this one command (the script only checks that the caller is the
+   prepare role), whereas exported credentials (`aws configure export-credentials … --format env`)
+   failed with `SignatureDoesNotMatch` on Windows with AWS CLI 2.34.9, even with carriage returns
+   stripped.
 
    The script verifies the download, runs CDK against a verified temporary copy (the download stays
    byte-identical for retries), publishes the assets, and prints `Prepared change set: <arn>`. Save
