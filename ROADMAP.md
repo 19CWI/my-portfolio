@@ -78,8 +78,9 @@ launch content and post-launch operations.
     production probe found no application stack changes.
 14. 🔜 **Content-Security-Policy** response header tuned for the app
     ([plan](docs/superpowers/plans/2026-12-02-csp-and-access-logs.md)). A build-derived CSP is live in
-    Report-Only since 2026-12-04 (306df76), with the other security headers kept. Next: release the
-    follow-up (Zod `jitless`, the one reported violation), then enforce after a 7-day clean soak (Part C).
+    Report-Only since 2026-12-04 (306df76), with the other security headers kept. The follow-up
+    (f7ab7bb, Zod `jitless`) is live and the browser reports no violations. Next: enforce (Part C)
+    on or after 2026-12-11, after a clean 7-day soak.
 15. 📋 **Keep pinned dependencies current.** Dependabot or Renovate for the SHA-pinned actions and npm,
     so the pins don't go stale.
 16. ✅ **Make `pnpm check` work locally without settings.** `pnpm check` runs the check-only
