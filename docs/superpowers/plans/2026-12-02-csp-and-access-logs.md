@@ -102,7 +102,7 @@ All answered on 2026-12-04; see Decisions below. Q1 and Q7 are resolved by Decis
 | Log path                | No destination prefix; `S3SuffixPath: '{DistributionId}/{yyyy}/{MM}/{dd}/{HH}'`                                                                                                                                                                                                                                                                                                                     | Without a prefix CloudFront prepends `AWSLogs/<account>/CloudFront/` (CloudFront › standard logging › Send logs to Amazon S3), which the `PutObject` statement covers.                                                                                                                                                                                                                                                                                                                 |
 | Request bodies          | Never logged                                                                                                                                                                                                                                                                                                                                                                                        | No standard-log or v2 field holds a request or response body (CloudFront standard logging reference; the v2 field list). `cs-bytes` records only the size. B8 checks a real sample.                                                                                                                                                                                                                                                                                                    |
 | Toolkit grants          | New managed policy `infra/bootstrap/portfolio-site-edge-policy.json` (resource `SiteEdgeProvisioningPolicy`, name `portfolio-${Qualifier}-site-edge-${AWS::Region}`) for every new grant, except the log bucket ARN, which joins the inline `ApplicationBuckets` statement (D2)                                                                                                                     | The inline `ApplicationResources` policy resolves to 9,021 of IAM's 10,240 characters (validation-stack values, measured 2026-12-04), and the new grants need about 1,300. Same pattern as `portfolio-alarms-policy.json` and `portfolio-mail-domain-policy.json`.                                                                                                                                                                                                                     |
-| Headers policy ID       | `ResponseHeadersPolicyId` follows R2 (D1): `idPattern`, no default, in `scopedResourceIds`/`NarrowResourceIds`. B2 passes `AllowWildcardIds=true ResponseHeadersPolicyId=* LogDeliveryId=*`; B9 narrows both and sets `AllowWildcardIds=false`. `LogDeliveryId` (review M-01) scopes every delivery action except `CreateDelivery`                                                                  | The policy's ARN carries only its generated ID, so the ID is the only scope. `policy.test.mjs` already requires ID parameters to have no default.                                                                                                                                                                                                                                                                                                                                      |
+| Headers policy ID       | `ResponseHeadersPolicyId` follows R2 (D1): `idPattern`, no default, in `scopedResourceIds`/`NarrowResourceIds`. B2 passes `AllowWildcardIds=true ResponseHeadersPolicyId=* LogDeliveryId=*`; B6a narrows both right after the stack update and sets `AllowWildcardIds=false`. `LogDeliveryId` (review M-01) scopes every delivery action except `CreateDelivery`                                    | The policy's ARN carries only its generated ID, so the ID is the only scope. `policy.test.mjs` already requires ID parameters to have no default.                                                                                                                                                                                                                                                                                                                                      |
 
 ## Global Constraints
 
@@ -111,7 +111,7 @@ All answered on 2026-12-04; see Decisions below. Q1 and Q7 are resolved by Decis
 - The CSP never contains `'unsafe-inline'`, `'unsafe-eval'`, `'unsafe-hashes'`, `'strict-dynamic'`, `*`, `data:`, `blob:` or `http:`.
 - The workload permissions boundary doesn't change. No new resource creates an IAM role.
 - Toolkit: no `*` action. `Resource: "*"` only for create/describe calls that IAM can't scope, each in its own Sid with a test (existing pattern: `CreateCloudFrontResources`, `FindLogGroups`).
-- New toolkit parameters follow the R2 pattern. `ResponseHeadersPolicyId` uses `idPattern`, has no default and joins `scopedResourceIds`, so `NarrowResourceIds` rejects `*` unless `AllowWildcardIds=true`. `LogsBucketPattern` (`[a-z0-9][a-z0-9-]+-sitelogsbucket[a-z0-9*-]+`) has no default, like `SiteBucketPattern`. `LogDeliveryId` (review M-01) follows the same pattern and is the last entry of `scopedResourceIds`. The first toolkit update (B2) passes `AllowWildcardIds=true ResponseHeadersPolicyId=* LogDeliveryId=* LogsBucketPattern=portfoliostack-sitelogsbucket*`. After B8, a narrowing toolkit update (B9) sets both physical IDs and returns `AllowWildcardIds` to `false`.
+- New toolkit parameters follow the R2 pattern. `ResponseHeadersPolicyId` uses `idPattern`, has no default and joins `scopedResourceIds`, so `NarrowResourceIds` rejects `*` unless `AllowWildcardIds=true`. `LogsBucketPattern` (`[a-z0-9][a-z0-9-]+-sitelogsbucket[a-z0-9*-]+`) has no default, like `SiteBucketPattern`. `LogDeliveryId` (review M-01) follows the same pattern and is the last entry of `scopedResourceIds`. The first toolkit update (B2) passes `AllowWildcardIds=true ResponseHeadersPolicyId=* LogDeliveryId=* LogsBucketPattern=portfoliostack-sitelogsbucket*`. Right after the stack update completes, a narrowing toolkit update (B6a) sets both physical IDs and returns `AllowWildcardIds` to `false`.
 - New execution-role grants go in `infra/bootstrap/portfolio-site-edge-policy.json`, tested ≤ 6,144 characters resolved. The inline `ApplicationResources` policy gains only the log bucket ARN in `ApplicationBuckets`, and a new test bounds its resolved size at ≤ 10,240.
 - Toolkit updates use the reviewed path only: `write_inline_toolkit`, `fetch_toolkit_template`, `aws cloudformation deploy --no-execute-changeset`, `review_toolkit_change_set`, execute the reviewed ARN ([infra/bootstrap/README › Update the toolkit](../../../infra/bootstrap/README.md#update-the-toolkit); helpers in [toolkit-hardening Step 2](2026-12-02-toolkit-hardening.md#step-2-operator-read-only-infrastructure-preflight-physical-ids-toolkit-state-standard-template)). The toolkit update (B2) lands **before** the stack release. The analytics token repository variable is set **before** the release build.
 - Feature flags in `infra/test/flag-decisions.ts` don't change.
@@ -124,7 +124,7 @@ All answered on 2026-12-04; see Decisions below. Q1 and Q7 are resolved by Decis
 3. **A delivery source already exists for the distribution, or the stack's source gets replaced.** v2 allows one source per distribution, and create fails with "This ResourceId has already been used in another Delivery Source". That happens if logging was once enabled in the console (Task 0 Step 4), and also on any replacement of `AWS::Logs::DeliverySource`: CloudFormation creates the replacement before deleting the old one. A rename of the source or a replacement of the distribution therefore needs two releases (remove the logging resources, then add them back). Task 0 Step 1 prints the create-only properties; Task 6 pins the name.
 4. **The log delivery service rewrites the bucket policy, or v2 writes under a different prefix** than `AWSLogs/<account>/`. Logs silently never arrive, or the next release removes the appended statement. Covered: B8 lists objects and diffs the live policy against the template.
 5. **Someone later adds an inline `style=` attribute or a new inline script** (a component, a React feature or an SEO tag). Covered: `prerender.test.tsx` asserts no `style` attributes in any prerendered route (Task 1), and the coverage check fails on inline styles and on unhashed inline scripts (Task 5).
-6. **The new toolkit grants are wider than intended, or the wildcard window stays open.** Covered: Task 7's exact-statement tests, the B2 landing guard (only the new policy, the two parameters, one rule assertion and one bucket ARN may differ), and B9, which narrows `ResponseHeadersPolicyId` and returns `AllowWildcardIds` to `false`.
+6. **The new toolkit grants are wider than intended, or the wildcard window stays open.** Covered: Task 7's exact-statement tests, the B2 landing guard (only the new policy, the two parameters, one rule assertion and one bucket ARN may differ), and B6a, which narrows `ResponseHeadersPolicyId` and `LogDeliveryId` and returns `AllowWildcardIds` to `false` as soon as the stack update completes, or restores the pre-B2 toolkit after a failed or stalled first rollout.
 
 ---
 
@@ -265,13 +265,21 @@ Tasks 1–8 are `<pre-purge commit>`…`<pre-purge commit>`. The orchestrator re
 
 [Report](../../security-audits/PORTFOLIO_CSP_LOGGING_DIFFERENTIAL_REVIEW_2026-12-04.md): conditional approval; Medium 2, Low 2.
 
-- **M-01, fixed (`<pre-purge commit>`):** new parameter `LogDeliveryId` (`idPattern`, no default, last in `scopedResourceIds`; `NarrowResourceIds` has 7 assertions). `logs:CreateDelivery` is the only action on `delivery:*` (`CreateSiteAccessLogDelivery`), and still requires the named source and destination. `UpdateSiteAccessLogDelivery` and `SiteAccessLogDeliveryById` are on `delivery:${LogDeliveryId}`. A negative test denies Get/Delete/Tag/Untag/ListTags/UpdateDeliveryConfiguration on an unrelated delivery. B2 passes `LogDeliveryId=*` inside the existing wildcard window, and B9 narrows it. Replacing the delivery later needs the window again (its create-only inputs are fixed names, so that's unlikely). Resolved managed policy 2,462 of 6,144; compact toolkit 31,403 of 51,200 bytes.
+- **M-01, fixed (`<pre-purge commit>`):** new parameter `LogDeliveryId` (`idPattern`, no default, last in `scopedResourceIds`; `NarrowResourceIds` has 7 assertions). `logs:CreateDelivery` is the only action on `delivery:*` (`CreateSiteAccessLogDelivery`), and still requires the named source and destination. `UpdateSiteAccessLogDelivery` and `SiteAccessLogDeliveryById` are on `delivery:${LogDeliveryId}`. A negative test denies Get/Delete/Tag/Untag/ListTags/UpdateDeliveryConfiguration on an unrelated delivery. B2 passes `LogDeliveryId=*` inside the existing wildcard window, and B6a narrows it. Replacing the delivery later needs the window again (its create-only inputs are fixed names, so that's unlikely). Resolved managed policy 2,462 of 6,144; compact toolkit 31,403 of 51,200 bytes.
 - **M-02, fixed (`<pre-purge commit>`):** no document that can host the contact form loads the beacon. Prerender strips the canonical tag from `/contact` and fails if `cloudflareinsights` remains. Every in-app link to `/contact` is a full document load (`reloadDocument`), with a test over every rendered link. `ContactPage` renders no form, and loads `/contact` as a document, if the beacon is present. Accepted trade-off: Contact visits and the pages after it in the same document aren't counted, and opening Contact is a full page load. B8 checks the live contact page has no beacon.
 - **L-01, fixed in this plan:** B8 screens the logs locally with `log-screen.mjs` and shares only counts, the key prefixes and the bucket policy. The 4-hour delivery note is added.
 - **L-02, fixed (`<pre-purge commit>`):** when the Cloudflare beacon is present, `connect-src` must contain exactly `https://cloudflareinsights.com`. Regression tests cover an unrelated `https://` origin, in the build check and the live-header path.
 - **Gate:** the Prettier failure was the orchestrator's plan edit (`<pre-purge commit>`). Infra hook timeout raised to 30 s (`<pre-purge commit>`). The forced-rebuild SWC native-binding error is a local Windows toolchain issue in the unchanged backend build. CI builds on Linux, and the normal gate passes.
 - **Report's other recommendations:** B8's browser checks, schema and policy comparison stay. Part C changes only the mode, not the hashes. After enforcement, a change to the inline theme script isn't atomic: the headers policy and the HTML deploy as separate resources, and cached HTML lingers. During that window the old or new script can be refused, which degrades gracefully (a theme flash until hydration; see CSP rollback). A follow-up can make such a release allow both hashes for one release. That's noted for the README's known-coupling line, not needed for this plan.
 - Orchestrator re-ran the gate after the fixes: tools 124, infra 107, frontend 129, backend 21, csp-coverage green.
+
+### Follow-up review (2026-12-04, recorded by the orchestrator)
+
+[Report](../../security-audits/PORTFOLIO_CSP_LOGGING_FOLLOW_UP_2026-12-04.md): conditional approval; Medium 1, Low 2. M-01, L-01 and L-02 are confirmed fixed.
+
+- **L-F1, fixed:** B8's distribution lookup had a literal `\n` instead of a line continuation. It's corrected, and the download and screening run only when the account, distribution and bucket lookups all return well-formed values. `log-screen.mjs` refuses bad arguments and checks its own summary for the account ID, the distribution ID and IP/email patterns before printing.
+- **L-F2, fixed:** narrowing moved from after B8 to B6a, as soon as the stack update completes, so the wildcard window covers only the B6 execute and its possible rollback. B6a also says what to do after a failed or stalled first rollout: wait out the rollback, then restore the pre-B2 toolkit. After `UPDATE_ROLLBACK_FAILED`, stop and leave the window open.
+- **M-02, partly fixed:** the guard now uses the beacon flag captured when the app's module evaluates, which happens before the later beacon module can run (document order). Removing the tag afterwards no longer changes the decision. The residual same-origin risk awaits the owner's decision.
 
 ---
 
@@ -537,9 +545,9 @@ export class SiteAccessLogs extends Construct {
 
 ## Part B — Rollout in Report-Only (operator runs, agent verifies)
 
-Freeze and verification are **required**, as in every release. Order: B1 → B2 (toolkit) → B3 (build) → B4 (local preview) → B5 (prepare + gate) → B6 (freeze, verify, execute) → B7 (reopen) → B8 (verify) → B9 (narrow the toolkit, record).
+Freeze and verification are **required**, as in every release. Order: B1 → B2 (toolkit) → B3 (build) → B4 (local preview) → B5 (prepare + gate) → B6 (freeze, verify, execute) → B6a (narrow the toolkit IDs at once) → B7 (reopen) → B8 (verify) → B9 (record).
 
-Shell setup for B2, B6, B7 and B9 (Git Bash, repo root on up-to-date `main`): define the toolkit helpers (`write_inline_toolkit`, `fetch_toolkit_template`, `review_toolkit_change_set`) from [toolkit-hardening Step 2](2026-12-02-toolkit-hardening.md#step-2-operator-read-only-infrastructure-preflight-physical-ids-toolkit-state-standard-template), then:
+Shell setup for B2, B6, B6a and B7 (Git Bash, repo root on up-to-date `main`): define the toolkit helpers (`write_inline_toolkit`, `fetch_toolkit_template`, `review_toolkit_change_set`) from [toolkit-hardening Step 2](2026-12-02-toolkit-hardening.md#step-2-operator-read-only-infrastructure-preflight-physical-ids-toolkit-state-standard-template), then:
 
 ```sh
 # Durable, like the SES release: it holds the toolkit rollback copy. $TMPDIR is usually unset in Git Bash.
@@ -742,6 +750,39 @@ Extra or unexplained rows: stop and run the error protocol.
   - Response headers policy rejected: see the protocol table (the Report-Only custom header case is D5's decision point).
   - `AlreadyExists` for `<stack>-site-headers`: a policy with that name exists in the account (names are account-wide). Find it with `aws cloudfront list-response-headers-policies --type custom --profile admin`, and stop for a decision.
 
+### B6a: Close the wildcard window (right after B6)
+
+The first release needs `ResponseHeadersPolicyId=*` and `LogDeliveryId=*` only while CloudFormation creates the headers policy and the delivery, or rolls them back. None of B7, B8 or the cost check needs them (review L-F2).
+
+- [ ] **[agent]** Precondition: `aws cloudformation describe-stacks --stack-name PortfolioStack --profile admin --region us-east-1 --query 'Stacks[0].StackStatus'` is `UPDATE_COMPLETE`. If the stack is still updating, wait. Any other status: go to "First rollout failed or stalled" below.
+- [ ] **[operator]** As soon as B6's `wait stack-update-complete` returns, narrow `ResponseHeadersPolicyId` (D1) and `LogDeliveryId` (review M-01). `FreezeAssets` stays `true` here, and B7 reopens it.
+
+```sh
+rhp=$(aws cloudformation describe-stack-resources --stack-name PortfolioStack --profile admin --region us-east-1 --output text \
+  --query "StackResources[?ResourceType=='AWS::CloudFront::ResponseHeadersPolicy'].PhysicalResourceId | [0]")
+aws cloudfront get-response-headers-policy --id "$rhp" --profile admin \
+  --query 'ResponseHeadersPolicy.ResponseHeadersPolicyConfig.Name' --output text   # PortfolioStack-site-headers
+delivery=$(aws logs describe-deliveries --region us-east-1 --profile admin --output text \
+  --query "deliveries[?deliverySourceName=='PortfolioStack-site-access'].id | [0]")
+aws logs describe-deliveries --region us-east-1 --profile admin \
+  --query "length(deliveries[?deliverySourceName=='PortfolioStack-site-access'])"   # 1
+echo "rhp=$rhp delivery=$delivery"
+fetch_toolkit_template "$WORK/toolkit-narrow.json"
+aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$WORK/toolkit-narrow.json" \
+  --parameter-overrides "ResponseHeadersPolicyId=$rhp" "LogDeliveryId=$delivery" AllowWildcardIds=false \
+  --capabilities CAPABILITY_NAMED_IAM --no-execute-changeset --profile admin --region us-east-1
+read -r -p 'Paste the new toolkit change-set ARN: ' toolkit_change_set_arn
+review_toolkit_change_set "$toolkit_change_set_arn"
+```
+
+- [ ] **[agent]** Pass only if there is exactly one delivery for the source, both printed IDs match `[A-Za-z0-9-]+`, `Params` change only `ResponseHeadersPolicyId` and `LogDeliveryId` (to the printed IDs) and `AllowWildcardIds` (to `false`), and `Changes` is exactly `Modify` `SiteEdgeProvisioningPolicy`. Then the operator executes the reviewed ARN and waits, as in B2. Only after this does B8 start, so the wildcard window covers just the B6 execute and its possible rollback.
+
+- [ ] **First rollout failed or stalled.** Keep the wildcard window open while CloudFormation may still need to delete the new resources.
+  - **`UPDATE_ROLLBACK_IN_PROGRESS`:** wait for it to finish.
+  - **`UPDATE_ROLLBACK_COMPLETE`:** the headers policy and the delivery are gone, and the retained log bucket stays. Confirm with `aws logs describe-deliveries` (no `PortfolioStack-site-access` delivery) and `list-response-headers-policies --type custom` (no `PortfolioStack-site-headers`). Then restore the pre-B2 toolkit on the reviewed path: deploy `"$WORK/toolkit-live.json"` (B2's rollback copy) with `AllowWildcardIds=false` and `FreezeAssets=false` (B7's reopen in the same update; nothing is publishing). The change set must be exactly `Remove` `SiteEdgeProvisioningPolicy` and `Modify` `CloudFormationExecutionRole` (the `ApplicationBuckets` ARN), and the three new parameters disappear. Record the retained bucket's name: a retry reuses the pattern, and an empty bucket can be deleted with the admin profile.
+  - **`UPDATE_ROLLBACK_FAILED`:** stop with the wildcard window open, and record it. The owner decides how to continue the rollback.
+  - **Stalled:** if B6 can't execute in the same session (G2 failed, verification refused, or the operator stops), restore the pre-B2 toolkit the same way before ending the session. Never leave the wildcard IDs in place overnight.
+
 ### B7: Reopen publication
 
 - [ ] After B8's header and site checks pass: `fetch_toolkit_template "$WORK/toolkit-reopen.json"`, deploy with `FreezeAssets=false` as the sole override on the reviewed path, review (only `FreezeAssets` changes), execute.
@@ -772,7 +813,7 @@ Expected: `content-security-policy-report-only` with the B3 template value on ev
   - `contactPosts`: lines with `cs-method` `POST` and `cs-uri-stem` `/api/contact`, and how many of them have a key set other than `ACCESS_LOG_FIELDS`;
   - `keyPrefixes`: the distinct first four key segments, with the account and distribution IDs replaced by `<account>` and `<distribution>`.
 
-  No value is ever printed. Test it on a synthetic folder first: one clean line, one with `c-ip`, one with an IP in `cs-uri-stem`.
+  No value is ever printed. It exits non-zero without printing when it gets fewer than three arguments, an account that isn't 12 digits or an empty distribution ID, and, before printing, it checks its own summary: if the text contains the account ID, the distribution ID or any IP or email pattern, it prints only `STOP: redaction failed` and exits 1. Test it on a synthetic folder first: one clean line, one with `c-ip`, one with an IP in `cs-uri-stem`, a key prefix carrying a fake account and distribution ID, and a run with a missing argument.
 
 - [ ] **Operator: logs.** Delivery can take several minutes, and AWS says it is reliable about four hours after enablement, so retry after 15 minutes, 60 minutes and 4 hours before calling it a failure.
 
@@ -782,42 +823,28 @@ log_bucket=$(aws cloudformation describe-stacks --stack-name PortfolioStack --pr
 aws logs describe-deliveries --region us-east-1 --profile admin \
   --query "deliveries[?deliverySourceName=='PortfolioStack-site-access'].{id:id,source:deliverySourceName,fields:recordFields}"
 account=$(aws sts get-caller-identity --profile admin --query Account --output text)
-dist=$(aws cloudformation describe-stacks --stack-name PortfolioStack --profile admin --region us-east-1 \n  --query "Stacks[0].Outputs[?OutputKey=='DistributionId'].OutputValue" --output text)
-mkdir -p "$WORK/logs"
-aws s3 cp "s3://$log_bucket/" "$WORK/logs/" --recursive --profile admin --only-show-errors
-node.exe "$WORK/log-screen.mjs" "$WORK/logs" "$account" "$dist"
-rm -rf "$WORK/logs"   # the bucket is the only copy; it expires after 30 days
+dist=$(aws cloudformation describe-stacks --stack-name PortfolioStack --profile admin --region us-east-1 \
+  --query "Stacks[0].Outputs[?OutputKey=='DistributionId'].OutputValue" --output text)
+echo "dist=$dist log_bucket=$log_bucket"   # the account ID is not printed
+if [[ "$account" =~ ^[0-9]{12}$ && "$dist" =~ ^E[A-Z0-9]+$ && "$log_bucket" == portfoliostack-sitelogsbucket* ]]; then
+  mkdir -p "$WORK/logs" &&
+    aws s3 cp "s3://$log_bucket/" "$WORK/logs/" --recursive --profile admin --only-show-errors &&
+    node.exe "$WORK/log-screen.mjs" "$WORK/logs" "$account" "$dist"
+  echo "screen_exit=$?"
+  rm -rf "$WORK/logs"   # the bucket is the only copy; it expires after 30 days
+else
+  echo 'STOP: a lookup failed; nothing was downloaded.'
+fi
 aws s3api get-bucket-policy --bucket "$log_bucket" --profile admin --query Policy --output text
 ```
 
-Paste the delivery query, the screening JSON and the bucket policy, never raw log lines. If a count is non-zero, inspect that object locally and report only the field name and the shape of the value (for example "an IPv4 address in `cs-uri-stem` from a scanner"), not the value.
+Paste the delivery query, the screening JSON with `screen_exit=0`, and the bucket policy, never raw log lines. If a count is non-zero, inspect that object locally and report only the field name and the shape of the value (for example "an IPv4 address in `cs-uri-stem` from a scanner"), not the value.
 
 - [ ] **Agent: check the screening output.** Pass only if `lines` > 0, `unparsable`, `keySetMismatches` and every `excludedPresent` count are 0, and `contactPosts` ≥ 1 with no mismatch (the contact submission is logged as a size only, since no field holds a body). Non-zero `ipv4`/`ipv6`/`at` counts in `cs-uri-stem` can come from scanner paths: accept them if the operator's local look confirms that, and record it. Non-zero counts in any other field: stop. `keyPrefixes` is what the README's access-log path states (correct it if not). The delivery's `recordFields` equal `ACCESS_LOG_FIELDS`. The live bucket policy matches the template's two statements plus the SSL deny, with **no** extra service-appended statement (Review Focus 4). If there is one, compare it with the stack's source-account and prefix conditions before copying it into Task 6's statements in a follow-up, so the next release doesn't remove it.
 - [ ] **Operator, about a day later: cost.** In Cost Explorer, filter service CloudWatch and look for usage type `*-S3-Egress-Bytes`. Paste it. Expected: $0.00 or cents. This settles the CloudFront vs CloudWatch docs wording (Design decisions › Log delivery).
 
-### B9: Narrow the toolkit and record
+### B9: Record
 
-- [ ] **[operator]** Narrow `ResponseHeadersPolicyId` (D1) and `LogDeliveryId` (review M-01), after B8:
-
-```sh
-rhp=$(aws cloudformation describe-stack-resources --stack-name PortfolioStack --profile admin --region us-east-1 --output text \
-  --query "StackResources[?ResourceType=='AWS::CloudFront::ResponseHeadersPolicy'].PhysicalResourceId | [0]")
-aws cloudfront get-response-headers-policy --id "$rhp" --profile admin \
-  --query 'ResponseHeadersPolicy.ResponseHeadersPolicyConfig.Name' --output text   # PortfolioStack-site-headers
-delivery=$(aws logs describe-deliveries --region us-east-1 --profile admin --output text \
-  --query "deliveries[?deliverySourceName=='PortfolioStack-site-access'].id | [0]")
-aws logs describe-deliveries --region us-east-1 --profile admin \
-  --query "length(deliveries[?deliverySourceName=='PortfolioStack-site-access'])"   # 1
-echo "rhp=$rhp delivery=$delivery"
-fetch_toolkit_template "$WORK/toolkit-narrow.json"
-aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$WORK/toolkit-narrow.json" \
-  --parameter-overrides "ResponseHeadersPolicyId=$rhp" "LogDeliveryId=$delivery" AllowWildcardIds=false \
-  --capabilities CAPABILITY_NAMED_IAM --no-execute-changeset --profile admin --region us-east-1
-read -r -p 'Paste the new toolkit change-set ARN: ' toolkit_change_set_arn
-review_toolkit_change_set "$toolkit_change_set_arn"
-```
-
-- [ ] **[agent]** Pass only if there is exactly one delivery for the source, both printed IDs match `[A-Za-z0-9-]+`, `Params` change only `ResponseHeadersPolicyId` and `LogDeliveryId` (to the printed IDs) and `AllowWildcardIds` (to `false`), and `Changes` is exactly `Modify` `SiteEdgeProvisioningPolicy`. Then the operator executes the reviewed ARN and waits, as in B2.
 - [ ] Record the deployed commit, the change-set ARNs (application and toolkit), the headers policy ID and the delivery ID in this plan, and update ROADMAP #14 (Report-Only live) and #18 (✅ after B8).
 
 ---
@@ -829,7 +856,7 @@ review_toolkit_change_set "$toolkit_change_set_arn"
   2. B8's browser checks passed with zero violations, and were repeated after any release in the soak.
   3. Every release since B8 passed `pnpm test:csp` and the release workflow's strict-synth coverage step.
   4. No new inline script, external origin or inline style has landed since B8 (`git log -p <B8 commit>..main -- frontend/index.html frontend/vite.config.ts frontend/src`).
-  5. B9 is done: `ResponseHeadersPolicyId` and `LogDeliveryId` are the physical IDs and `AllowWildcardIds=false`.
+  5. B6a is done: `ResponseHeadersPolicyId` and `LogDeliveryId` are the physical IDs and `AllowWildcardIds=false`.
   6. The operator states "go" in the session.
 - [ ] **C1 (agent, TDD):** a PR changing `infra/cdk.json` `portfolio.csp.mode` to `"enforce"`. The Task 4 tests already cover both modes; update the `portfolio-app.test.ts` expectation for the real `cdk.json` to `mode: 'enforce'` first and see it fail. Run `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check` and commit `feat(infra): enforce the content security policy`. Owner merges.
 - [ ] **C2 (operator):** release as in B3 and B5-B7. No toolkit change is needed beyond the freeze and reopen. Gate G2 now expects only `Modify AWS::CloudFront::ResponseHeadersPolicy` (`Replacement: False`) plus BucketDeployment rows if site files changed.
