@@ -388,8 +388,9 @@ own retention controls, so apply the same period there.
 
 CloudFront standard logging v2 delivers access logs as JSON to the `SiteLogsBucket…` bucket (output
 `AccessLogBucketName`): private, SSE-S3, SSL-only, bucket-owner-enforced and unversioned, so the
-30-day expiry (`portfolio.accessLogs.retentionDays`) is final. Keys follow
-`AWSLogs/<account>/CloudFront/<distribution>/<yyyy>/<MM>/<dd>/<HH>/`.
+30-day expiry (`portfolio.accessLogs.retentionDays`) is final. Keys are expected under
+`AWSLogs/<account>/CloudFront/<distribution>/<yyyy>/<MM>/<dd>/<HH>/` (CloudFront's documented
+default without a destination prefix; the first release confirms it, plan step B8).
 
 - **Kept:** date and time, edge location and request ID, host header, method, path, status, bytes
   sent and received, timings, cache result types, protocol and TLS version, content type, cache
@@ -398,7 +399,10 @@ CloudFront standard logging v2 delivers access logs as JSON to the `SiteLogsBuck
   `x-forwarded-for`, `c-port`, `asn`, `cs(Cookie)`, `cs(User-Agent)`, `cs(Referer)`,
   `cs-uri-query`, `cs(Host)` and function log data. No field holds a request or response body.
 - **Bucket policy:** only `delivery.logs.amazonaws.com`, for this stack's delivery source, may write
-  under `AWSLogs/<account>/`. The stack owns the statement, so the log service doesn't add its own.
+  under `AWSLogs/<account>/`. The stack owns that statement, so the log service shouldn't need to
+  append its own (it can, since the execution role may put this bucket's policy). A live policy
+  with an extra statement is drift that the next release removes: copy its shape into
+  `access-logs.ts` instead. Plan step B8 compares the live policy with the template.
 - **Read them** (admin profile):
 
   ```sh
