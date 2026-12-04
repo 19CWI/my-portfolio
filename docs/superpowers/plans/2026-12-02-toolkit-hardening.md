@@ -543,7 +543,7 @@ Known failures in B1:
 
 ### B2: R2 — deploy the merged template (#12, #13, guard)
 
-- [ ] **Precondition:** the PR is merged, B1 is verified, and B0 has been re-run. Re-run Task 0 Step 2 section 8 before R2 and confirm the legacy portfolio HTTP API is absent. Before applying the guarded template to an active validation environment, make the same check in its account and region. If a legacy HTTP API remains, hold R2 for that environment and retain its current toolkit permissions while the operator completes the owning stack's reviewed migration or teardown. Repeat the inventory after cleanup.
+- [x] **Precondition:** the PR is merged, B1 is verified, and B0 has been re-run. Re-run Task 0 Step 2 section 8 before R2 and confirm the legacy portfolio HTTP API is absent. Before applying the guarded template to an active validation environment, make the same check in its account and region. If a legacy HTTP API remains, hold R2 for that environment and retain its current toolkit permissions while the operator completes the owning stack's reviewed migration or teardown. Repeat the inventory after cleanup.
 
 Then, on up-to-date `main`:
 
@@ -578,12 +578,12 @@ review_toolkit_change_set "$r2"
 
 Paste the `diff` and the change set. **No `--parameter-overrides`:** every existing parameter keeps its value, `LegacyHttpApiId` disappears, and `AllowWildcardIds`/`BootstrapVariant` take their defaults.
 
-- [ ] **Gate G2 (agent):**
+- [x] **Gate G2 (agent):**
   - The `diff` matches Tasks 3–5 only. The deployed alarm provisioning policy from #10 is already in the baseline.
   - `Params`: the five narrowed IDs, `AllowWildcardIds=false`, `FreezeAssets=false`, no `LegacyHttpApiId`.
   - `Changes`: only `Modify` with `R: "False"` on `CloudFormationExecutionRole`, `PrepareRole`, `ExecuteRole`, `FilePublishingRole`, `WorkloadBoundary`, `StagingBucket` and `BootstrapVersion` (`AWS::SSM::Parameter`). No `Add`, no `Remove`, no `True`/`Conditional`, and nothing on `StagingBucketPolicy`.
   - Otherwise delete the change set and stop.
-- [ ] **Execute** as in B1, with `$r2`.
+- [x] **Execute** as in B1, with `$r2`.
 
 Known failures in B2:
 
@@ -604,7 +604,7 @@ aws sts assume-role --role-arn "$fp" --role-session-name smoke --profile portfol
 aws sts assume-role --role-arn "$fp" --role-session-name smoke --external-id probe --profile portfolio-prepare 2>&1 | grep -o AccessDenied   # AccessDenied
 ```
 
-- [ ] **Gate G3 (agent):** all six results as commented. `AccessDenied` on a `portfolio-prepare`/`portfolio-execute` `get-caller-identity` means the profile in `~/.aws/config` sets `external_id`. Remove that line, because the operator roles never needed it. Don't loosen the trust policy.
+- [x] **Gate G3 (agent):** all six results as commented. `AccessDenied` on a `portfolio-prepare`/`portfolio-execute` `get-caller-identity` means the profile in `~/.aws/config` sets `external_id`. Remove that line, because the operator roles never needed it. Don't loosen the trust policy.
 
 ### B4: Rollback (only on instruction from the agent)
 
@@ -613,21 +613,28 @@ aws sts assume-role --role-arn "$fp" --role-session-name smoke --external-id pro
 
 ### B5: Probe release (open question 5)
 
-- [ ] Build and prepare exactly as in [README › Releasing](../../../README.md#releasing) steps 1–2. The build command no longer takes `-f origin-stage=…`. If an old shell history line still passes it, GitHub rejects the dispatch with an unexpected-input error; drop the flag.
-- [ ] **If `main` has no stack changes since the last release:** expected `release:prepare` output: no `not authorized`, and no `Bootstrap stack outdated` notice. The CLI caches notices, so a notice that still appears right after B2 is only noted, not treated as a failure. Then `No executable change set was prepared for PortfolioStack.` with exit code 1. Confirm that the empty change set is why:
+- [x] Build and prepare exactly as in [README › Releasing](../../../README.md#releasing) steps 1–2. The build command no longer takes `-f origin-stage=…`. If an old shell history line still passes it, GitHub rejects the dispatch with an unexpected-input error; drop the flag.
+- [x] **If `main` has no stack changes since the last release:** expect `No executable change set was prepared for PortfolioStack.` with exit code 1. Query the exact probe run to confirm why:
 
 ```sh
-aws cloudformation list-change-sets --stack-name PortfolioStack --profile admin --region us-east-1 --output table \
-  --query 'sort_by(Summaries,&CreationTime)[-1].[ChangeSetName,Status,StatusReason]'
+aws cloudformation list-change-sets --stack-name PortfolioStack --profile admin --region us-east-1 --output json \
+  --query "Summaries[?starts_with(ChangeSetName,'portfolio-${commit:0:12}-${run_id}-')].{Status:Status,Execution:ExecutionStatus,Reason:StatusReason}"
 ```
 
-Expected: `FAILED` with `The submitted information didn't contain changes…`. This proves #13 left the deployed stack unchanged. It also shows that the prepare role, file publishing (new trust and `aws:ResourceAccount`) and the bootstrap version check all work. The next prepare deletes the empty change set (the prepare role may delete change sets).
+Expected: `FAILED` and `UNAVAILABLE` with `The submitted information didn't contain changes…`. This confirms that #13 left the deployed application stack unchanged and that the prepare role could reach change-set creation through the upgraded toolkit. The next prepare can delete the empty change set.
 
 - [ ] **If `main` has stack or asset changes since the latest deployment:** review this as a normal release. For freeze and reopen, use `fetch_toolkit_template` to save a fresh compact template that retains R2. Freeze, run `release:verify`, then review with the execute role as in README step 3. **Gate G5 (agent, on the pasted `describe-change-set` JSON):** stop on any `Remove` or `Replacement: True`. Stop on `Replacement: Conditional` except for the two site asset deployments, `SiteDeployShell…` and `SiteDeployStatic…`, when `SourceObjectKeys` is the only changed property and the new keys match the verified assembly, as in the recorded #17 release. Changes on the four CloudFront/ACM types are limited to an in-place `Modify` of the distribution. Every change must be explained by a commit on `main`. Then execute, run the step 4 smoke checks, and reopen publication.
 
 ### B6: Close-out
 
-- [ ] Record the R2 change-set ARN, the deployed commit and the B5 result. The R1 evidence above records the operator's exact-ARN confirmation. Mark ROADMAP #11–#13 ✅ (and the Phase 2 line). Drop the "Bootstrap stack outdated: expected" wording if any survived.
+- [x] Record the R2 change-set ARN, toolkit source commit and B5 result. The R1 evidence above records the operator's exact-ARN confirmation. Mark ROADMAP #11–#13 ✅ (and the Phase 2 line).
+
+### Rollout evidence (2026-12-03)
+
+- R2 used the version-34 toolkit from merge commit `50a00be125113515063514ad845b9659364d8c83` and change set `arn:aws:cloudformation:us-east-1:<account>:changeSet/awscli-cloudformation-package-deploy-1796345125/c002545a-b415-42c3-b3e5-29c4d94cf11a`.
+- The preflight showed no legacy HTTP API and an in-sync production toolkit. R2 retained all five narrowed IDs and set `AllowWildcardIds=false`. CloudFormation applied the seven reviewed in-place updates and returned `UPDATE_COMPLETE` for the exact change set. It reported bootstrap version `34` and `FreezeAssets=false`.
+- Admin and prepare both read version `34` from SSM, and both operator profiles resolved to the expected roles. Prepare could assume the file-publishing role without an external ID. STS rejected the same request with `AccessDenied` when an external ID was supplied.
+- Probe run `47239934053` built the toolkit merge commit with assembly SHA-256 `3f24d7c1207dd6c9bbd16b254eaa5477c1a96e198426ecfc19f16da25c29f2d6`. CDK reported `PortfolioStack (no changes)`. The exact probe change set was `FAILED` and `UNAVAILABLE` because the submitted information contained no changes. The application stack stayed on its existing release, and publication remained open.
 
 ---
 
