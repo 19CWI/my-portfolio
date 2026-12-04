@@ -712,7 +712,7 @@ Expected: the attached list contains `portfolio-portfolio-site-edge-us-east-1` b
 ### B3: Build the release
 
 - [ ] README › Releasing step 1 (`gh workflow run deploy.yml --ref main -f target=production -f expire-messages=true` and the following lines). Record `run_id`, `commit`, `assembly_sha256` and `release_dir`. The workflow's strict-synth coverage step must have passed.
-- [ ] **Agent:** in the downloaded assembly, `grep -o 'Content-Security-Policy-Report-Only' "$release_dir"/*.template.json | head -1` prints a match, and the template's CSP lists `https://static.cloudflareinsights.com` in `script-src` and `https://cloudflareinsights.com` in `connect-src`.
+- [ ] **Agent:** in the downloaded assembly, `grep -o 'Content-Security-Policy-Report-Only' "$release_dir"/assembly/PortfolioStack.template.json | head -1` prints a match, and the template's CSP lists `https://static.cloudflareinsights.com` in `script-src` and `https://cloudflareinsights.com` in `connect-src`.
 
 ### B4: Local enforcing preview (operator browser, no AWS)
 
@@ -745,6 +745,7 @@ aws cloudformation describe-change-set --change-set-name "$change_set_arn" --pro
 
 - `Add`: `AWS::CloudFront::ResponseHeadersPolicy`, `AWS::S3::Bucket` (`SiteLogsBucket…`), `AWS::S3::BucketPolicy` (`SiteLogsBucketPolicy…`), `AWS::Logs::DeliverySource`, `AWS::Logs::DeliveryDestination`, `AWS::Logs::Delivery`.
 - `Modify` with `Replacement: False`: `AWS::CloudFront::Distribution`, the `Custom::CDKBucketDeployment` resources (site files changed), and their Lambda/layer if the CDK asset hashes changed.
+- Also allowed (seen in the first release): `Modify` of the four `Alias…` `AWS::Route53::RecordSet` rows whose only detail is `ResourceAttribute` / `SiteDistribution….DomainName` / `Dynamic` / `RequiresRecreation: Never` (they read the modified distribution's domain name; check their template entries are unchanged), and `Modify` `CDKMetadata` (`Analytics` only).
 - No `Remove`, no `Replacement: True`, no `AWS::IAM::*` or `AWS::SES::*` change, and `release:prepare` didn't exit 2.
 
 Extra or unexplained rows: stop and run the error protocol.
@@ -805,7 +806,7 @@ review_toolkit_change_set "$toolkit_change_set_arn"
 for p in /about /experience /projects /contact /assets/resume.pdf /static/does-not-exist.js; do
   echo "== $p"; curl -sI "https://iwamototech.ca$p" | grep -iE '^(content-security-policy|x-frame-options|x-xss-protection|strict-transport-security|referrer-policy|x-content-type-options)'
 done
-curl -sI https://iwamototech.ca/about | node scripts/csp-coverage.mjs frontend/dist -
+curl -sI https://iwamototech.ca/about | node.exe scripts/csp-coverage.mjs frontend/dist -   # node.exe: the Git Bash node wrapper can't read a pipe
 curl -s https://iwamototech.ca/about/ | grep -o '<script type="module" src="https://static.cloudflareinsights.com[^>]*>'
 curl -s https://iwamototech.ca/contact/ | grep -c cloudflareinsights   # 0: Contact is untracked (review M-02)
 ```
@@ -855,14 +856,29 @@ Paste the delivery query, the screening JSON with `screen_exit=0`, and the bucke
 
 ### B9: Record
 
-- [ ] Record the deployed commit, the change-set ARNs (application and toolkit), the headers policy ID and the delivery ID in this plan, and update ROADMAP #14 (Report-Only live) and #18 (✅ after B8).
+- [x] Record the deployed commit, the change-set ARNs (application and toolkit), the headers policy ID and the delivery ID in this plan, and update ROADMAP #14 (Report-Only live) and #18 (✅ after B8).
+
+### Part B evidence (2026-12-04, recorded by the orchestrator)
+
+- **B1:** `VITE_CF_ANALYTICS_TOKEN` set; toolkit `FreezeAssets=false`, `AllowWildcardIds=false`, no `*` IDs.
+- **B2:** guard `PASS` / `exit=0` (it was also dry-run offline beforehand: `PASS` for the pre-PR render versus the release render, `STOP` for a tampered one). Release toolkit 31,403 bytes, live 27,651. Change set `…changeSet/awscli-cloudformation-package-deploy-1796415283/7efc306e-…-3dc154154160`: `Params` unchanged apart from `AllowWildcardIds=true`, `ResponseHeadersPolicyId=*`, `LogDeliveryId=*` and `LogsBucketPattern=portfoliostack-sitelogsbucket*`; `Changes` exactly `Add SiteEdgeProvisioningPolicy` and `Modify CloudFormationExecutionRole` (`Replacement: False`). Executed, `toolkit_wait=0`; the execution role has the alarms, site-edge and mail-domain policies attached.
+- **B3:** run `47417222734`, commit `306df763355ffc27cd4b099dd8edfa2aa2b2d321`, assembly SHA-256 `489b000344d071e67409d9a8ed31ecfa953605012256c6ae3476181050527331`. The template is at `assembly/PortfolioStack.template.json` (B3's grep path corrected): Report-Only CSP with `script-src 'self' 'sha256-Hr/9KBqLZ1OnEiB8VibKTTu0VJ4uDP3kl53QcyXfs3w=' https://static.cloudflareinsights.com` and `connect-src 'self' https://cloudflareinsights.com`.
+- **B4:** the agent built with the production token (`turbo run build synth:check`; `pnpm check` in the main checkout failed on Prettier scanning `.claude/worktrees/`, now ignored); CSP identical to the release template; beacon in the shell and About, absent from Contact. Operator preview: no `Refused to …` line; `cdn-cgi/rum` failed CORS from `localhost` (expected, Decision 3). **Defect found:** `vite preview` serves the shell for `/contact`, so the isolation guard reloaded forever. `/contact/` rendered the form, and its submission failed at the preview proxy (no backend), not at the CSP. Production routes `/contact` to `contact/index.html` (`ROUTES` in the viewer function), so it wasn't affected. Fixed in the follow-up (loop breaker, preview routing).
+- **B5:** `release:prepare` first failed with `SignatureDoesNotMatch` on `sts get-caller-identity` using `aws configure export-credentials` output (AWS CLI 2.34.9 on Windows; the output contains CRs, but stripping them didn't help). It ran with `AWS_PROFILE=portfolio-prepare`, and the README now says so. Change set `…changeSet/portfolio-306df763355f-47417222734-65e9f83a/99a28f3d-…-6ca1b0839d7b`, 14 rows. G2 passed: the six `Add` rows; `Modify` of the distribution (`False`) and both `CDKBucketDeployment`s; plus the four alias records (`ResourceAttribute` on `SiteDistribution390DED28.DomainName`, `Dynamic`, `Never`; template entries byte-identical to run `47267575938`) and `CDKMetadata` (`Analytics`), now allowed in G2.
+- **B6:** freeze change set: only `FreezeAssets=true`, `Modify StagingBucketPolicy`. `release:verify`: "Verified 6 frozen objects … and 6 change-set asset references", exit 0. App change set executed, `app_wait=0`, `UPDATE_COMPLETE`.
+- **B6a:** headers policy `d2915ec2-ea90-4f3a-a823-13579a11b9b3` (`PortfolioStack-site-headers`), delivery `LBsv7bTHzZcyauFo` (exactly one). Narrowing change set: only those two IDs and `AllowWildcardIds=false`, `Modify SiteEdgeProvisioningPolicy`. Executed, `narrow_wait=0`, before any B8 step.
+- **B8 headers and site:** all six paths (including `/assets/resume.pdf` and the 403 for a missing static file) send the Report-Only CSP, `X-Frame-Options: DENY` and `X-XSS-Protection: 0`; Referrer-Policy, HSTS and nosniff are unchanged from Task 0 Step 5. The live CSP is byte-identical to B4's. Coverage check exit 0 (run by the agent, because the operator's Git Bash `node` wrapper couldn't read the pipe). The beacon is on About with the recorded token and absent from Contact. `/` returned `200 …/about`; the function URL returned `403`.
+- **B7:** reopen change set: only `FreezeAssets=false`, `Modify StagingBucketPolicy`; `reopen_wait=0`.
+- **B8 browser:** `beacon.min.js` `200` from `static.cloudflareinsights.com` (also on `www`); the Cloudflare dashboard shows the visits; one contact message produced exactly one email. **Violation:** on every page, `'unsafe-eval'` is reported from the main bundle. The cause is Zod 4's `allowsEval` probe (`Function("")`), which runs in the `ZodObject` constructor when the shared contact schema is evaluated. It's harmless in Report-Only, and Zod catches the error when enforced, but G3 needs zero violations. Fixed in the follow-up (`z.config({ jitless: true })` in `@portfolio/shared`).
+- **B8 logs:** delivery `LBsv7bTHzZcyauFo` with exactly the 21 `ACCESS_LOG_FIELDS`. Screening (local, `screen_exit=0`): 2 objects, 41 lines, 0 unparsable, 0 key-set mismatches, every excluded field 0, no IPv4/IPv6/`@` values, 1 contact POST with no mismatch, key prefix `AWSLogs/<account>/CloudFront/<distribution>`. The live bucket policy is exactly the stack's three statements (SSL deny, `PutObject` on `AWSLogs/<account>/*`, `GetBucketAcl`/`ListBucket`), with no service-appended statement.
+- **Pending:** the cost check (`*-S3-Egress-Bytes`, about a day later). The Part C soak counts from the release of the follow-up branch `fix/csp-release-followups` (the Zod fix), not from this release.
 
 ---
 
 ## Part C — Enforce the CSP
 
 - [ ] **Gate G3 (stop/go before enforcing).** Go only if all of these hold:
-  1. Report-Only has been live for 7 days (Q5).
+  1. Report-Only has been live for 7 days (Q5), counted from the release that contains the Zod `jitless` fix.
   2. B8's browser checks passed with zero violations, and were repeated after any release in the soak.
   3. Every release since B8 passed `pnpm test:csp` and the release workflow's strict-synth coverage step.
   4. No new inline script, external origin or inline style has landed since B8 (`git log -p <B8 commit>..main -- frontend/index.html frontend/vite.config.ts frontend/src`).
