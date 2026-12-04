@@ -24,16 +24,17 @@ and asset bucket the application synthesizer expects.
    bucket and CloudFront's default domain. For initial creation, pass `AllowWildcardIds=true`
    with the wildcard IDs required by the rehearsal.
 
-| Parameters                                                                              | Values                                                                                                                                              |
-| --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `AppStackName`, `Qualifier`                                                             | `PortfolioStack` and `portfolio` in production. Match the assembly and AWS operator settings.                                                       |
-| `PrepareOperatorArn`, `ExecuteOperatorArn`                                              | Exact IAM role ARNs approved for the two operator sessions.                                                                                         |
-| `SiteBucketPattern`, `MessagesBucketPattern`                                            | `portfoliostack-sitesitebucket*` and `portfoliostack-contactmessagesbucket*` (the stack-specific generated prefixes), or the exact bucket names.    |
-| `OwnerEmail`, `SenderEmail`                                                             | Runtime boundary values, matching the two private release parameters. For address changes, review the toolkit and application change sets together. |
-| `DistributionId`, `OriginRequestPolicyId`, `SiteOacId`, `ContactOacId`, `CertificateId` | Use the physical IDs from the stack resources. Initial creation or a reviewed replacement can use `*` with `AllowWildcardIds=true`.                 |
-| `AllowWildcardIds`                                                                      | Defaults to `false`. Set back to `false` after replacing temporary wildcards with physical IDs.                                                     |
-| `HostedZoneId`, `DomainName`                                                            | The hosted zone and domain in use.                                                                                                                  |
-| `FreezeAssets`                                                                          | Start with `false` to prepare and publish. Set `true` before inspecting and executing.                                                              |
+| Parameters                                                                              | Values                                                                                                                                                                      |
+| --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AppStackName`, `Qualifier`                                                             | `PortfolioStack` and `portfolio` in production. Match the assembly and AWS operator settings.                                                                               |
+| `PrepareOperatorArn`, `ExecuteOperatorArn`                                              | Exact IAM role ARNs approved for the two operator sessions.                                                                                                                 |
+| `SiteBucketPattern`, `MessagesBucketPattern`                                            | `portfoliostack-sitesitebucket*` and `portfoliostack-contactmessagesbucket*` (the stack-specific generated prefixes), or the exact bucket names.                            |
+| `OwnerEmail`, `SenderEmail`                                                             | Runtime boundary values, matching the two private release parameters. For address changes, review the toolkit and application change sets together.                         |
+| `DistributionId`, `OriginRequestPolicyId`, `SiteOacId`, `ContactOacId`, `CertificateId` | Use the physical IDs from the stack resources. Initial creation or a reviewed replacement can use `*` with `AllowWildcardIds=true`.                                         |
+| `AllowWildcardIds`                                                                      | Defaults to `false`. Set back to `false` after replacing temporary wildcards with physical IDs.                                                                             |
+| `HostedZoneId`, `DomainName`                                                            | The hosted zone and domain in use.                                                                                                                                          |
+| `DkimToken1`, `DkimToken2`, `DkimToken3`                                                | The domain identity's Easy DKIM tokens, equal to `portfolio.domain.dkimTokens` in `infra/cdk.json`. Keep the `unused` defaults only while `DomainName` is `unused.invalid`. |
+| `FreezeAssets`                                                                          | Start with `false` to prepare and publish. Set `true` before inspecting and executing.                                                                                      |
 
 The toolkit does not create a general-purpose deployment or lookup role. The prepare role creates
 change sets and may assume the file-publishing role. The execute role can inspect and execute a
@@ -45,7 +46,10 @@ attached to the same role covers the stack's metric alarms and SNS topic, and th
 filter and SES event destination. A second managed policy covers the imported SES domain identity
 (read and update only, never create or delete) and its DKIM, MAIL FROM and DMARC records, allowed by
 record name and type only, plus `route53:ListHostedZones`, which the record read handler needs to
-import them. The contact configuration set (`<stack>-contact-mail`) is allowed
+import them. The three DKIM names are pinned by the `DkimToken1`–`DkimToken3` parameters, so the
+role can't publish another DKIM selector for the domain. A rule rejects the `unused` defaults once
+`DomainName` is set. A new identity has new tokens: update the toolkit parameters first, then
+`cdk.json`. The contact configuration set (`<stack>-contact-mail`) is allowed
 in both the application policy and the boundary,
 because SES authorizes `SendEmail` against the configuration set as well as the identity. A new
 resource type will likely need a policy addition here before its release.

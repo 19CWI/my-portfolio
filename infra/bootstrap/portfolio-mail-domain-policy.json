@@ -27,7 +27,9 @@
       "Condition": {
         "ForAllValues:StringLike": {
           "route53:ChangeResourceRecordSetsNormalizedRecordNames": [
-            { "Fn::Sub": "*._domainkey.${DomainName}" }
+            { "Fn::Sub": "${DkimToken1}._domainkey.${DomainName}" },
+            { "Fn::Sub": "${DkimToken2}._domainkey.${DomainName}" },
+            { "Fn::Sub": "${DkimToken3}._domainkey.${DomainName}" }
           ]
         },
         "ForAllValues:StringEquals": { "route53:ChangeResourceRecordSetsRecordTypes": ["CNAME"] }

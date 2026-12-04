@@ -556,6 +556,31 @@ const mailPolicy = resources.MailDomainProvisioningPolicy;
 const mailStatements = mailPolicy?.Properties.PolicyDocument.Statement ?? [];
 const domainIdentity =
   'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${DomainName}';
+const dkimTokenParameters = ['DkimToken1', 'DkimToken2', 'DkimToken3'];
+const dkimTokens = ['a'.repeat(31) + '1', 'b'.repeat(31) + '2', 'c'.repeat(31) + '3'];
+const mailValues = {
+  DomainName: 'example.com',
+  ...Object.fromEntries(dkimTokenParameters.map((name, index) => [name, dkimTokens[index]])),
+};
+// Evaluates the Fn::Equals, Fn::Not, Fn::And and Ref forms the toolkit's rules use.
+const evaluate = (expression, values) => {
+  if (typeof expression === 'string') return expression;
+  if (expression.Ref) {
+    assert.ok(Object.hasOwn(values, expression.Ref), `Missing rule test value: ${expression.Ref}`);
+    return values[expression.Ref];
+  }
+  if (expression['Fn::Equals']) {
+    const [left, right] = expression['Fn::Equals'].map((value) => evaluate(value, values));
+    return left === right;
+  }
+  if (expression['Fn::Not']) return !evaluate(expression['Fn::Not'][0], values);
+  if (expression['Fn::And']) return expression['Fn::And'].every((value) => evaluate(value, values));
+  throw new Error(`Unsupported rule expression: ${JSON.stringify(expression)}`);
+};
+const failedAssertions = (rule, values) =>
+  rule.RuleCondition && !evaluate(rule.RuleCondition, values)
+    ? []
+    : rule.Assertions.filter(({ Assert }) => !evaluate(Assert, values));
 
 test('the mail-domain policy is a separate managed policy on the execution role', () => {
   assert.ok(mailPolicy, 'MailDomainProvisioningPolicy is required');
@@ -619,13 +644,13 @@ test('the stack execution role reads and updates only the domain SES identity', 
   );
 });
 
+const resolveMailName = (value) =>
+  (typeof value === 'string' ? value : (value['Fn::Sub'] ?? `\${${value.Ref}}`)).replace(
+    /\$\{(DomainName|DkimToken[1-3])\}/g,
+    (_, name) => mailValues[name],
+  );
+
 test('mail DNS changes are limited to DKIM, MAIL FROM and DMARC names and types', () => {
-  const domain = 'example.com';
-  const resolve = (value) =>
-    (typeof value === 'string' ? value : (value['Fn::Sub'] ?? `\${${value.Ref}}`)).replaceAll(
-      '${DomainName}',
-      domain,
-    );
   const recordStatements = [
     ...statements('CloudFormationExecutionRole'),
     ...alarmStatements,
@@ -636,7 +661,7 @@ test('mail DNS changes are limited to DKIM, MAIL FROM and DMARC names and types'
       const names =
         statement.Condition['ForAllValues:StringLike'][
           'route53:ChangeResourceRecordSetsNormalizedRecordNames'
-        ].map(resolve);
+        ].map(resolveMailName);
       const types =
         statement.Condition['ForAllValues:StringEquals'][
           'route53:ChangeResourceRecordSetsRecordTypes'
@@ -648,7 +673,7 @@ test('mail DNS changes are limited to DKIM, MAIL FROM and DMARC names and types'
       );
     });
   for (const [name, type] of [
-    ['abc123._domainkey.example.com', 'CNAME'],
+    ...dkimTokens.map((token) => [`${token}._domainkey.example.com`, 'CNAME']),
     ['mail.example.com', 'MX'],
     ['mail.example.com', 'TXT'],
     ['_dmarc.example.com', 'TXT'],
@@ -662,7 +687,11 @@ test('mail DNS changes are limited to DKIM, MAIL FROM and DMARC names and types'
     ['example.com', 'MX'],
     ['www.example.com', 'MX'],
     ['mail.example.com', 'CNAME'],
-    ['abc._domainkey.example.com', 'TXT'],
+    [`${dkimTokens[0]}._domainkey.example.com`, 'TXT'],
+    ['other._domainkey.example.com', 'CNAME'],
+    ['*._domainkey.example.com', 'CNAME'],
+    [`x.${dkimTokens[0]}._domainkey.example.com`, 'CNAME'],
+    [`${dkimTokens[0]}._domainkey.other.example.com`, 'CNAME'],
     ['other.example.com', 'TXT'],
   ]) {
     assert.ok(!allowed(name, type), `${name} ${type} must be denied`);
@@ -676,6 +705,7 @@ test('the resolved mail-domain policy stays within the managed policy size limit
     'AWS::AccountId': '123456789012',
     DomainName: 'iwamototech.ca',
     HostedZoneId: 'Z0123456789ABCDEFGHIJ',
+    ...Object.fromEntries(dkimTokenParameters.map((name) => [name, 'x'.repeat(32)])),
   };
   const document = mailPolicy?.Properties.PolicyDocument;
   assert.ok(document, 'mail-domain permissions must have their own IAM policy');
@@ -713,4 +743,69 @@ test('the stack execution role can read the mail records it imports', () => {
   assert.deepEqual(zoneRead.Resource, {
     'Fn::Sub': 'arn:${AWS::Partition}:route53:::hostedzone/${HostedZoneId}',
   });
+});
+
+test('DKIM record grants name exactly the three token parameters, never a wildcard selector', () => {
+  const dkim = mailStatements.find((statement) => statement.Sid === 'MailDkimRecords');
+  assert.deepEqual(
+    dkim.Condition['ForAllValues:StringLike'][
+      'route53:ChangeResourceRecordSetsNormalizedRecordNames'
+    ],
+    dkimTokenParameters.map((name) => ({ 'Fn::Sub': `\${${name}}._domainkey.\${DomainName}` })),
+  );
+  assert.ok(!JSON.stringify(mailStatements).includes('*._domainkey'));
+});
+
+test('DKIM token parameters accept only SES Easy DKIM tokens or the inert default', () => {
+  for (const name of dkimTokenParameters) {
+    const parameter = toolkit.Parameters[name];
+    assert.equal(parameter.Type, 'String', name);
+    assert.equal(parameter.Default, 'unused', name);
+    const pattern = new RegExp(`^(?:${parameter.AllowedPattern})$`);
+    for (const value of [dkimTokens[0], 'p2n5nimbwfxokkcwqvvqz2fpka5osr3t', 'unused']) {
+      assert.ok(pattern.test(value), `${name} must accept ${value}`);
+    }
+    for (const value of [
+      '*',
+      '',
+      'a'.repeat(31),
+      'a'.repeat(33),
+      'A'.repeat(32),
+      'a'.repeat(31) + '*',
+      'a'.repeat(31) + '.',
+      'unused1',
+    ]) {
+      assert.ok(!pattern.test(value), `${name} must reject ${JSON.stringify(value)}`);
+    }
+  }
+});
+
+test('a real domain requires the three DKIM tokens, so the defaults grant nothing usable', () => {
+  const rule = toolkit.Rules.MailDomainDkimTokens;
+  assert.ok(rule, 'MailDomainDkimTokens rule is required');
+  const defaults = Object.fromEntries(dkimTokenParameters.map((name) => [name, 'unused']));
+  // The validation toolkit keeps every default: the grants then name only unused.invalid.
+  assert.equal(toolkit.Parameters.DomainName.Default, 'unused.invalid');
+  assert.deepEqual(failedAssertions(rule, { ...defaults, DomainName: 'unused.invalid' }), []);
+  // A real domain with any default token is rejected before anything is deployed.
+  assert.equal(failedAssertions(rule, { ...defaults, DomainName: 'example.com' }).length, 3);
+  for (const name of dkimTokenParameters) {
+    assert.equal(
+      failedAssertions(rule, { ...mailValues, [name]: 'unused' }).length,
+      1,
+      `${name} left at its default must be rejected`,
+    );
+  }
+  assert.deepEqual(failedAssertions(rule, mailValues), []);
+});
+
+test('the cdk.json DKIM tokens fit the toolkit token parameters they must equal', () => {
+  const cdkJson = JSON.parse(readFileSync(new URL('../cdk.json', import.meta.url), 'utf8'));
+  const tokens = cdkJson.context.portfolio.domain.dkimTokens;
+  assert.equal(tokens.length, dkimTokenParameters.length);
+  assert.equal(new Set(tokens).size, tokens.length);
+  for (const [index, name] of dkimTokenParameters.entries()) {
+    const pattern = new RegExp(`^(?:${toolkit.Parameters[name].AllowedPattern})$`);
+    assert.ok(pattern.test(tokens[index]) && tokens[index] !== 'unused', name);
+  }
 });
