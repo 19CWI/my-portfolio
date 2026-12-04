@@ -15,38 +15,19 @@ const root = resolve(import.meta.dirname, '..');
 const distDir = join(root, 'dist');
 const ssrDir = join(root, 'dist-ssr');
 
-const { render, splitHead, prerenderPaths, SITE_URL } = await import(
+const { prerenderPage, prerenderPaths, SITE_URL } = await import(
   pathToFileURL(join(ssrDir, 'entry-server.js')).href
 );
 
 const template = await readFile(join(distDir, 'index.html'), 'utf8');
-const SHELL_TITLE = /<title>[^<]*<\/title>\s*/;
-const SHELL_DESCRIPTION = /<meta name="description"[^>]*>\s*/;
-const EMPTY_ROOT = '<div id="root"></div>';
-for (const [what, pattern] of [
-  ['<title>', SHELL_TITLE],
-  ['meta description', SHELL_DESCRIPTION],
-  [EMPTY_ROOT, EMPTY_ROOT],
-]) {
-  if (!template.match(pattern)) throw new Error(`prerender: dist/index.html has no ${what}`);
-}
 
 for (const path of prerenderPaths) {
-  const { html, status } = await render(path);
-  if (status !== 200) throw new Error(`prerender: ${path} rendered with status ${status}`);
-  const { head, body } = splitHead(html);
-  if (!head.includes('<title>')) throw new Error(`prerender: ${path} rendered no <title>`);
-
-  // Page tags replace the shell's generic title/description, keeping the inline theme script and
-  // Vite's stylesheet/module tags exactly as built.
-  const page = template
-    .replace(SHELL_DESCRIPTION, '')
-    .replace(SHELL_TITLE, () => `${head}\n    `)
-    .replace(EMPTY_ROOT, () => `<div id="root">${body}</div>`);
-
+  // Page head tags and rendered #root markup in the shell, and no analytics beacon on the contact
+  // page (src/entry-server.tsx › prerenderPage).
+  const output = await prerenderPage(template, path);
   const file = join(distDir, path.replace(/^\/+/, ''), 'index.html');
   await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, page);
+  await writeFile(file, output);
   console.log(`prerender: ${path} → ${file.slice(root.length + 1).replaceAll('\\', '/')}`);
 }
 

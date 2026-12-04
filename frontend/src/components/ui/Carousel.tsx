@@ -13,7 +13,7 @@ interface CarouselProps {
   images: ImageAsset[];
   /** Accessible name, e.g. "Company A screenshots". */
   label: string;
-  aspectRatio?: string;
+  aspect?: 'square' | 'video';
   /** Show image thumbnails instead of dot indicators. */
   thumbnails?: boolean;
   /** Offer a fullscreen viewer (native `<dialog>`). */
@@ -110,7 +110,7 @@ function IconButton({
 export function Carousel({
   images,
   label,
-  aspectRatio = '16 / 9',
+  aspect = 'video',
   thumbnails = false,
   lightbox = true,
   className,
@@ -179,7 +179,7 @@ export function Carousel({
             src={image.src}
             alt={image.alt}
             caption={image.caption}
-            aspectRatio={aspectRatio}
+            aspect={aspect}
             sizes={CAROUSEL_SIZES}
           />
         </div>

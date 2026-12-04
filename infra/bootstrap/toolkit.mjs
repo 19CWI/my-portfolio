@@ -123,6 +123,9 @@ const alarmPolicy = JSON.parse(
 const mailDomainPolicy = JSON.parse(
   readFileSync(new URL('./portfolio-mail-domain-policy.json', import.meta.url), 'utf8'),
 );
+const siteEdgePolicy = JSON.parse(
+  readFileSync(new URL('./portfolio-site-edge-policy.json', import.meta.url), 'utf8'),
+);
 
 const idPattern = '[A-Za-z0-9-]+|\\*';
 const scopedResourceIds = [
@@ -131,6 +134,8 @@ const scopedResourceIds = [
   'SiteOacId',
   'ContactOacId',
   'CertificateId',
+  'ResponseHeadersPolicyId',
+  'LogDeliveryId',
 ];
 // The domain identity's three Easy DKIM tokens, equal to cdk.json portfolio.domain.dkimTokens. They pin
 // the DKIM CNAME names the execution role may change; 'unused' is the inert default.
@@ -168,6 +173,7 @@ export const toolkit = {
     ExecuteOperatorArn: operator,
     SiteBucketPattern: stringParameter('[a-z0-9][a-z0-9-]+-sitesitebucket[a-z0-9*-]+'),
     MessagesBucketPattern: stringParameter('[a-z0-9][a-z0-9-]+-contactmessagesbucket[a-z0-9*-]+'),
+    LogsBucketPattern: stringParameter('[a-z0-9][a-z0-9-]+-sitelogsbucket[a-z0-9*-]+'),
     OwnerEmail: email,
     SenderEmail: email,
     // Initial creation or a reviewed replacement may use '*' with AllowWildcardIds=true.
@@ -176,6 +182,8 @@ export const toolkit = {
     SiteOacId: stringParameter(idPattern),
     ContactOacId: stringParameter(idPattern),
     CertificateId: stringParameter(idPattern),
+    ResponseHeadersPolicyId: stringParameter(idPattern),
+    LogDeliveryId: stringParameter(idPattern),
     AllowWildcardIds: { Type: 'String', AllowedValues: ['true', 'false'], Default: 'false' },
     HostedZoneId: stringParameter('[A-Z0-9]+', 'UNUSED'),
     DomainName: stringParameter('[a-z0-9][a-z0-9.-]+', 'unused.invalid'),
@@ -296,6 +304,25 @@ export const toolkit = {
       Properties: {
         ManagedPolicyName: sub('portfolio-${Qualifier}-mail-domain-${AWS::Region}'),
         PolicyDocument: mailDomainPolicy,
+        Roles: [ref('CloudFormationExecutionRole')],
+      },
+    },
+    // The site's response headers policy and its CloudFront access log delivery (standard logging
+    // v2). A separate policy for the same reason as the mail-domain one. The `*` grants are the
+    // create and describe calls IAM can't scope: logs:DescribeDeliveries and
+    // logs:AllowVendedLogDeliveryForResource have no resource type in the Service Authorization
+    // Reference (Amazon CloudWatch Logs, checked 2026-12-04).
+    // Only logs:CreateDelivery reaches delivery:* (the ID is generated at create time, and the call
+    // still names our source and destination). Reads, updates, deletes and tags use
+    // delivery:${LogDeliveryId}. While LogDeliveryId is '*' (possible only with
+    // AllowWildcardIds=true), the stack can create, tag and roll back the delivery. Once narrowed,
+    // replacing the delivery needs the wildcard window again; unlikely, since its create-only inputs
+    // are fixed names.
+    SiteEdgeProvisioningPolicy: {
+      Type: 'AWS::IAM::ManagedPolicy',
+      Properties: {
+        ManagedPolicyName: sub('portfolio-${Qualifier}-site-edge-${AWS::Region}'),
+        PolicyDocument: siteEdgePolicy,
         Roles: [ref('CloudFormationExecutionRole')],
       },
     },

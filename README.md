@@ -38,6 +38,15 @@ See [ROADMAP.md](ROADMAP.md) for what is built and what's next.
   a per-IP limit before the aggregate API limit.
 - Successful submissions show an on-page confirmation. The notification goes to the owner and uses
   the visitor's address as Reply-To.
+- Every behavior uses the site's response headers policy: the managed security headers plus a
+  Content-Security-Policy derived from the build at synth time, sent as Report-Only until it's
+  enforced ([Security headers and CSP](#security-headers-and-csp)).
+- CloudFront access logs (standard logging v2) go to a private bucket that expires them after 30
+  days. They keep no IP address, user agent, cookie, referrer or query string
+  ([Access logs and analytics](#access-logs-and-analytics)).
+- Production builds embed Cloudflare Web Analytics' beacon script on every page except Contact.
+  There's no analytics database or server on our side, and the site isn't proxied through
+  Cloudflare.
 
 ## Prerequisites
 
@@ -82,17 +91,19 @@ Copy [.env.example](.env.example) to `.env` at the repo root (gitignored) to cus
 The frontend, CDK app, backend dev server, and media script read this file. Shell values take precedence.
 AWS profiles and credentials belong in the shell or AWS configuration.
 
-| Variable                | What it does                                                                                                                                           |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `VITE_SITE_URL`         | Public origin for canonical links and the sitemap, for example `https://example.com`.                                                                  |
-| `VITE_ASSETS_BASE_URL`  | Base URL for media, defaulting to `/assets`. Point it at a deployed site to use its media during development.                                          |
-| `PORT`                  | Local contact service port (default `3000`). Update the Vite `/api` proxy if you change it.                                                            |
-| `SITE_NAME`             | Name used in local email subjects and bodies (default `Portfolio`). The deployed service takes `siteName` from CDK context.                            |
-| `OWNER_EMAIL`           | Local notification recipient. Required when `MESSAGES_BUCKET` is set.                                                                                  |
-| `SENDER_EMAIL`          | Local notification sender. Defaults to the owner when using AWS.                                                                                       |
-| `MESSAGES_BUCKET`       | Opts local development into real S3 and SES calls using the `MessagesBucketName` stack output.                                                         |
-| `SES_CONFIGURATION_SET` | Optional SES configuration set for local AWS sends, for example `PortfolioStack-contact-mail`. The deployed Lambda requires it, and the stack sets it. |
-| `PORTFOLIO_STACK`       | Stack whose outputs identify the site bucket and distribution for media publishing (default `PortfolioStack`).                                         |
+| Variable                  | What it does                                                                                                                                                               |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VITE_SITE_URL`           | Public origin for canonical links and the sitemap, for example `https://example.com`.                                                                                      |
+| `VITE_ASSETS_BASE_URL`    | Base URL for media, defaulting to `/assets`. Point it at a deployed site to use its media during development.                                                              |
+| `VITE_CF_ANALYTICS_TOKEN` | Cloudflare Web Analytics site token (public). Builds with it embed the beacon tag. Leave it empty locally; the release workflow passes it to production builds only.       |
+| `PREVIEW_CSP`             | Sent as `Content-Security-Policy` by `pnpm --filter @portfolio/frontend preview`, for the local enforcing preview ([Security headers and CSP](#security-headers-and-csp)). |
+| `PORT`                    | Local contact service port (default `3000`). Update the Vite `/api` proxy if you change it.                                                                                |
+| `SITE_NAME`               | Name used in local email subjects and bodies (default `Portfolio`). The deployed service takes `siteName` from CDK context.                                                |
+| `OWNER_EMAIL`             | Local notification recipient. Required when `MESSAGES_BUCKET` is set.                                                                                                      |
+| `SENDER_EMAIL`            | Local notification sender. Defaults to the owner when using AWS.                                                                                                           |
+| `MESSAGES_BUCKET`         | Opts local development into real S3 and SES calls using the `MessagesBucketName` stack output.                                                                             |
+| `SES_CONFIGURATION_SET`   | Optional SES configuration set for local AWS sends, for example `PortfolioStack-contact-mail`. The deployed Lambda requires it, and the stack sets it.                     |
+| `PORTFOLIO_STACK`         | Stack whose outputs identify the site bucket and distribution for media publishing (default `PortfolioStack`).                                                             |
 
 ### Prerendering & SEO
 
@@ -199,8 +210,8 @@ that change set. Pull requests targeting `main` run CI.
    | `PORTFOLIO_VALIDATION`                                    | `false` (`true` targets the validation stack)                                                                             |
    | `MESSAGES_BUCKET`                                         | Leave empty, or `pnpm dev` sends real email using `OWNER_EMAIL`                                                           |
 
-The repository variables `PORTFOLIO_AWS_ACCOUNT`, `HOSTED_ZONE_ID` and `VITE_SITE_URL` must be set
-(`gh variable list`). `PORTFOLIO_BOOTSTRAP_QUALIFIER` is optional and defaults to `portfolio`. The
+The repository variables `PORTFOLIO_AWS_ACCOUNT`, `HOSTED_ZONE_ID`, `VITE_SITE_URL` and
+`VITE_CF_ANALYTICS_TOKEN` must be set (`gh variable list`). `PORTFOLIO_BOOTSTRAP_QUALIFIER` is optional and defaults to `portfolio`. The
 workflows use no secrets.
 
 ### Releasing
@@ -298,16 +309,16 @@ Changes to [infra/bootstrap/](infra/bootstrap/) take effect only after an IAM ad
 redeploys `PortfolioToolkit` ([update the toolkit](infra/bootstrap/README.md#update-the-toolkit)).
 Releases don't touch it.
 
-| Symptom                                                                 | Meaning                                                                                                                                                                                                                                 |
-| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `current credentials could not be used to assume ... Proceeding anyway` | Expected: the prepare session already is the role CDK tries to assume.                                                                                                                                                                  |
-| `Bootstrap stack outdated` notice                                       | Check the deployed bootstrap version against the pinned CLI's standard template. After a toolkit update, allow for the CLI's notice cache. [Toolkit setup](infra/bootstrap/README.md#update-the-toolkit).                               |
-| `cdk-portfolio-cfn-exec-role ... is not authorized to perform ...`      | Identify the denied action and resource. For alarm provisioning, review `portfolio-alarms-policy.json`. For other application resources, review `portfolio-execution-policy.json`. Test the scoped correction, then update the toolkit. |
-| CloudFront or ACM ID denied during execution                            | Check the physical ID and review the toolkit steps for a replacement. [Replacing a CloudFront or ACM resource](infra/bootstrap/README.md#replacing-a-cloudfront-or-acm-resource).                                                       |
-| `portfolio-portfolio-prepare-... is not authorized to perform ...`      | The prepare role lacks a permission. Add it to `toolkit.mjs` with a test, then update the toolkit.                                                                                                                                      |
-| `Release assembly digest does not match`                                | The download differs from the build. Download the artifact again; never edit it.                                                                                                                                                        |
-| Stack in `ROLLBACK_COMPLETE` after a failed first create                | Delete it with the admin profile before preparing again.                                                                                                                                                                                |
-| `UPDATE_ROLLBACK_FAILED`                                                | See [operator setup](infra/bootstrap/README.md#prepare-freeze-and-execute): fix the denied rollback action, then continue the rollback.                                                                                                 |
+| Symptom                                                                 | Meaning                                                                                                                                                                                                                                                                                                                                |
+| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `current credentials could not be used to assume ... Proceeding anyway` | Expected: the prepare session already is the role CDK tries to assume.                                                                                                                                                                                                                                                                 |
+| `Bootstrap stack outdated` notice                                       | Check the deployed bootstrap version against the pinned CLI's standard template. After a toolkit update, allow for the CLI's notice cache. [Toolkit setup](infra/bootstrap/README.md#update-the-toolkit).                                                                                                                              |
+| `cdk-portfolio-cfn-exec-role ... is not authorized to perform ...`      | Identify the denied action and resource. For alarm provisioning, review `portfolio-alarms-policy.json`. For the site headers policy and access log delivery, review `portfolio-site-edge-policy.json`. For other application resources, review `portfolio-execution-policy.json`. Test the scoped correction, then update the toolkit. |
+| CloudFront or ACM ID denied during execution                            | Check the physical ID and review the toolkit steps for a replacement. [Replacing a CloudFront or ACM resource](infra/bootstrap/README.md#replacing-a-cloudfront-or-acm-resource).                                                                                                                                                      |
+| `portfolio-portfolio-prepare-... is not authorized to perform ...`      | The prepare role lacks a permission. Add it to `toolkit.mjs` with a test, then update the toolkit.                                                                                                                                                                                                                                     |
+| `Release assembly digest does not match`                                | The download differs from the build. Download the artifact again; never edit it.                                                                                                                                                                                                                                                       |
+| Stack in `ROLLBACK_COMPLETE` after a failed first create                | Delete it with the admin profile before preparing again.                                                                                                                                                                                                                                                                               |
+| `UPDATE_ROLLBACK_FAILED`                                                | See [operator setup](infra/bootstrap/README.md#prepare-freeze-and-execute): fix the denied rollback action, then continue the rollback.                                                                                                                                                                                                |
 
 The `validation` target builds an isolated rehearsal assembly. It uses the `portval` qualifier and
 `PORTFOLIO_VALIDATION_AWS_ACCOUNT`, and has no production DNS records.
@@ -317,6 +328,54 @@ The `validation` target builds an isolated rehearsal assembly. It uses the `port
 CloudFront serves the contact API through an IAM-authenticated Lambda function URL. Its origin
 access control signs requests, and AWS WAF rate-limits requests to the contact API.
 
+### Security headers and CSP
+
+The `<stack>-site-headers` response headers policy is attached to all four behaviors. It keeps the
+managed security headers (`Referrer-Policy: strict-origin-when-cross-origin`, HSTS
+`max-age=31536000`, `X-Content-Type-Options: nosniff`), sets `X-Frame-Options: DENY` and
+`X-XSS-Protection: 0`, and adds the Content-Security-Policy:
+
+```
+default-src 'none'; script-src 'self' <hashes> [scriptOrigins]; style-src 'self'; img-src 'self';
+font-src 'self'; connect-src 'self' [connectOrigins]; base-uri 'none'; form-action 'self';
+frame-ancestors 'none'; object-src 'none'; upgrade-insecure-requests
+```
+
+- **Mode:** `infra/cdk.json` › `portfolio.csp.mode`, `report-only` (header
+  `Content-Security-Policy-Report-Only`, without `upgrade-insecure-requests`) or `enforce`. There's
+  no environment override: enforcing is a reviewed one-line PR and a release.
+- **Hashes:** at synth, [infra/lib/csp.ts](infra/lib/csp.ts) hashes every inline executable
+  `<script>` in `frontend/dist/**/*.html` (today only the theme bootstrap), with newlines normalized
+  as browsers do. JSON-LD data blocks aren't hashed. There's no `'unsafe-inline'` anywhere, and no
+  inline `style=` attribute in the prerendered pages.
+- **Analytics allowlists:** `portfolio.csp.scriptOrigins` (`https://static.cloudflareinsights.com`)
+  and `connectOrigins` (`https://cloudflareinsights.com`, where the beacon posts) appear in the CSP
+  only when the build contains an external script, so CI and validation builds get `'self'` and
+  hashes only. Synth fails if the build loads a script from an origin that isn't in `scriptOrigins`,
+  or if the CSP exceeds CloudFront's 1,783 characters.
+- **Coverage check:** `pnpm test:csp` (the last step of `pnpm check`) re-hashes the built pages with
+  an independent implementation ([scripts/csp-coverage.mjs](scripts/csp-coverage.mjs)) and fails if
+  the synthesized header misses an inline script hash or a script origin, if the allowlists appear
+  without the beacon, or if a page has an inline style. The release workflow runs it again on the
+  strict synth. Against the live site: `curl -sI https://iwamototech.ca/about | node scripts/csp-coverage.mjs frontend/dist -`.
+- **Known coupling:** changing the inline theme script in `frontend/index.html`, adding an inline
+  script, or adding or removing the beacon tag changes the CSP, so it needs a stack release (today
+  every release redeploys the site with its stack).
+- **Local enforcing preview:** build as production and print the policy, then serve the build with it
+  as an enforcing header and check every page's console for `Refused …` lines:
+
+  ```sh
+  VITE_SITE_URL=https://iwamototech.ca VITE_CF_ANALYTICS_TOKEN='<token>' \
+    env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check
+  PREVIEW_CSP="$(node scripts/csp-coverage.mjs frontend/dist infra/cdk.check.out --print)" \
+    pnpm --filter @portfolio/frontend preview
+  ```
+
+- **Enforce and roll back:** set `portfolio.csp.mode` to `enforce` in a PR (after the Report-Only
+  soak in the [CSP plan](docs/superpowers/plans/2026-12-02-csp-and-access-logs.md), Part C) and
+  release. To roll back, revert that PR and release. CSP problems degrade the page rather than take
+  it down: prerendered HTML still renders and the theme fixes itself after hydration.
+
 ### Contact retention
 
 Under `messages/`, lifecycle rules expire current objects after 180 days (about six months) and
@@ -325,6 +384,52 @@ input keeps them on by default. S3 expires objects asynchronously, and deleting 
 irreversible. Notification copies in the owner's mailbox, archive, trash and any exports have their
 own retention controls, so apply the same period there.
 [S3 lifecycle expiration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-expire-general-considerations.html)
+
+### Access logs and analytics
+
+CloudFront standard logging v2 delivers access logs as JSON to the `SiteLogsBucket…` bucket (output
+`AccessLogBucketName`): private, SSE-S3, SSL-only, bucket-owner-enforced and unversioned, so the
+30-day expiry (`portfolio.accessLogs.retentionDays`) is final. Keys are expected under
+`AWSLogs/<account>/CloudFront/<distribution>/<yyyy>/<MM>/<dd>/<HH>/` (CloudFront's documented
+default without a destination prefix; the first release confirms it, plan step B8).
+
+- **Kept:** date and time, edge location and request ID, host header, method, path, status, bytes
+  sent and received, timings, cache result types, protocol and TLS version, content type, cache
+  behavior and `c-country` ([infra/lib/constructs/access-logs.ts](infra/lib/constructs/access-logs.ts)).
+- **Left out** (as L-01 removed IP and user agent from contact messages): `c-ip`,
+  `x-forwarded-for`, `c-port`, `asn`, `cs(Cookie)`, `cs(User-Agent)`, `cs(Referer)`,
+  `cs-uri-query`, `cs(Host)` and function log data. No field holds a request or response body.
+- **Bucket policy:** only `delivery.logs.amazonaws.com`, for this stack's delivery source, may write
+  under `AWSLogs/<account>/`. The stack owns that statement, so the log service shouldn't need to
+  append its own (it can, since the execution role may put this bucket's policy). A live policy
+  with an extra statement is drift that the next release removes: copy its shape into
+  `access-logs.ts` instead. Plan step B8 compares the live policy with the template.
+- **Read them** (admin profile):
+
+  ```sh
+  log_bucket=$(aws cloudformation describe-stacks --stack-name PortfolioStack --profile admin --region us-east-1 \
+    --query "Stacks[0].Outputs[?OutputKey=='AccessLogBucketName'].OutputValue" --output text)
+  aws logs describe-deliveries --region us-east-1 --profile admin \
+    --query "deliveries[?deliverySourceName=='PortfolioStack-site-access']"
+  aws s3 ls "s3://$log_bucket/" --recursive --profile admin | tail -n 3
+  aws s3 cp "s3://$log_bucket/<key>" - --profile admin | head -n 40   # gunzip first for .gz keys
+  ```
+
+- **Analytics:** Cloudflare Web Analytics, set up for `iwamototech.ca` without the Cloudflare proxy
+  (the dashboard's Web Analytics page). Production builds embed the beacon tag from the
+  `VITE_CF_ANALYTICS_TOKEN` repository variable; the token is public. It counts the apex and `www`,
+  not `*.cloudfront.net` or local previews. There's no `integrity` attribute because Cloudflare
+  doesn't version-pin the beacon script: the CSP pins its origin instead. Cloudflare's docs say it
+  "does not collect or use your visitors' personal data" and are silent on cookies, storage and IP
+  handling, so any privacy notice says no more than that.
+- **The contact page isn't tracked.** The beacon is third-party script with no version pin, so it
+  is kept out of every document that hosts the contact form and what visitors type there:
+  `/contact/index.html` is prerendered without the tag (the build fails if anything from
+  `cloudflareinsights` is left on it), in-app links to Contact are full page loads
+  (`reloadDocument`) rather than client-side navigation, and the contact route reloads itself as
+  its own document if it ever renders in one that loaded the beacon (`src/lib/analyticsIsolation.ts`).
+  The cost: Contact visits, and pages visited after it in the same tab without a reload, aren't
+  counted, and opening Contact is a full page load.
 
 ### Alarms
 

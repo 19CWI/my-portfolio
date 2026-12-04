@@ -85,6 +85,8 @@ export class PortfolioStack extends Stack {
       certificate,
       // Mirrors the client router's index redirect (frontend/src/router.tsx).
       homePath: '/about',
+      csp: config.csp,
+      accessLogs: config.accessLogs,
     });
 
     if (zone && domainNames) {
@@ -113,6 +115,7 @@ export class PortfolioStack extends Stack {
     new CfnOutput(this, 'DistributionId', { value: site.distribution.distributionId });
     new CfnOutput(this, 'SiteBucketName', { value: site.bucket.bucketName });
     new CfnOutput(this, 'MessagesBucketName', { value: contact.messagesBucket.bucketName });
+    new CfnOutput(this, 'AccessLogBucketName', { value: site.accessLogs.bucket.bucketName });
     new CfnOutput(this, 'AlarmTopicArn', { value: alarms.topic.topicArn });
   }
 }

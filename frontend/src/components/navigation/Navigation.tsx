@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type KeyboardEvent } from 'react';
 import { Link, NavLink, useLocation } from 'react-router';
+import { isUntracked } from '../../lib/analyticsIsolation';
 import { cn } from '../../lib/cn';
 import { useNavigation } from './NavigationProvider';
 
@@ -15,6 +16,9 @@ const pageLinkClass =
     );
 
 /**
+ * Untracked pages (the contact form) open as full document loads, never client-side: see
+ * lib/analyticsIsolation.ts.
+ *
  * Sticky navigation. Top row: page links (≥ md) or a menu button with a disclosure panel (< md).
  * Second row: section anchors for the current page (hybrid routing: /experience#company-a),
  * horizontally scrollable on small screens.
@@ -47,7 +51,11 @@ export function Navigation() {
         <ul className="hidden gap-1 py-2 md:flex">
           {pages.map((page) => (
             <li key={page.path}>
-              <NavLink to={page.path} className={pageLinkClass('px-3 py-1.5 text-sm')}>
+              <NavLink
+                to={page.path}
+                reloadDocument={isUntracked(page.path)}
+                className={pageLinkClass('px-3 py-1.5 text-sm')}
+              >
                 {page.label}
               </NavLink>
             </li>
@@ -91,6 +99,7 @@ export function Navigation() {
               <li key={page.path}>
                 <NavLink
                   to={page.path}
+                  reloadDocument={isUntracked(page.path)}
                   onKeyDown={onKeyDown}
                   className={pageLinkClass('px-3 py-2.5 text-base')}
                 >
