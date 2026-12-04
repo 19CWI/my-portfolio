@@ -79,6 +79,16 @@ All answered on 2026-12-04; see Decisions below. Q1 and Q7 are resolved by Decis
      scoped to the exact delivery-source ARN, alongside `s3:PutObject`.
    - **D5:** whether CloudFront accepts `Content-Security-Policy-Report-Only` as a custom header is
      found at release time; the plan's stop-and-decide point stays (rollback is safe).
+5. **Review M-02 residual risk: accepted** (owner, 2026-12-04). The Cloudflare beacon runs on the
+   same origin as the contact form, so a compromised beacon could read or alter what a visitor types
+   there, before it's submitted. Mitigations kept: the `/contact` document never loads the beacon,
+   every in-app link to Contact is a full document load, and the guard decides from the document as
+   it booted. These reduce routine exposure; they are not a browser security boundary. Options
+   declined: dropping the beacon (counts would come only from IP-less access logs), and moving the
+   form to a separate origin (a sizable infra change). Rationale: Cloudflare will be trusted further
+   once its reverse proxy (ROADMAP #22) terminates TLS for every request, including contact
+   submissions. Revisit if the proxy plan is dropped or the form starts collecting more than a name,
+   an email address and a message.
 
 ## Design decisions
 
@@ -279,7 +289,7 @@ Tasks 1–8 are `<pre-purge commit>`…`<pre-purge commit>`. The orchestrator re
 
 - **L-F1, fixed:** B8's distribution lookup had a literal `\n` instead of a line continuation. It's corrected, and the download and screening run only when the account, distribution and bucket lookups all return well-formed values. `log-screen.mjs` refuses bad arguments and checks its own summary for the account ID, the distribution ID and IP/email patterns before printing.
 - **L-F2, fixed:** narrowing moved from after B8 to B6a, as soon as the stack update completes, so the wildcard window covers only the B6 execute and its possible rollback. B6a also says what to do after a failed or stalled first rollout: wait out the rollback, then restore the pre-B2 toolkit. After `UPDATE_ROLLBACK_FAILED`, stop and leave the window open.
-- **M-02, partly fixed:** the guard now uses the beacon flag captured when the app's module evaluates, which happens before the later beacon module can run (document order). Removing the tag afterwards no longer changes the decision. The residual same-origin risk awaits the owner's decision.
+- **M-02, partly fixed:** the guard now uses the beacon flag captured when the app's module evaluates, which happens before the later beacon module can run (document order). Removing the tag afterwards no longer changes the decision. The owner accepted the residual same-origin risk (Decision 5).
 
 ---
 
