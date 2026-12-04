@@ -20,7 +20,8 @@ export function personSchema(siteUrl?: string) {
 /**
  * JSON-LD structured data, rendered in place (React does not hoist inline scripts; crawlers read
  * JSON-LD anywhere in the document). `<` is escaped so content can never close the script tag.
- * It is a data block, not executable script, so a future CSP `script-src` does not need to allow it.
+ * It is a data block, not executable script, so the CSP's `script-src` doesn't need to allow it
+ * (infra/lib/csp.ts doesn't hash it).
  */
 export function PersonJsonLd({ siteUrl }: { siteUrl?: string }) {
   const json = JSON.stringify(personSchema(siteUrl)).replace(/</g, '\\u003c');
