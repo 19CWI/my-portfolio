@@ -238,10 +238,13 @@ missing or changed, which also completes a sync that stopped part-way.
 2. **Prepare** with the prepare role. Review the commit and dependency changes first.
 
    ```sh
-   eval "$(aws configure export-credentials --profile portfolio-prepare --format env)"
-   pnpm release:prepare "$release_dir" "$commit" "$run_id" "$assembly_sha256"
-   unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION
+   AWS_PROFILE=portfolio-prepare pnpm release:prepare "$release_dir" "$commit" "$run_id" "$assembly_sha256"
    ```
+
+   `AWS_PROFILE` scopes the role to this one command (the script only checks that the caller is the
+   prepare role), whereas exported credentials (`aws configure export-credentials … --format env`)
+   failed with `SignatureDoesNotMatch` on Windows with AWS CLI 2.34.9, even with carriage returns
+   stripped.
 
    The script verifies the download, runs CDK against a verified temporary copy (the download stays
    byte-identical for retries), publishes the assets, and prints `Prepared change set: <arn>`. Save
@@ -370,6 +373,11 @@ frame-ancestors 'none'; object-src 'none'; upgrade-insecure-requests
   PREVIEW_CSP="$(node scripts/csp-coverage.mjs frontend/dist infra/cdk.check.out --print)" \
     pnpm --filter @portfolio/frontend preview
   ```
+
+  The preview routes prerendered pages like CloudFront does (`/contact` serves
+  `dist/contact/index.html`, without the beacon; other extension-less paths get the shell). If a
+  server ever answers `/contact` with the shell, the contact route reloads once as
+  `/contact?isolated=1` and then shows a link instead of the form, with one console warning.
 
 - **Enforce and roll back:** set `portfolio.csp.mode` to `enforce` in a PR (after the Report-Only
   soak in the [CSP plan](docs/superpowers/plans/2026-12-02-csp-and-access-logs.md), Part C) and
