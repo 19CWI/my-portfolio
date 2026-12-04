@@ -871,14 +871,28 @@ Paste the delivery query, the screening JSON with `screen_exit=0`, and the bucke
 - **B7:** reopen change set: only `FreezeAssets=false`, `Modify StagingBucketPolicy`; `reopen_wait=0`.
 - **B8 browser:** `beacon.min.js` `200` from `static.cloudflareinsights.com` (also on `www`); the Cloudflare dashboard shows the visits; one contact message produced exactly one email. **Violation:** on every page, `'unsafe-eval'` is reported from the main bundle. The cause is Zod 4's `allowsEval` probe (`Function("")`), which runs in the `ZodObject` constructor when the shared contact schema is evaluated. It's harmless in Report-Only, and Zod catches the error when enforced, but G3 needs zero violations. Fixed in the follow-up (`z.config({ jitless: true })` in `@portfolio/shared`).
 - **B8 logs:** delivery `LBsv7bTHzZcyauFo` with exactly the 21 `ACCESS_LOG_FIELDS`. Screening (local, `screen_exit=0`): 2 objects, 41 lines, 0 unparsable, 0 key-set mismatches, every excluded field 0, no IPv4/IPv6/`@` values, 1 contact POST with no mismatch, key prefix `AWSLogs/<account>/CloudFront/<distribution>`. The live bucket policy is exactly the stack's three statements (SSL deny, `PutObject` on `AWSLogs/<account>/*`, `GetBucketAcl`/`ListBucket`), with no service-appended statement.
-- **Pending:** the cost check (`*-S3-Egress-Bytes`, about a day later). The Part C soak counts from the release of the follow-up branch `fix/csp-release-followups` (the Zod fix), not from this release.
+- **Pending:** the cost check (`*-S3-Egress-Bytes`, about a day later).
+
+### Follow-up release (2026-12-04, recorded by the orchestrator)
+
+PR #16 (Zod `jitless`, the contact reload guard, prepare via `AWS_PROFILE`), released as a normal release with no toolkit change beyond the freeze and reopen.
+
+- **Precondition:** toolkit `UPDATE_COMPLETE`, `FreezeAssets=false`, `AllowWildcardIds=false`, `ResponseHeadersPolicyId` and `LogDeliveryId` narrowed.
+- **Build:** run `47429787494`, commit `<pre-purge commit>`, assembly SHA-256 `111e50489e957f7ebe5fc75790ba5713b514a73e61367e641ad1a50d8f9c2977`.
+- **Prepare:** `AWS_PROFILE=portfolio-prepare pnpm release:prepare …` worked (`prepare_exit=0`). CDK's "could not be used to assume … prepare role … Proceeding anyway" is harmless, because the session already is that role.
+- **Change set:** `…changeSet/portfolio-<pre-purge commit>-47429787494-c9861005/b6d7b9af-…-6e589c62dfdf`, 11 rows. The template diff against run `47417222734` has three resources: `ContactFunction` (`Code` and its asset `Metadata`) and both `CDKBucketDeployment`s (`SourceObjectKeys`). Every other row is a `ResourceAttribute` / `Dynamic` re-evaluation along the chain function `Arn` → function URL and both `Lambda::Permission`s (`RequiresRecreation: Always` only if the unqualified ARN changed, which a code update doesn't do) → `FunctionUrl` → distribution `DistributionConfig` → `DomainName` → the four alias records. G2 passed on that evidence. **For future releases:** any contact-function code change produces this 11-row shape.
+- **Freeze, verify, execute:** freeze change set only `FreezeAssets=true` / `Modify StagingBucketPolicy`; "Verified 6 frozen objects … and 6 change-set asset references", exit 0; `app_wait=0`, `UPDATE_COMPLETE`.
+- **Checks:** all six paths send the unchanged Report-Only CSP, `DENY` and `X-XSS-Protection: 0`. The live CSP covers a local production build of `<pre-purge commit>`, and is byte-identical to the first release's. The beacon is on About and absent from Contact, `/contact?isolated=1` serves the contact page, `/` returns `200 …/about`, and the function URL returns `403`.
+- **Reopen:** only `FreezeAssets=false` / `Modify StagingBucketPolicy`; `reopen_wait=0`.
+- **Browser (hard reload, every page and `www`):** **no console output at all**, so the Zod violation is gone. One contact message produced exactly one email (the updated Lambda works).
+- **Part C soak:** starts 2026-12-04 with this release. G3 can be evaluated on or after **2026-12-11**, if no release in between changes the inline script, an external origin or inline styles.
 
 ---
 
 ## Part C — Enforce the CSP
 
 - [ ] **Gate G3 (stop/go before enforcing).** Go only if all of these hold:
-  1. Report-Only has been live for 7 days (Q5), counted from the release that contains the Zod `jitless` fix.
+  1. Report-Only has been live for 7 days (Q5), counted from the release that contains the Zod `jitless` fix (run `47429787494`, 2026-12-04, so on or after 2026-12-11).
   2. B8's browser checks passed with zero violations, and were repeated after any release in the soak.
   3. Every release since B8 passed `pnpm test:csp` and the release workflow's strict-synth coverage step.
   4. No new inline script, external origin or inline style has landed since B8 (`git log -p <B8 commit>..main -- frontend/index.html frontend/vite.config.ts frontend/src`).
