@@ -7,8 +7,9 @@ interface ImageContainerProps {
   src: string;
   alt: string;
   caption?: string;
-  /** CSS aspect-ratio, e.g. "16 / 9" or "1". */
-  aspectRatio?: string;
+  /** Frame shape: `square` (1:1) or `video` (16:9). Classes, not an inline style, because the CSP's
+   *  `style-src` has no `'unsafe-inline'`. */
+  aspect?: 'square' | 'video';
   fit?: 'cover' | 'contain';
   /** `sizes` for the responsive srcsets: the image's rendered width per breakpoint. */
   sizes?: string;
@@ -22,7 +23,7 @@ export function ImageContainer({
   src,
   alt,
   caption,
-  aspectRatio = '16 / 9',
+  aspect = 'video',
   fit = 'cover',
   sizes = '100vw',
   priority = false,
@@ -32,7 +33,9 @@ export function ImageContainer({
 
   return (
     <figure className={cn('overflow-hidden rounded-xl bg-surface-muted', className)}>
-      <div style={{ aspectRatio }} className="relative w-full">
+      <div
+        className={cn('relative w-full', aspect === 'square' ? 'aspect-square' : 'aspect-video')}
+      >
         {failed ? (
           // Missing file: show the alt text itself (read by screen readers as plain text).
           <div className="absolute inset-0 flex items-center justify-center p-4 text-center text-sm text-fg-muted">
