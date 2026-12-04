@@ -1,5 +1,5 @@
 /// <reference types="vitest/config" />
-import { createReadStream, realpathSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
@@ -81,6 +81,57 @@ export function localMedia(mediaDir = MEDIA_DIR): Plugin {
   };
 }
 
+/**
+ * URL paths of prerendered pages: every directory in the build (outside `static/`) that holds an
+ * `index.html`. Mirrors `findPrerenderedRoutes` in infra/lib/constructs/static-site.ts, which
+ * feeds the CloudFront viewer function (the two packages don't share source).
+ */
+export function findPrerenderedRoutes(distPath: string): string[] {
+  const routes: string[] = [];
+  const walk = (dir: string, prefix: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || (prefix === '' && entry.name === 'static')) continue;
+      const route = `${prefix}/${entry.name}`;
+      if (existsSync(join(dir, entry.name, 'index.html'))) routes.push(route);
+      walk(join(dir, entry.name), route);
+    }
+  };
+  walk(distPath, '');
+  return routes.toSorted();
+}
+
+/**
+ * The CloudFront viewer function's rewrite for a request path, given the prerendered routes:
+ * prerendered routes, with or without trailing slashes, to `/<route>/index.html`; paths with a
+ * file extension unchanged; `undefined` for anything else (the SPA shell).
+ */
+export function prerenderedRewrite(pathname: string, routes: ReadonlySet<string>) {
+  if (pathname.split('/').pop()?.includes('.')) return undefined;
+  const path = pathname.replace(/(.)\/+$/, '$1');
+  return routes.has(path) ? `${path}/index.html` : undefined;
+}
+
+/**
+ * `vite preview` only: serve prerendered routes the way CloudFront does, so `/contact` gets
+ * dist/contact/index.html (no beacon) instead of the SPA shell. Query strings are kept, and
+ * ignored for routing, as at CloudFront. Everything else falls through to Vite's SPA fallback.
+ */
+export function prerenderedRoutes(): Plugin {
+  return {
+    name: 'portfolio-prerendered-routes',
+    configurePreviewServer(server) {
+      const dist = resolve(server.config.root, server.config.build.outDir);
+      const routes = new Set(existsSync(dist) ? findPrerenderedRoutes(dist) : []);
+      server.middlewares.use((req, _res, next) => {
+        const url = new URL(req.url ?? '/', 'http://preview.invalid');
+        const rewritten = prerenderedRewrite(url.pathname, routes);
+        if (rewritten) req.url = rewritten + url.search;
+        next();
+      });
+    },
+  };
+}
+
 export const CLOUDFLARE_BEACON_SRC = 'https://static.cloudflareinsights.com/beacon.min.js';
 const CLOUDFLARE_TOKEN = /^[0-9a-f]{32}$/;
 
@@ -123,6 +174,7 @@ export default defineConfig(({ mode }) => ({
     react(),
     tailwindcss(),
     localMedia(),
+    prerenderedRoutes(),
     cloudflareAnalytics({ token: loadEnv(mode, ENV_DIR, 'VITE_').VITE_CF_ANALYTICS_TOKEN }),
   ],
   envDir: ENV_DIR,
