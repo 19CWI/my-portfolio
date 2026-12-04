@@ -54,6 +54,7 @@ test('production resource IDs cannot be wildcards unless explicitly allowed', ()
     'ContactOacId',
     'CertificateId',
     'ResponseHeadersPolicyId',
+    'LogDeliveryId',
   ];
   assert.deepEqual(toolkit.Parameters.AllowWildcardIds, {
     Type: 'String',
@@ -869,6 +870,15 @@ test('the toolkit exports the DKIM token parameter names the overrides use', () 
 const siteEdgePolicy = resources.SiteEdgeProvisioningPolicy;
 const logsArn = 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:';
 const cloudFrontArn = 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:';
+const deliverySourceArn = logsArn + 'delivery-source:${AppStackName}-site-access';
+const deliveryDestinationArn = logsArn + 'delivery-destination:${AppStackName}-site-access-s3';
+const deliveryArn = logsArn + 'delivery:${LogDeliveryId}';
+const logDeliverySids = [
+  'SiteAccessLogDelivery',
+  'CreateSiteAccessLogDelivery',
+  'UpdateSiteAccessLogDelivery',
+  'SiteAccessLogDeliveryById',
+];
 const siteEdgeGrants = {
   SiteHeadersPolicy: {
     actions: [
@@ -888,12 +898,9 @@ const siteEdgeGrants = {
   },
   SiteAccessLogDelivery: {
     actions: [
-      'logs:CreateDelivery',
-      'logs:DeleteDelivery',
       'logs:DeleteDeliveryDestination',
       'logs:DeleteDeliveryDestinationPolicy',
       'logs:DeleteDeliverySource',
-      'logs:GetDelivery',
       'logs:GetDeliveryDestination',
       'logs:GetDeliveryDestinationPolicy',
       'logs:GetDeliverySource',
@@ -903,13 +910,29 @@ const siteEdgeGrants = {
       'logs:PutDeliverySource',
       'logs:TagResource',
       'logs:UntagResource',
-      'logs:UpdateDeliveryConfiguration',
     ],
-    resources: [
-      logsArn + 'delivery-source:${AppStackName}-site-access',
-      logsArn + 'delivery-destination:${AppStackName}-site-access-s3',
-      logsArn + 'delivery:*',
+    resources: [deliverySourceArn, deliveryDestinationArn],
+  },
+  // The delivery ID is generated at create time; authorization still names our source and
+  // destination, and no other action reaches delivery:*.
+  CreateSiteAccessLogDelivery: {
+    actions: ['logs:CreateDelivery'],
+    resources: [deliverySourceArn, deliveryDestinationArn, logsArn + 'delivery:*'],
+  },
+  // UpdateDeliveryConfiguration authorizes against the delivery, its source and its destination.
+  UpdateSiteAccessLogDelivery: {
+    actions: ['logs:UpdateDeliveryConfiguration'],
+    resources: [deliveryArn, deliverySourceArn, deliveryDestinationArn],
+  },
+  SiteAccessLogDeliveryById: {
+    actions: [
+      'logs:DeleteDelivery',
+      'logs:GetDelivery',
+      'logs:ListTagsForResource',
+      'logs:TagResource',
+      'logs:UntagResource',
     ],
+    resources: [deliveryArn],
   },
   AllowVendedLogDelivery: {
     actions: ['logs:AllowVendedLogDeliveryForResource'],
@@ -942,6 +965,7 @@ const validationValues = {
   ContactOacId: 'E3ABCDEFGHIJKL',
   CertificateId: '01234567-89ab-cdef-0123-456789abcdef',
   ResponseHeadersPolicyId: '89abcdef-0123-4567-89ab-cdef01234567',
+  LogDeliveryId: 'gEdQzE4sSZOyrLBv',
   HostedZoneId: 'Z0123456789ABCDEFGHIJ',
   DomainName: 'iwamototech.ca',
   OwnerEmail: 'portfolio-owner@example.com',
@@ -989,7 +1013,7 @@ for (const [sid, grant] of Object.entries(siteEdgeGrants)) {
         action,
       );
     }
-    for (const other of others.filter(({ Sid }) => Sid !== 'SiteAccessLogDelivery')) {
+    for (const other of others.filter(({ Sid }) => !logDeliverySids.includes(Sid))) {
       assert.doesNotMatch(
         JSON.stringify(other.Resource ?? null),
         /:delivery(-source|-destination)?:/,
@@ -1005,8 +1029,15 @@ test('the site-edge policy has no wildcard actions, bucket policy grants or broa
     assert.ok(!action.includes('*'), action);
   }
   assert.doesNotMatch(site, /s3:(Get|Put)BucketPolicy|codewhisperer:|autoloop:|workmail:/);
-  // Delivery IDs are generated, so delivery:* is the narrowest form; it appears nowhere else.
+  // delivery:* appears once in the whole toolkit: CreateDelivery only, for the generated ID.
   assert.equal(JSON.stringify(toolkit).match(/:delivery:\*/g)?.length, 1);
+  const wildcardDelivery = siteEdgeStatements().filter(({ Resource }) =>
+    JSON.stringify(Resource).includes(':delivery:*'),
+  );
+  assert.deepEqual(
+    wildcardDelivery.map(({ Sid, Action }) => [Sid, [Action].flat()]),
+    [['CreateSiteAccessLogDelivery', ['logs:CreateDelivery']]],
+  );
   assert.deepEqual(
     siteEdgeStatements()
       .filter(({ Resource }) => [Resource].flat().includes('*'))
@@ -1092,19 +1123,81 @@ test('the log bucket joins ApplicationBuckets last, with the same actions', () =
   }
 });
 
-test('the response headers policy ID follows the narrowed ID pattern', () => {
-  assert.deepEqual(toolkit.Parameters.ResponseHeadersPolicyId, {
-    Type: 'String',
-    AllowedPattern: '[A-Za-z0-9-]+|\\*',
+for (const id of ['ResponseHeadersPolicyId', 'LogDeliveryId']) {
+  test(`${id} follows the narrowed ID pattern`, () => {
+    assert.deepEqual(toolkit.Parameters[id], {
+      Type: 'String',
+      AllowedPattern: '[A-Za-z0-9-]+|\\*',
+    });
+    const rule = toolkit.Rules.NarrowResourceIds;
+    const narrow = { ...validationValues, AllowWildcardIds: 'false' };
+    assert.deepEqual(failedAssertions(rule, narrow), []);
+    assert.equal(failedAssertions(rule, { ...narrow, [id]: '*' }).length, 1);
+    assert.deepEqual(
+      failedAssertions(rule, { ...narrow, AllowWildcardIds: 'true', [id]: '*' }),
+      [],
+    );
   });
-  const rule = toolkit.Rules.NarrowResourceIds;
-  const narrow = { ...validationValues, AllowWildcardIds: 'false' };
-  assert.deepEqual(failedAssertions(rule, narrow), []);
-  assert.equal(failedAssertions(rule, { ...narrow, ResponseHeadersPolicyId: '*' }).length, 1);
-  assert.deepEqual(
-    failedAssertions(rule, { ...narrow, AllowWildcardIds: 'true', ResponseHeadersPolicyId: '*' }),
-    [],
+}
+
+const deliveryIn = (id) => `arn:aws:logs:us-east-1:123456789012:delivery:${id}`;
+
+/** IAM resource matching: `*` matches any run of characters, `?` any one character. */
+function globMatches(pattern, text) {
+  let p = 0;
+  let t = 0;
+  let star = -1;
+  let mark = 0;
+  while (t < text.length) {
+    if (p < pattern.length && (pattern[p] === '?' || pattern[p] === text[t])) {
+      p += 1;
+      t += 1;
+    } else if (p < pattern.length && pattern[p] === '*') {
+      star = p;
+      p += 1;
+      mark = t;
+    } else if (star !== -1) {
+      p = star + 1;
+      mark += 1;
+      t = mark;
+    } else {
+      return false;
+    }
+  }
+  while (pattern[p] === '*') p += 1;
+  return p === pattern.length;
+}
+
+/** Whether the resolved policy allows `action` on `arn`. */
+function allows(document, action, arn) {
+  const matches = (pattern) => globMatches(pattern, arn);
+  return document.Statement.some(
+    ({ Effect, Action, Resource }) =>
+      Effect === 'Allow' && [Action].flat().includes(action) && [Resource].flat().some(matches),
   );
+}
+
+test('delivery reads, changes and tags reach only the stack delivery, not another one', () => {
+  const document = JSON.parse(
+    resolveWith(siteEdgePolicy?.Properties.PolicyDocument ?? {}, validationValues),
+  );
+  for (const action of [
+    'logs:DeleteDelivery',
+    'logs:GetDelivery',
+    'logs:TagResource',
+    'logs:UntagResource',
+    'logs:ListTagsForResource',
+    'logs:UpdateDeliveryConfiguration',
+  ]) {
+    assert.equal(allows(document, action, deliveryIn('OTHER123')), false, `${action} on OTHER123`);
+    assert.equal(
+      allows(document, action, deliveryIn(validationValues.LogDeliveryId)),
+      true,
+      action,
+    );
+  }
+  // Only creation reaches a delivery whose ID isn't known yet.
+  assert.equal(allows(document, 'logs:CreateDelivery', deliveryIn('OTHER123')), true);
 });
 
 test('the site-edge change leaves the workload boundary and the template size in bounds', () => {
