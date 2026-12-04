@@ -4,11 +4,11 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { PortfolioStack } from '../lib/portfolio-stack';
 import { config, fakeBuilds } from './support';
 
-function synthesize(stackName: string, originStage = config.originStage) {
+function synthesize(stackName: string) {
   return Template.fromStack(
     new PortfolioStack(new App(), stackName, {
       env: { account: config.account, region: config.region },
-      config: { ...config, originStage },
+      config,
       ...fakeBuilds(),
     }),
   );
@@ -155,14 +155,5 @@ describe('operational alarms', () => {
         { Name: 'WebACL', Value: `${stackName}-contact` },
       ],
     });
-  });
-
-  it('omits only the WAF alarm in the legacy origin stage', () => {
-    const legacy = synthesize('LegacyStack', 'legacy');
-    legacy.resourceCountIs('AWS::CloudWatch::Alarm', 6);
-    const alarms = Object.values(legacy.findResources('AWS::CloudWatch::Alarm'));
-    expect(alarms.map((alarm) => alarm.Properties.AlarmName)).not.toContain(
-      'LegacyStack-waf-blocks',
-    );
   });
 });

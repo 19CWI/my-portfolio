@@ -395,37 +395,27 @@ describe('PortfolioStack', () => {
     ).toEqual({});
   });
 
-  it.each(['legacy', 'cutover'] as const)('preserves the original API during %s', (originStage) => {
-    const migrated = Template.fromStack(
-      new PortfolioStack(new App(), 'Migration', {
+  it('only expires noncurrent message versions when message expiration is disabled', () => {
+    const retained = Template.fromStack(
+      new PortfolioStack(new App(), 'RetainedMessages', {
         env: { account: config.account, region: config.region },
-        config: { ...config, originStage, messageExpiration: false },
+        config: { ...config, messageExpiration: false },
         ...builds,
       }),
     );
-    migrated.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey: 'POST /api/contact' });
-    migrated.hasResourceProperties('AWS::Lambda::Permission', {
-      Principal: 'apigateway.amazonaws.com',
-    });
-    migrated.hasResourceProperties('AWS::ApiGatewayV2::Stage', {
-      DefaultRouteSettings: { ThrottlingRateLimit: 1, ThrottlingBurstLimit: 5 },
-    });
-    migrated.resourceCountIs('AWS::Lambda::Url', originStage === 'legacy' ? 0 : 1);
-    migrated.resourceCountIs('AWS::WAFv2::WebACL', originStage === 'legacy' ? 0 : 1);
-    const [dist] = Object.values(migrated.findResources('AWS::CloudFront::Distribution'));
-    expect(JSON.stringify(dist.Properties.DistributionConfig.Origins).includes('execute-api')).toBe(
-      originStage === 'legacy',
-    );
-    migrated.hasResourceProperties('AWS::S3::Bucket', {
-      LifecycleConfiguration: {
-        Rules: [
-          Match.objectLike({
-            NoncurrentVersionExpiration: { NoncurrentDays: 90 },
-            ExpirationInDays: Match.absent(),
-          }),
-        ],
+    const buckets = retained.findResources('AWS::S3::Bucket', {
+      Properties: {
+        LifecycleConfiguration: {
+          Rules: [
+            Match.objectLike({
+              NoncurrentVersionExpiration: { NoncurrentDays: 90 },
+              ExpirationInDays: Match.absent(),
+            }),
+          ],
+        },
       },
     });
+    expect(Object.keys(buckets)).toHaveLength(1);
   });
 });
 
