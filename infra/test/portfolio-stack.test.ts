@@ -1,8 +1,12 @@
+import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { App } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { loadConfig, type PortfolioConfig } from '../lib/config';
 import { findPrerenderedRoutes, spaRewriteCode } from '../lib/constructs/static-site';
+import { contentSecurityPolicy } from '../lib/csp';
 import { PortfolioStack } from '../lib/portfolio-stack';
 import { config, fakeBuilds } from './support';
 
@@ -373,6 +377,9 @@ describe('PortfolioStack', () => {
     expect(names.toSorted()).toEqual([stackName + '-contact-guard', stackName + '-spa-rewrite']);
     for (const name of names) expect(name.length).toBeLessThanOrEqual(64);
     named.hasResourceProperties('AWS::WAFv2::WebACL', { Name: stackName + '-contact' });
+    named.hasResourceProperties('AWS::CloudFront::ResponseHeadersPolicy', {
+      ResponseHeadersPolicyConfig: { Name: stackName + '-site-headers' },
+    });
     // The execution policy and workload boundary allow exactly configuration-set/<stack>-contact-mail.
     named.hasResourceProperties('AWS::SES::ConfigurationSet', {
       Name: stackName + '-contact-mail',
@@ -433,6 +440,115 @@ const domainConfig: PortfolioConfig = {
     ],
   },
 };
+
+const T_HASH = `'sha256-${createHash('sha256').update('t()', 'utf8').digest('base64')}'`;
+const BEACON =
+  '<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon="{&quot;token&quot;:&quot;0123456789abcdef0123456789abcdef&quot;}"></script>';
+const CLOUDFLARE = {
+  scriptOrigins: ['https://static.cloudflareinsights.com'],
+  connectOrigins: ['https://cloudflareinsights.com'],
+};
+const MANAGED_SECURITY_HEADERS_POLICY = '67f7725c-6f97-4210-82d7-5512b31e9d03';
+
+/** Fake builds whose pages also carry the Cloudflare beacon tag. */
+function beaconBuilds() {
+  const builds = fakeBuilds();
+  writeFileSync(
+    join(builds.siteDistPath, 'about', 'index.html'),
+    `<!doctype html><script>t()</script>${BEACON}`,
+  );
+  return builds;
+}
+
+function synth(csp: PortfolioConfig['csp'], builds = fakeBuilds()) {
+  return Template.fromStack(
+    new PortfolioStack(new App(), 'TestStack', {
+      env: { account: config.account, region: config.region },
+      config: { ...config, csp },
+      ...builds,
+    }),
+  );
+}
+
+function headersPolicy(template: Template) {
+  const policies = Object.values(template.findResources('AWS::CloudFront::ResponseHeadersPolicy'));
+  expect(policies).toHaveLength(1);
+  return policies[0].Properties.ResponseHeadersPolicyConfig;
+}
+
+describe('site security headers', () => {
+  it('sends the CSP in report-only mode with the managed security headers kept', () => {
+    const policy = headersPolicy(synth(config.csp));
+    expect(policy.Name).toBe('TestStack-site-headers');
+    expect(policy.CustomHeadersConfig.Items).toEqual([
+      {
+        Header: 'Content-Security-Policy-Report-Only',
+        Value: contentSecurityPolicy({
+          scriptHashes: [T_HASH],
+          scriptOrigins: [],
+          connectOrigins: [],
+          mode: 'report-only',
+        }),
+        Override: true,
+      },
+    ]);
+    expect(policy.SecurityHeadersConfig).toEqual({
+      ReferrerPolicy: { ReferrerPolicy: 'strict-origin-when-cross-origin', Override: true },
+      StrictTransportSecurity: { AccessControlMaxAgeSec: 31536000, Override: true },
+      ContentTypeOptions: { Override: true },
+      FrameOptions: { FrameOption: 'DENY', Override: true },
+      XSSProtection: { Protection: false, Override: true },
+    });
+  });
+
+  it('enforces the CSP when configured', () => {
+    const policy = headersPolicy(synth({ ...config.csp, mode: 'enforce' }));
+    expect(policy.SecurityHeadersConfig.ContentSecurityPolicy).toEqual({
+      ContentSecurityPolicy: contentSecurityPolicy({
+        scriptHashes: [T_HASH],
+        scriptOrigins: [],
+        connectOrigins: [],
+        mode: 'enforce',
+      }),
+      Override: true,
+    });
+    expect(policy.CustomHeadersConfig).toBeUndefined();
+  });
+
+  it('attaches the site headers policy to every behavior', () => {
+    const template = synth(config.csp);
+    const [policyId] = Object.keys(
+      template.findResources('AWS::CloudFront::ResponseHeadersPolicy'),
+    );
+    const [distribution] = Object.values(template.findResources('AWS::CloudFront::Distribution'));
+    const { DefaultCacheBehavior, CacheBehaviors } = distribution.Properties.DistributionConfig;
+    const behaviors = [DefaultCacheBehavior, ...CacheBehaviors];
+    expect(behaviors).toHaveLength(4);
+    for (const behavior of behaviors) {
+      expect(behavior.ResponseHeadersPolicyId).toEqual({ Ref: policyId });
+    }
+    expect(JSON.stringify(template.toJSON())).not.toContain(MANAGED_SECURITY_HEADERS_POLICY);
+  });
+
+  it('refuses external scripts that are not allowlisted', () => {
+    expect(() => synth(config.csp, beaconBuilds())).toThrow(
+      /https:\/\/static\.cloudflareinsights\.com.*scriptOrigins/,
+    );
+  });
+
+  it('allows the analytics origins only when the build has the beacon', () => {
+    const csp = { mode: 'enforce' as const, ...CLOUDFLARE };
+    const withBeacon = headersPolicy(synth(csp, beaconBuilds())).SecurityHeadersConfig
+      .ContentSecurityPolicy.ContentSecurityPolicy;
+    expect(withBeacon).toContain(
+      `script-src 'self' ${T_HASH} https://static.cloudflareinsights.com;`,
+    );
+    expect(withBeacon).toContain("connect-src 'self' https://cloudflareinsights.com;");
+    const without = headersPolicy(synth(csp)).SecurityHeadersConfig.ContentSecurityPolicy
+      .ContentSecurityPolicy;
+    expect(without).not.toContain('cloudflareinsights');
+  });
+});
 
 describe('PortfolioStack with a custom domain', () => {
   let template: Template;
@@ -553,6 +669,28 @@ describe('loadConfig', () => {
     } finally {
       if (previous === undefined) delete process.env.CDK_DEFAULT_REGION;
       else process.env.CDK_DEFAULT_REGION = previous;
+    }
+  });
+  it('reads the CSP mode and analytics allowlists from context', () => {
+    expect(loadConfig(new App()).csp).toEqual({
+      mode: 'report-only',
+      scriptOrigins: [],
+      connectOrigins: [],
+    });
+    const csp = {
+      mode: 'enforce',
+      scriptOrigins: ['https://static.cloudflareinsights.com'],
+      connectOrigins: ['https://cloudflareinsights.com'],
+    };
+    expect(loadConfig(new App({ context: { portfolio: { csp } } })).csp).toEqual(csp);
+    for (const bad of [
+      { mode: 'off' },
+      { scriptOrigins: ['http://x'] },
+      { connectOrigins: ['http://x'] },
+      { scriptOrigins: 'https://x.example' },
+      { connectOrigins: { 0: 'https://x.example' } },
+    ]) {
+      expect(() => loadConfig(new App({ context: { portfolio: { csp: bad } } }))).toThrow(/csp/);
     }
   });
 });

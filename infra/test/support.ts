@@ -8,6 +8,7 @@ export const config: PortfolioConfig = {
   region: 'us-east-1',
   messageExpiration: true,
   domain: null,
+  csp: { mode: 'report-only', scriptOrigins: [], connectOrigins: [] },
 };
 
 /** Fake build outputs so the stack can synthesize without running real builds. */
@@ -15,13 +16,14 @@ export function fakeBuilds() {
   const root = mkdtempSync(join(tmpdir(), 'portfolio-infra-'));
   const siteDistPath = join(root, 'site');
   mkdirSync(join(siteDistPath, 'static'), { recursive: true });
-  writeFileSync(join(siteDistPath, 'index.html'), '<!doctype html>');
+  // One inline script, like the theme bootstrap, so the CSP carries a hash.
+  writeFileSync(join(siteDistPath, 'index.html'), '<!doctype html><script>t()</script>');
   writeFileSync(join(siteDistPath, 'static', 'index-abc.js'), '');
   // Prerendered routes; static/ never counts, and directories without index.html are skipped.
   for (const route of ['about', 'experience', 'static/nested', 'empty']) {
     mkdirSync(join(siteDistPath, route), { recursive: true });
   }
-  writeFileSync(join(siteDistPath, 'about', 'index.html'), '<!doctype html>');
+  writeFileSync(join(siteDistPath, 'about', 'index.html'), '<!doctype html><script>t()</script>');
   writeFileSync(join(siteDistPath, 'experience', 'index.html'), '<!doctype html>');
   writeFileSync(join(siteDistPath, 'static', 'nested', 'index.html'), '');
   const contactCodePath = join(root, 'contact');

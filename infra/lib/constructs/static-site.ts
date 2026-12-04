@@ -15,7 +15,6 @@ import {
   OriginRequestHeaderBehavior,
   OriginRequestPolicy,
   PriceClass,
-  ResponseHeadersPolicy,
   SecurityPolicyProtocol,
   ViewerProtocolPolicy,
 } from 'aws-cdk-lib/aws-cloudfront';
@@ -24,6 +23,9 @@ import { BlockPublicAccess, Bucket, BucketEncryption, ObjectOwnership } from 'aw
 import { BucketDeployment, CacheControl, Source } from 'aws-cdk-lib/aws-s3-deployment';
 import { CfnWebACL } from 'aws-cdk-lib/aws-wafv2';
 import { Construct } from 'constructs';
+import type { CspConfig } from '../config';
+import { contentSecurityPolicy, externalScriptOrigins, inlineScriptHashes } from '../csp';
+import { SecurityHeaders } from './security-headers';
 
 export interface StaticSiteProps {
   /** Vite build output (frontend/dist). Hashed files live in dist/static/. */
@@ -37,6 +39,8 @@ export interface StaticSiteProps {
    * Only applied when that route is prerendered; otherwise `/` serves the SPA shell.
    */
   homePath?: string;
+  /** CSP mode and the analytics allowlists from cdk.json. */
+  csp: CspConfig;
 }
 
 /**
@@ -139,7 +143,8 @@ function contactWebAcl(scope: Construct, name: string) {
 /**
  * SPA hosting per the project's security requirements:
  * - private S3 bucket (Block Public Access, SSL-only, versioned) readable only via CloudFront OAC
- * - CloudFront with HTTP->HTTPS redirect, TLS 1.2+, managed security headers
+ * - CloudFront with HTTP->HTTPS redirect, TLS 1.2+, and the site's security headers policy: the
+ *   managed security headers plus a Content-Security-Policy derived from the build (lib/csp.ts)
  * - bucket layout:  /index.html, /favicon.svg ...  (site shell, no-cache)
  *                   /<route>/index.html, /sitemap.xml (prerendered pages, no-cache)
  *                   /static/*   (hashed Vite bundles, immutable)
@@ -180,6 +185,27 @@ export class StaticSite extends Construct {
       ),
     });
 
+    // The CSP allows 'self', the hash of every inline script in the build and, only when the build
+    // loads an external script (the analytics beacon), the configured allowlists. The build can't
+    // widen the CSP on its own: an external script origin that isn't allowlisted fails synth.
+    const externalOrigins = externalScriptOrigins(props.siteDistPath);
+    const unlisted = externalOrigins.filter((origin) => !props.csp.scriptOrigins.includes(origin));
+    if (unlisted.length > 0) {
+      throw new Error(
+        `The build loads scripts from ${unlisted.join(', ')}, which cdk.json › portfolio.csp.scriptOrigins does not allow.`,
+      );
+    }
+    const analytics = externalOrigins.length > 0;
+    const headers = new SecurityHeaders(this, 'Headers', {
+      mode: props.csp.mode,
+      contentSecurityPolicy: contentSecurityPolicy({
+        scriptHashes: inlineScriptHashes(props.siteDistPath),
+        scriptOrigins: analytics ? props.csp.scriptOrigins : [],
+        connectOrigins: analytics ? props.csp.connectOrigins : [],
+        mode: props.csp.mode,
+      }),
+    });
+
     const s3Origin = S3BucketOrigin.withOriginAccessControl(this.bucket);
     const s3Behavior = {
       origin: s3Origin,
@@ -188,7 +214,7 @@ export class StaticSite extends Construct {
       // CloudFront forwards ETag/Last-Modified, so browsers revalidate with
       // If-None-Match / If-Modified-Since and get 304s.
       cachePolicy: CachePolicy.CACHING_OPTIMIZED,
-      responseHeadersPolicy: ResponseHeadersPolicy.SECURITY_HEADERS,
+      responseHeadersPolicy: headers.policy,
       compress: true,
     };
 
@@ -233,7 +259,7 @@ export class StaticSite extends Construct {
           allowedMethods: AllowedMethods.ALLOW_ALL,
           cachePolicy: CachePolicy.CACHING_DISABLED,
           originRequestPolicy: contactRequestPolicy,
-          responseHeadersPolicy: ResponseHeadersPolicy.SECURITY_HEADERS,
+          responseHeadersPolicy: headers.policy,
         },
       },
     });
