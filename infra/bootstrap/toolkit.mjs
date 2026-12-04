@@ -135,6 +135,7 @@ const scopedResourceIds = [
   'ContactOacId',
   'CertificateId',
   'ResponseHeadersPolicyId',
+  'LogDeliveryId',
 ];
 // The domain identity's three Easy DKIM tokens, equal to cdk.json portfolio.domain.dkimTokens. They pin
 // the DKIM CNAME names the execution role may change; 'unused' is the inert default.
@@ -182,6 +183,7 @@ export const toolkit = {
     ContactOacId: stringParameter(idPattern),
     CertificateId: stringParameter(idPattern),
     ResponseHeadersPolicyId: stringParameter(idPattern),
+    LogDeliveryId: stringParameter(idPattern),
     AllowWildcardIds: { Type: 'String', AllowedValues: ['true', 'false'], Default: 'false' },
     HostedZoneId: stringParameter('[A-Z0-9]+', 'UNUSED'),
     DomainName: stringParameter('[a-z0-9][a-z0-9.-]+', 'unused.invalid'),
@@ -310,6 +312,12 @@ export const toolkit = {
     // create and describe calls IAM can't scope: logs:DescribeDeliveries and
     // logs:AllowVendedLogDeliveryForResource have no resource type in the Service Authorization
     // Reference (Amazon CloudWatch Logs, checked 2026-12-04).
+    // Only logs:CreateDelivery reaches delivery:* (the ID is generated at create time, and the call
+    // still names our source and destination). Reads, updates, deletes and tags use
+    // delivery:${LogDeliveryId}. While LogDeliveryId is '*' (possible only with
+    // AllowWildcardIds=true), the stack can create, tag and roll back the delivery. Once narrowed,
+    // replacing the delivery needs the wildcard window again; unlikely, since its create-only inputs
+    // are fixed names.
     SiteEdgeProvisioningPolicy: {
       Type: 'AWS::IAM::ManagedPolicy',
       Properties: {

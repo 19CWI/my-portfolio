@@ -40,10 +40,6 @@
         "logs:PutDeliveryDestinationPolicy",
         "logs:GetDeliveryDestinationPolicy",
         "logs:DeleteDeliveryDestinationPolicy",
-        "logs:CreateDelivery",
-        "logs:GetDelivery",
-        "logs:UpdateDeliveryConfiguration",
-        "logs:DeleteDelivery",
         "logs:TagResource",
         "logs:UntagResource",
         "logs:ListTagsForResource"
@@ -54,9 +50,54 @@
         },
         {
           "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:delivery-destination:${AppStackName}-site-access-s3"
+        }
+      ]
+    },
+    {
+      "Sid": "CreateSiteAccessLogDelivery",
+      "Effect": "Allow",
+      "Action": ["logs:CreateDelivery"],
+      "Resource": [
+        {
+          "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:delivery-source:${AppStackName}-site-access"
+        },
+        {
+          "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:delivery-destination:${AppStackName}-site-access-s3"
         },
         {
           "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:delivery:*"
+        }
+      ]
+    },
+    {
+      "Sid": "UpdateSiteAccessLogDelivery",
+      "Effect": "Allow",
+      "Action": ["logs:UpdateDeliveryConfiguration"],
+      "Resource": [
+        {
+          "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:delivery:${LogDeliveryId}"
+        },
+        {
+          "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:delivery-source:${AppStackName}-site-access"
+        },
+        {
+          "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:delivery-destination:${AppStackName}-site-access-s3"
+        }
+      ]
+    },
+    {
+      "Sid": "SiteAccessLogDeliveryById",
+      "Effect": "Allow",
+      "Action": [
+        "logs:GetDelivery",
+        "logs:DeleteDelivery",
+        "logs:TagResource",
+        "logs:UntagResource",
+        "logs:ListTagsForResource"
+      ],
+      "Resource": [
+        {
+          "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:delivery:${LogDeliveryId}"
         }
       ]
     },
