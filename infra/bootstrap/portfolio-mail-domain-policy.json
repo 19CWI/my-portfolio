@@ -1,0 +1,75 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ContactDomainIdentity",
+      "Effect": "Allow",
+      "Action": [
+        "ses:GetEmailIdentity",
+        "ses:ListTagsForResource",
+        "ses:PutEmailIdentityConfigurationSetAttributes",
+        "ses:PutEmailIdentityDkimAttributes",
+        "ses:PutEmailIdentityDkimSigningAttributes",
+        "ses:PutEmailIdentityFeedbackAttributes",
+        "ses:PutEmailIdentityMailFromAttributes",
+        "ses:TagResource",
+        "ses:UntagResource"
+      ],
+      "Resource": {
+        "Fn::Sub": "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${DomainName}"
+      }
+    },
+    {
+      "Sid": "MailDkimRecords",
+      "Effect": "Allow",
+      "Action": ["route53:ChangeResourceRecordSets"],
+      "Resource": { "Fn::Sub": "arn:${AWS::Partition}:route53:::hostedzone/${HostedZoneId}" },
+      "Condition": {
+        "ForAllValues:StringLike": {
+          "route53:ChangeResourceRecordSetsNormalizedRecordNames": [
+            { "Fn::Sub": "${DkimToken1}._domainkey.${DomainName}" },
+            { "Fn::Sub": "${DkimToken2}._domainkey.${DomainName}" },
+            { "Fn::Sub": "${DkimToken3}._domainkey.${DomainName}" }
+          ]
+        },
+        "ForAllValues:StringEquals": { "route53:ChangeResourceRecordSetsRecordTypes": ["CNAME"] }
+      }
+    },
+    {
+      "Sid": "MailFromRecords",
+      "Effect": "Allow",
+      "Action": ["route53:ChangeResourceRecordSets"],
+      "Resource": { "Fn::Sub": "arn:${AWS::Partition}:route53:::hostedzone/${HostedZoneId}" },
+      "Condition": {
+        "ForAllValues:StringLike": {
+          "route53:ChangeResourceRecordSetsNormalizedRecordNames": [
+            { "Fn::Sub": "mail.${DomainName}" }
+          ]
+        },
+        "ForAllValues:StringEquals": {
+          "route53:ChangeResourceRecordSetsRecordTypes": ["MX", "TXT"]
+        }
+      }
+    },
+    {
+      "Sid": "DmarcRecord",
+      "Effect": "Allow",
+      "Action": ["route53:ChangeResourceRecordSets"],
+      "Resource": { "Fn::Sub": "arn:${AWS::Partition}:route53:::hostedzone/${HostedZoneId}" },
+      "Condition": {
+        "ForAllValues:StringLike": {
+          "route53:ChangeResourceRecordSetsNormalizedRecordNames": [
+            { "Fn::Sub": "_dmarc.${DomainName}" }
+          ]
+        },
+        "ForAllValues:StringEquals": { "route53:ChangeResourceRecordSetsRecordTypes": ["TXT"] }
+      }
+    },
+    {
+      "Sid": "FindHostedZonesForRecordImport",
+      "Effect": "Allow",
+      "Action": ["route53:ListHostedZones"],
+      "Resource": "*"
+    }
+  ]
+}
