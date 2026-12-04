@@ -132,6 +132,10 @@ const scopedResourceIds = [
   'ContactOacId',
   'CertificateId',
 ];
+// The domain identity's three Easy DKIM tokens, equal to cdk.json portfolio.domain.dkimTokens. They pin
+// the DKIM CNAME names the execution role may change; 'unused' is the inert default.
+const dkimTokenParameters = ['DkimToken1', 'DkimToken2', 'DkimToken3'];
+const dkimToken = stringParameter('[a-z0-9]{32}|unused', 'unused');
 const operator = stringParameter('arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+');
 const email = { ...stringParameter('[^@\\s*?]+@[^@\\s*?]+'), NoEcho: true };
 const filePublisherPrincipal = { AWS: { 'Fn::GetAtt': ['PrepareRole', 'Arn'] } };
@@ -173,6 +177,7 @@ export const toolkit = {
     AllowWildcardIds: { Type: 'String', AllowedValues: ['true', 'false'], Default: 'false' },
     HostedZoneId: stringParameter('[A-Z0-9]+', 'UNUSED'),
     DomainName: stringParameter('[a-z0-9][a-z0-9.-]+', 'unused.invalid'),
+    ...Object.fromEntries(dkimTokenParameters.map((name) => [name, dkimToken])),
     FreezeAssets: { Type: 'String', AllowedValues: ['true', 'false'], Default: 'false' },
   },
   Rules: {
@@ -191,6 +196,13 @@ export const toolkit = {
       Assertions: scopedResourceIds.map((id) => ({
         Assert: { 'Fn::Not': [{ 'Fn::Equals': [ref(id), '*'] }] },
         AssertDescription: `${id} must be the physical ID from PortfolioStack. Set AllowWildcardIds=true for initial creation or a reviewed replacement.`,
+      })),
+    },
+    MailDomainDkimTokens: {
+      RuleCondition: { 'Fn::Not': [{ 'Fn::Equals': [ref('DomainName'), 'unused.invalid'] }] },
+      Assertions: dkimTokenParameters.map((name) => ({
+        Assert: { 'Fn::Not': [{ 'Fn::Equals': [ref(name), 'unused'] }] },
+        AssertDescription: `${name} must be a DKIM token of the domain identity, as in cdk.json portfolio.domain.dkimTokens.`,
       })),
     },
   },

@@ -447,7 +447,9 @@ created in the SES console and imported into the stack
 ([plan](docs/superpowers/plans/2026-12-02-ses-domain-identity.md)), so their values mirror the live ones and
 they keep `DeletionPolicy: Retain`. Importing the DKIM CNAMEs needs their names as literals, so
 `domain.dkimTokens` in `cdk.json` lists the identity's three Easy DKIM tokens (public DNS data); leave it
-out for a new identity, and the CNAMEs follow the identity's attributes. The notification sender
+out for a new identity, and the CNAMEs follow the identity's attributes. The toolkit's
+`DkimToken1`–`DkimToken3` parameters hold the same tokens and are the only DKIM names the stack may
+change ([toolkit parameters](infra/bootstrap/README.md#create-the-toolkit)). The notification sender
 (`SENDER_EMAIL`) is an address on the domain.
 
 ### Reading messages
