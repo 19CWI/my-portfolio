@@ -34,6 +34,7 @@ jobs:
       PORTFOLIO_BOOTSTRAP_QUALIFIER: ${{ inputs.target == 'validation' && 'portval' || vars.PORTFOLIO_BOOTSTRAP_QUALIFIER }}
       PORTFOLIO_MESSAGE_EXPIRATION: ${{ inputs.expire-messages }}
       VITE_SITE_URL: ${{ inputs.target == 'production' && vars.VITE_SITE_URL || '' }}
+      VITE_CF_ANALYTICS_TOKEN: ${{ inputs.target == 'production' && vars.VITE_CF_ANALYTICS_TOKEN || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

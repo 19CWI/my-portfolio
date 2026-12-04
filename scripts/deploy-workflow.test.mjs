@@ -87,3 +87,13 @@ test('release builds package a strict synth, never check-only output', () => {
   assert.ok(check >= 0 && check < synth && synth < pack, 'pnpm check, pnpm synth, then package');
   assert.doesNotMatch(source, /synth-fixture|synth:check|cdk\.check\.out/);
 });
+
+test('the analytics token reaches production builds only', () => {
+  const source = workflow('deploy');
+  const env = source.match(/^  build:\r?\n[\s\S]*?^    env:\r?\n([\s\S]*?)^    steps:/m)[1];
+  assert.match(
+    env,
+    /^      VITE_CF_ANALYTICS_TOKEN: \$\{\{ inputs\.target == 'production' && vars\.VITE_CF_ANALYTICS_TOKEN \|\| '' \}\}$/m,
+  );
+  assert.equal(source.match(/VITE_CF_ANALYTICS_TOKEN/g).length, 2, 'only the build job env line');
+});
