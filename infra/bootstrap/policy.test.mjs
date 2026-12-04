@@ -1,13 +1,114 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { devNull, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { toolkit } from './toolkit.mjs';
+import { fileURLToPath } from 'node:url';
+import { CDK_CLI_VERSION } from '../../scripts/prepare-release.mjs';
+import { dkimTokenOverrides, readCdkJson } from './dkim-token-overrides.mjs';
+import * as toolkitTemplate from './toolkit.mjs';
 
+const { toolkit } = toolkitTemplate;
 const resources = toolkit.Resources;
 const statements = (role) =>
   resources[role].Properties.Policies.flatMap((policy) => policy.PolicyDocument.Statement);
 const actions = (role) => statements(role).flatMap((statement) => statement.Action);
 const principal = (role) =>
   resources[role].Properties.AssumeRolePolicyDocument.Statement[0].Principal;
+
+test('the toolkit has no legacy HTTP API parameter or permissions', () => {
+  assert.ok(!Object.hasOwn(toolkit.Parameters, 'LegacyHttpApiId'));
+  assert.doesNotMatch(JSON.stringify(toolkit), /LegacyHttpApiId|"apigateway:/i);
+});
+
+test('every template reference names a declared parameter, resource or pseudo parameter', () => {
+  const names = new Set([...Object.keys(toolkit.Parameters), ...Object.keys(resources)]);
+  function checkName(name) {
+    assert.ok(names.has(name) || name.startsWith('AWS::'), `Unknown template reference: ${name}`);
+  }
+
+  function checkReferences(value) {
+    if (typeof value !== 'object' || value === null) return;
+    if (value.Ref) checkName(value.Ref);
+    if (value['Fn::Sub']) {
+      const [template, substitutions = {}] = [value['Fn::Sub']].flat();
+      for (const [, name] of template.matchAll(/\$\{([^}!]+)\}/g)) {
+        if (!Object.hasOwn(substitutions, name)) checkName(name.split('.')[0]);
+      }
+    }
+    for (const child of Object.values(value)) checkReferences(child);
+  }
+
+  checkReferences(toolkit);
+});
+
+test('production resource IDs cannot be wildcards unless explicitly allowed', () => {
+  const ids = [
+    'DistributionId',
+    'OriginRequestPolicyId',
+    'SiteOacId',
+    'ContactOacId',
+    'CertificateId',
+  ];
+  assert.deepEqual(toolkit.Parameters.AllowWildcardIds, {
+    Type: 'String',
+    AllowedValues: ['true', 'false'],
+    Default: 'false',
+  });
+  const rule = toolkit.Rules.NarrowResourceIds;
+  assert.deepEqual(rule.RuleCondition, { 'Fn::Equals': [{ Ref: 'AllowWildcardIds' }, 'false'] });
+  assert.deepEqual(
+    rule.Assertions.map(({ Assert }) => Assert),
+    ids.map((id) => ({ 'Fn::Not': [{ 'Fn::Equals': [{ Ref: id }, '*'] }] })),
+  );
+  for (const id of ids) assert.ok(!Object.hasOwn(toolkit.Parameters[id], 'Default'), id);
+  assert.deepEqual(
+    toolkit.Rules.SeparateOperators.Assertions.map(({ Assert }) => Assert),
+    [
+      {
+        'Fn::Not': [
+          { 'Fn::Equals': [{ Ref: 'PrepareOperatorArn' }, { Ref: 'ExecuteOperatorArn' }] },
+        ],
+      },
+    ],
+  );
+});
+
+test('CloudFront and ACM management is scoped to the ID parameters', () => {
+  const execution = statements('CloudFormationExecutionRole');
+  const cloudFront = 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:';
+  const distribution = cloudFront + 'distribution/${DistributionId}';
+  for (const [sid, arns] of Object.entries({
+    Distribution: [distribution],
+    OriginRequestPolicy: [cloudFront + 'origin-request-policy/${OriginRequestPolicyId}'],
+    OriginAccessControls: [
+      cloudFront + 'origin-access-control/${SiteOacId}',
+      cloudFront + 'origin-access-control/${ContactOacId}',
+    ],
+    ManageCertificate: [
+      'arn:${AWS::Partition}:acm:${AWS::Region}:${AWS::AccountId}:certificate/${CertificateId}',
+    ],
+  })) {
+    const grant = execution.find((statement) => statement.Sid === sid);
+    assert.deepEqual(
+      [grant.Resource].flat().map((resource) => resource['Fn::Sub']),
+      arns,
+      sid,
+    );
+  }
+  const invalidate = resources.WorkloadBoundary.Properties.PolicyDocument.Statement.find(
+    ({ Action }) => [Action].flat().includes('cloudfront:CreateInvalidation'),
+  );
+  assert.deepEqual(invalidate.Resource, { 'Fn::Sub': distribution });
+  assert.deepEqual(
+    execution
+      .filter(({ Resource }) => [Resource].flat().includes('*'))
+      .map(({ Sid }) => Sid)
+      .toSorted(),
+    ['CreateCloudFrontResources', 'FindLogGroups', 'RequestCertificate'],
+  );
+});
 
 test('separates prepare, execute and file publisher trust and permissions', () => {
   assert.deepEqual(principal('PrepareRole'), { AWS: { Ref: 'PrepareOperatorArn' } });
@@ -21,9 +122,29 @@ test('separates prepare, execute and file publisher trust and permissions', () =
   assert.ok(actions('PrepareRole').includes('cloudformation:CreateChangeSet'));
   // On updates CDK deletes its earlier change sets before creating a new one.
   assert.ok(actions('PrepareRole').includes('cloudformation:DeleteChangeSet'));
-  for (const action of ['ExecuteChangeSet', 'CreateStack', 'UpdateStack', 'DeleteStack']) {
+  for (const action of ['ExecuteChangeSet', 'CreateStack', 'UpdateStack']) {
     assert.ok(!actions('PrepareRole').includes('cloudformation:' + action));
   }
+  for (const role of ['PrepareRole', 'ExecuteRole']) {
+    for (const action of [
+      'DeleteStack',
+      'RollbackStack',
+      'ContinueUpdateRollback',
+      'UpdateTerminationProtection',
+      'CreateStackRefactor',
+      'ExecuteStackRefactor',
+    ]) {
+      assert.ok(!actions(role).includes('cloudformation:' + action), `${role}: ${action}`);
+    }
+  }
+  const readVersion = statements('PrepareRole').find(({ Action }) =>
+    [Action].flat().includes('ssm:GetParameter'),
+  );
+  assert.deepEqual(readVersion.Action, ['ssm:GetParameter', 'ssm:GetParameters']);
+  assert.deepEqual(readVersion.Resource, {
+    'Fn::Sub':
+      'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/cdk-bootstrap/${Qualifier}/version',
+  });
   assert.ok(actions('ExecuteRole').includes('cloudformation:ExecuteChangeSet'));
   for (const action of [
     'cloudformation:CreateChangeSet',
@@ -35,6 +156,126 @@ test('separates prepare, execute and file publisher trust and permissions', () =
   }
   assert.ok(actions('FilePublishingRole').includes('s3:PutObject'));
   assert.ok(!actions('FilePublishingRole').includes('s3:DeleteObject'));
+});
+
+test('publishes the bootstrap version of the pinned CDK CLI standard template', () => {
+  const infra = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(infra.devDependencies['aws-cdk'], CDK_CLI_VERSION);
+  const cli = fileURLToPath(new URL('../node_modules/aws-cdk/bin/cdk', import.meta.url));
+  const cwd = mkdtempSync(join(tmpdir(), 'portfolio-bootstrap-'));
+  let standardTemplate;
+  try {
+    standardTemplate = execFileSync(
+      process.execPath,
+      [cli, 'bootstrap', '--show-template', '--no-notices'],
+      {
+        cwd,
+        env: {
+          ...process.env,
+          AWS_CONFIG_FILE: devNull,
+          AWS_SHARED_CREDENTIALS_FILE: devNull,
+          AWS_EC2_METADATA_DISABLED: 'true',
+          AWS_PROFILE: '',
+        },
+        encoding: 'utf8',
+      },
+    );
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+  const version = standardTemplate.match(/CdkBootstrapVersion:[\s\S]*?Value: "(\d+)"/)?.[1];
+  assert.ok(version, 'standard toolkit template has a bootstrap version');
+  assert.equal(resources.BootstrapVersion.Properties.Value, version);
+  assert.equal(toolkitTemplate.BOOTSTRAP_VERSION, version);
+  assert.equal(toolkit.Outputs.BootstrapVersion.Value, version);
+});
+
+test('declares a custom bootstrap variant so cdk bootstrap will not overwrite it', () => {
+  const variant = 'Portfolio: prepare/execute split with scoped execution policy';
+  assert.deepEqual(toolkit.Parameters.BootstrapVariant, {
+    Type: 'String',
+    Default: variant,
+    AllowedValues: [variant],
+  });
+  assert.notEqual(variant, 'AWS CDK: Default Resources');
+});
+
+test('every human or CDK assumed role rejects external IDs', () => {
+  for (const role of ['PrepareRole', 'ExecuteRole', 'FilePublishingRole']) {
+    assert.deepEqual(resources[role].Properties.AssumeRolePolicyDocument.Statement[0].Condition, {
+      Null: { 'sts:ExternalId': 'true' },
+    });
+  }
+  assert.deepEqual(
+    resources.CloudFormationExecutionRole.Properties.AssumeRolePolicyDocument.Statement,
+    [
+      {
+        Effect: 'Allow',
+        Principal: { Service: 'cloudformation.amazonaws.com' },
+        Action: 'sts:AssumeRole',
+      },
+    ],
+  );
+});
+
+test('the file publishing role lets only the prepare role tag its session', () => {
+  const trust = resources.FilePublishingRole.Properties.AssumeRolePolicyDocument.Statement;
+  assert.deepEqual(
+    trust.map(({ Action }) => Action),
+    ['sts:AssumeRole', 'sts:TagSession'],
+  );
+  for (const statement of trust) {
+    assert.deepEqual(statement.Principal, { AWS: { 'Fn::GetAtt': ['PrepareRole', 'Arn'] } });
+  }
+});
+
+test('asset bucket access is limited to buckets this account owns', () => {
+  for (const policy of [
+    statements('PrepareRole'),
+    statements('FilePublishingRole'),
+    resources.WorkloadBoundary.Properties.PolicyDocument.Statement,
+    statements('CloudFormationExecutionRole'),
+  ]) {
+    const assets = policy.filter(({ Resource }) =>
+      [Resource].flat().some((value) => value['Fn::Sub']?.includes('cdk-${Qualifier}-assets-')),
+    );
+    assert.ok(assets.length > 0, 'expected asset bucket grants');
+    for (const statement of assets) {
+      assert.deepEqual(statement.Condition?.StringEquals?.['aws:ResourceAccount'], {
+        Ref: 'AWS::AccountId',
+      });
+    }
+  }
+});
+
+test('the staging bucket expires old versions and incomplete uploads like the standard template', () => {
+  assert.deepEqual(resources.StagingBucket.Properties.LifecycleConfiguration?.Rules, [
+    {
+      Id: 'CleanupOldVersions',
+      Status: 'Enabled',
+      NoncurrentVersionExpiration: { NoncurrentDays: 30 },
+    },
+    {
+      Id: 'AbortIncompleteMultipartUploads',
+      Status: 'Enabled',
+      AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 },
+    },
+  ]);
+});
+
+test('both operator roles can read early-validation events for the app stack only', () => {
+  for (const role of ['PrepareRole', 'ExecuteRole']) {
+    const [events, ...others] = statements(role).filter(({ Action }) =>
+      [Action].flat().includes('cloudformation:DescribeEvents'),
+    );
+    assert.ok(events, role);
+    assert.deepEqual(events.Resource, {
+      'Fn::Sub':
+        'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AppStackName}/*',
+    });
+    assert.equal(others.length, 0, role);
+    assert.ok(!actions(role).includes('cloudformation:GetHookResult'), role);
+  }
 });
 
 test('allows the asset bucket to be frozen before change-set review', () => {
@@ -163,4 +404,456 @@ test('the stack execution role manages only the stack contact configuration set'
       [statement.Action].flat().some((action) => /^ses:.*ConfigurationSet/.test(action)),
     ),
   );
+});
+
+const alarmStatements =
+  resources.AlarmProvisioningPolicy?.Properties.PolicyDocument.Statement ?? [];
+
+function assertExecutionGrant(sid, allowedActions, arns) {
+  const inline = statements('CloudFormationExecutionRole');
+  const grant = alarmStatements.find((statement) => statement.Sid === sid);
+  assert.ok(grant, `${sid} statement is required`);
+  assert.equal(grant.Effect, 'Allow');
+  assert.deepEqual([grant.Action].flat().toSorted(), allowedActions);
+  assert.deepEqual(
+    [grant.Resource].flat().map((resource) => resource['Fn::Sub']),
+    arns,
+  );
+  assert.ok(
+    [...inline, ...alarmStatements]
+      .filter((statement) => statement !== grant)
+      .every((statement) =>
+        [statement.Action].flat().every((action) => !allowedActions.includes(action)),
+      ),
+  );
+}
+
+test('attaches only the four scoped alarm grants to the CloudFormation execution role', () => {
+  const policy = resources.AlarmProvisioningPolicy;
+  assert.equal(policy?.Type, 'AWS::IAM::ManagedPolicy');
+  assert.deepEqual(policy.Properties.Roles, [{ Ref: 'CloudFormationExecutionRole' }]);
+  assert.equal(policy.Properties.Users, undefined);
+  assert.equal(policy.Properties.Groups, undefined);
+  assert.deepEqual(alarmStatements.map((statement) => statement.Sid).toSorted(), [
+    'AlarmTopic',
+    'ContactConfigurationSetEvents',
+    'ContactMetricFilters',
+    'OperationalAlarms',
+  ]);
+});
+
+test('the resolved alarm policy stays within the independent managed IAM policy size limit', () => {
+  const values = {
+    'AWS::Partition': 'aws',
+    'AWS::Region': 'us-east-1',
+    'AWS::AccountId': '123456789012',
+    AppStackName: 'PortfolioSecurityValidationStack',
+  };
+  const document = resources.AlarmProvisioningPolicy?.Properties.PolicyDocument;
+  assert.ok(document, 'alarm permissions must have their own IAM policy');
+  const resolved = JSON.stringify(
+    document,
+    (key, value) =>
+      value?.['Fn::Sub']?.replace(/\$\{([^}]+)\}/g, (_, name) => {
+        assert.ok(Object.hasOwn(values, name), `Missing policy test value: ${name}`);
+        return values[name];
+      }) ?? value,
+  );
+  assert.ok(resolved.length <= 6144, `Managed policy rendered to ${resolved.length} characters`);
+});
+
+test('the stack execution role manages only the alarm topic and its subscriptions', () => {
+  const topic = 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${AppStackName}-alarms';
+  assertExecutionGrant(
+    'AlarmTopic',
+    [
+      'sns:CreateTopic',
+      'sns:DeleteTopic',
+      'sns:GetDataProtectionPolicy',
+      'sns:GetSubscriptionAttributes',
+      'sns:GetTopicAttributes',
+      'sns:ListSubscriptionsByTopic',
+      'sns:ListTagsForResource',
+      'sns:PutDataProtectionPolicy',
+      'sns:SetSubscriptionAttributes',
+      'sns:SetTopicAttributes',
+      'sns:Subscribe',
+      'sns:TagResource',
+      'sns:Unsubscribe',
+      'sns:UntagResource',
+    ],
+    [topic, topic + ':*'],
+  );
+});
+
+test('the stack execution role manages only stack-prefixed metric alarms', () => {
+  assertExecutionGrant(
+    'OperationalAlarms',
+    [
+      'cloudwatch:DeleteAlarms',
+      'cloudwatch:DescribeAlarms',
+      'cloudwatch:ListTagsForResource',
+      'cloudwatch:PutMetricAlarm',
+      'cloudwatch:TagResource',
+      'cloudwatch:UntagResource',
+    ],
+    ['arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${AppStackName}-*'],
+  );
+});
+
+test('the stack execution role manages event destinations only on its contact configuration set', () => {
+  assertExecutionGrant(
+    'ContactConfigurationSetEvents',
+    [
+      'ses:CreateConfigurationSetEventDestination',
+      'ses:DeleteConfigurationSetEventDestination',
+      'ses:GetConfigurationSetEventDestinations',
+      'ses:UpdateConfigurationSetEventDestination',
+    ],
+    [contactMailSet],
+  );
+});
+
+test('the stack execution role manages metric filters only in its own log groups', () => {
+  const logGroup =
+    'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${AppStackName}-*';
+  assertExecutionGrant(
+    'ContactMetricFilters',
+    ['logs:DeleteMetricFilter', 'logs:DescribeMetricFilters', 'logs:PutMetricFilter'],
+    [logGroup, logGroup + ':*'],
+  );
+});
+
+test('alarm provisioning adds no workload or role-passing permissions', () => {
+  const execution = [...statements('CloudFormationExecutionRole'), ...alarmStatements];
+  assert.deepEqual(
+    execution
+      .filter((statement) =>
+        [statement.Action]
+          .flat()
+          .some((action) => /^iam:(GetRole|PassRole|CreateServiceLinkedRole)$/.test(action)),
+      )
+      .map((statement) => statement.Sid),
+    ['WorkloadRolePolicies', 'PassWorkloadRolesOnlyToLambda'],
+  );
+  const passRole = execution.find((statement) => statement.Sid === 'PassWorkloadRolesOnlyToLambda');
+  assert.deepEqual(passRole.Condition, {
+    StringEquals: { 'iam:PassedToService': 'lambda.amazonaws.com' },
+  });
+  const boundary = resources.WorkloadBoundary.Properties.PolicyDocument.Statement;
+  assert.ok(
+    boundary.every((statement) =>
+      [statement.Action]
+        .flat()
+        .every(
+          (action) =>
+            !/^(sns:|cloudwatch:|logs:.*MetricFilter|ses:.*EventDestination)/.test(action),
+        ),
+    ),
+  );
+});
+
+const mailPolicy = resources.MailDomainProvisioningPolicy;
+const mailStatements = mailPolicy?.Properties.PolicyDocument.Statement ?? [];
+const domainIdentity =
+  'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${DomainName}';
+const dkimTokenParameters = ['DkimToken1', 'DkimToken2', 'DkimToken3'];
+const dkimTokens = ['a'.repeat(31) + '1', 'b'.repeat(31) + '2', 'c'.repeat(31) + '3'];
+const mailValues = {
+  DomainName: 'example.com',
+  ...Object.fromEntries(dkimTokenParameters.map((name, index) => [name, dkimTokens[index]])),
+};
+// Evaluates the Fn::Equals, Fn::Not, Fn::And and Ref forms the toolkit's rules use.
+const evaluate = (expression, values) => {
+  if (typeof expression === 'string') return expression;
+  if (expression.Ref) {
+    assert.ok(Object.hasOwn(values, expression.Ref), `Missing rule test value: ${expression.Ref}`);
+    return values[expression.Ref];
+  }
+  if (expression['Fn::Equals']) {
+    const [left, right] = expression['Fn::Equals'].map((value) => evaluate(value, values));
+    return left === right;
+  }
+  if (expression['Fn::Not']) return !evaluate(expression['Fn::Not'][0], values);
+  if (expression['Fn::And']) return expression['Fn::And'].every((value) => evaluate(value, values));
+  throw new Error(`Unsupported rule expression: ${JSON.stringify(expression)}`);
+};
+const failedAssertions = (rule, values) =>
+  rule.RuleCondition && !evaluate(rule.RuleCondition, values)
+    ? []
+    : rule.Assertions.filter(({ Assert }) => !evaluate(Assert, values));
+
+test('the mail-domain policy is a separate managed policy on the execution role', () => {
+  assert.ok(mailPolicy, 'MailDomainProvisioningPolicy is required');
+  assert.equal(mailPolicy.Type, 'AWS::IAM::ManagedPolicy');
+  assert.deepEqual(mailPolicy.Properties.ManagedPolicyName, {
+    'Fn::Sub': 'portfolio-${Qualifier}-mail-domain-${AWS::Region}',
+  });
+  assert.deepEqual(mailPolicy.Properties.Roles, [{ Ref: 'CloudFormationExecutionRole' }]);
+  assert.deepEqual(
+    mailStatements.map((statement) => statement.Sid),
+    [
+      'ContactDomainIdentity',
+      'MailDkimRecords',
+      'MailFromRecords',
+      'DmarcRecord',
+      'FindHostedZonesForRecordImport',
+    ],
+  );
+  // The inline application policy is close to IAM's 10,240-character aggregate limit.
+  const inline = JSON.stringify(statements('CloudFormationExecutionRole'));
+  for (const fragment of ['identity/${DomainName}', '_domainkey', 'mail.${DomainName}', '_dmarc']) {
+    assert.ok(!inline.includes(fragment), fragment);
+  }
+});
+
+test('the stack execution role reads and updates only the domain SES identity', () => {
+  // The union of the AWS::SES::EmailIdentity read and update handler permissions. The identity is
+  // imported with DeletionPolicy Retain, so CloudFormation never creates or deletes it.
+  const identity = mailStatements.find((statement) => statement.Sid === 'ContactDomainIdentity');
+  assert.ok(identity, 'ContactDomainIdentity statement is required');
+  assert.equal(identity.Effect, 'Allow');
+  assert.deepEqual(identity.Action.toSorted(), [
+    'ses:GetEmailIdentity',
+    'ses:ListTagsForResource',
+    'ses:PutEmailIdentityConfigurationSetAttributes',
+    'ses:PutEmailIdentityDkimAttributes',
+    'ses:PutEmailIdentityDkimSigningAttributes',
+    'ses:PutEmailIdentityFeedbackAttributes',
+    'ses:PutEmailIdentityMailFromAttributes',
+    'ses:TagResource',
+    'ses:UntagResource',
+  ]);
+  assert.ok(identity.Action.every((action) => !action.includes('*')));
+  assert.deepEqual(
+    [identity.Resource].flat().map((value) => value['Fn::Sub']),
+    [domainIdentity],
+  );
+  const everyExecutionStatement = [
+    ...statements('CloudFormationExecutionRole'),
+    ...alarmStatements,
+    ...mailStatements,
+  ];
+  assert.ok(
+    !everyExecutionStatement.some(
+      (statement) =>
+        [statement.Action]
+          .flat()
+          .some((action) => /^ses:(Create|Delete)EmailIdentity$/.test(action)) &&
+        [statement.Resource].flat().some((value) => value?.['Fn::Sub'] === domainIdentity),
+    ),
+  );
+});
+
+const resolveMailName = (value) =>
+  (typeof value === 'string' ? value : (value['Fn::Sub'] ?? `\${${value.Ref}}`)).replace(
+    /\$\{(DomainName|DkimToken[1-3])\}/g,
+    (_, name) => mailValues[name],
+  );
+
+test('mail DNS changes are limited to DKIM, MAIL FROM and DMARC names and types', () => {
+  const recordStatements = [
+    ...statements('CloudFormationExecutionRole'),
+    ...alarmStatements,
+    ...mailStatements,
+  ].filter((statement) => [statement.Action].flat().includes('route53:ChangeResourceRecordSets'));
+  const allowed = (name, type) =>
+    recordStatements.some((statement) => {
+      const names =
+        statement.Condition['ForAllValues:StringLike'][
+          'route53:ChangeResourceRecordSetsNormalizedRecordNames'
+        ].map(resolveMailName);
+      const types =
+        statement.Condition['ForAllValues:StringEquals'][
+          'route53:ChangeResourceRecordSetsRecordTypes'
+        ];
+      return (
+        names.some((pattern) =>
+          new RegExp('^' + pattern.replaceAll('.', '\\.').replaceAll('*', '.*') + '$').test(name),
+        ) && types.includes(type)
+      );
+    });
+  for (const [name, type] of [
+    ...dkimTokens.map((token) => [`${token}._domainkey.example.com`, 'CNAME']),
+    ['mail.example.com', 'MX'],
+    ['mail.example.com', 'TXT'],
+    ['_dmarc.example.com', 'TXT'],
+    ['example.com', 'A'],
+    ['_x.example.com', 'CNAME'],
+  ]) {
+    assert.ok(allowed(name, type), `${name} ${type} must be allowed`);
+  }
+  for (const [name, type] of [
+    ['example.com', 'TXT'],
+    ['example.com', 'MX'],
+    ['www.example.com', 'MX'],
+    ['mail.example.com', 'CNAME'],
+    [`${dkimTokens[0]}._domainkey.example.com`, 'TXT'],
+    ['other._domainkey.example.com', 'CNAME'],
+    ['*._domainkey.example.com', 'CNAME'],
+    [`x.${dkimTokens[0]}._domainkey.example.com`, 'CNAME'],
+    [`${dkimTokens[0]}._domainkey.other.example.com`, 'CNAME'],
+    ['other.example.com', 'TXT'],
+  ]) {
+    assert.ok(!allowed(name, type), `${name} ${type} must be denied`);
+  }
+});
+
+test('the resolved mail-domain policy stays within the managed policy size limit', () => {
+  const values = {
+    'AWS::Partition': 'aws',
+    'AWS::Region': 'us-east-1',
+    'AWS::AccountId': '123456789012',
+    DomainName: 'iwamototech.ca',
+    HostedZoneId: 'Z0123456789ABCDEFGHIJ',
+    DkimToken1: 'p2n5nimbwfxokkcwqvvqz2fpka5osr3t',
+    DkimToken2: 'onbjsy2ipyzjkcvvqv4l3nw3n7aqyet3',
+    DkimToken3: '2kyhtfs3lgjq6yl4baio2ksxpe7xs23q',
+  };
+  const document = mailPolicy?.Properties.PolicyDocument;
+  assert.ok(document, 'mail-domain permissions must have their own IAM policy');
+  const resolved = JSON.stringify(
+    document,
+    (key, value) =>
+      value?.['Fn::Sub']?.replace(/\$\{([^}]+)\}/g, (_, name) => {
+        assert.ok(Object.hasOwn(values, name), `Missing policy test value: ${name}`);
+        return values[name];
+      }) ?? value,
+  );
+  assert.ok(resolved.length <= 6144, `Managed policy rendered to ${resolved.length} characters`);
+});
+
+test('the stack execution role can read the mail records it imports', () => {
+  // The AWS::Route53::RecordSet read handler (used by import and drift detection) needs
+  // route53:ListHostedZones, route53:GetHostedZone and route53:ListResourceRecordSets.
+  // ListHostedZones has no resource-level permissions, so it needs "*"; it only lists zones.
+  const find = mailStatements.find(
+    (statement) => statement.Sid === 'FindHostedZonesForRecordImport',
+  );
+  assert.deepEqual(find, {
+    Sid: 'FindHostedZonesForRecordImport',
+    Effect: 'Allow',
+    Action: ['route53:ListHostedZones'],
+    Resource: '*',
+  });
+  const zoneRead = statements('CloudFormationExecutionRole').find(
+    (statement) => statement.Sid === 'ReadHostedZone',
+  );
+  assert.deepEqual(zoneRead.Action.toSorted(), [
+    'route53:GetHostedZone',
+    'route53:ListResourceRecordSets',
+  ]);
+  assert.deepEqual(zoneRead.Resource, {
+    'Fn::Sub': 'arn:${AWS::Partition}:route53:::hostedzone/${HostedZoneId}',
+  });
+});
+
+test('DKIM record grants name exactly the three token parameters, never a wildcard selector', () => {
+  const dkim = mailStatements.find((statement) => statement.Sid === 'MailDkimRecords');
+  assert.deepEqual(
+    dkim.Condition['ForAllValues:StringLike'][
+      'route53:ChangeResourceRecordSetsNormalizedRecordNames'
+    ],
+    dkimTokenParameters.map((name) => ({ 'Fn::Sub': `\${${name}}._domainkey.\${DomainName}` })),
+  );
+  assert.ok(!JSON.stringify(mailStatements).includes('*._domainkey'));
+});
+
+test('DKIM token parameters accept only SES Easy DKIM tokens or the inert default', () => {
+  for (const name of dkimTokenParameters) {
+    const parameter = toolkit.Parameters[name];
+    assert.equal(parameter.Type, 'String', name);
+    assert.equal(parameter.Default, 'unused', name);
+    const pattern = new RegExp(`^(?:${parameter.AllowedPattern})$`);
+    for (const value of [dkimTokens[0], 'p2n5nimbwfxokkcwqvvqz2fpka5osr3t', 'unused']) {
+      assert.ok(pattern.test(value), `${name} must accept ${value}`);
+    }
+    for (const value of [
+      '*',
+      '',
+      'a'.repeat(31),
+      'a'.repeat(33),
+      'A'.repeat(32),
+      '?',
+      'a'.repeat(31) + '*',
+      'a'.repeat(31) + '?',
+      '*'.repeat(32),
+      'a'.repeat(31) + '.',
+      'a'.repeat(30) + '.b',
+      'unused1',
+      'none',
+    ]) {
+      assert.ok(!pattern.test(value), `${name} must reject ${JSON.stringify(value)}`);
+    }
+  }
+});
+
+test('a real domain requires the three DKIM tokens, so the defaults grant nothing usable', () => {
+  const rule = toolkit.Rules.MailDomainDkimTokens;
+  assert.ok(rule, 'MailDomainDkimTokens rule is required');
+  const defaults = Object.fromEntries(dkimTokenParameters.map((name) => [name, 'unused']));
+  // The validation toolkit keeps every default: the grants then name only unused.invalid.
+  assert.equal(toolkit.Parameters.DomainName.Default, 'unused.invalid');
+  assert.deepEqual(failedAssertions(rule, { ...defaults, DomainName: 'unused.invalid' }), []);
+  // A real domain with any default token is rejected before anything is deployed.
+  assert.equal(failedAssertions(rule, { ...defaults, DomainName: 'example.com' }).length, 3);
+  for (const name of dkimTokenParameters) {
+    assert.equal(
+      failedAssertions(rule, { ...mailValues, [name]: 'unused' }).length,
+      1,
+      `${name} left at its default must be rejected`,
+    );
+  }
+  assert.deepEqual(failedAssertions(rule, mailValues), []);
+});
+
+test('toolkit DKIM token overrides come from cdk.json and fit the parameters', () => {
+  const cdkJson = readCdkJson();
+  const tokens = cdkJson.context.portfolio.domain.dkimTokens;
+  const overrides = dkimTokenOverrides(cdkJson);
+  assert.deepEqual(
+    overrides,
+    dkimTokenParameters.map((name, index) => `${name}=${tokens[index]}`),
+  );
+  assert.equal(new Set(tokens).size, tokens.length);
+  for (const override of overrides) {
+    const [name, value] = override.split('=');
+    const pattern = new RegExp(`^(?:${toolkit.Parameters[name].AllowedPattern})$`);
+    assert.ok(pattern.test(value) && value !== 'unused', override);
+  }
+  // The rule accepts the derived values for the configured domain.
+  const values = Object.fromEntries(overrides.map((override) => override.split('=')));
+  assert.deepEqual(
+    failedAssertions(toolkit.Rules.MailDomainDkimTokens, {
+      ...values,
+      DomainName: cdkJson.context.portfolio.domain.domainName,
+    }),
+    [],
+  );
+});
+
+const cdkJsonWithTokens = (tokens) => ({
+  context: { portfolio: { domain: { dkimTokens: tokens } } },
+});
+
+test('toolkit DKIM token overrides refuse missing, placeholder or malformed tokens', () => {
+  const withTokens = cdkJsonWithTokens;
+  assert.throws(() => dkimTokenOverrides({ context: { portfolio: { domain: {} } } }));
+  assert.throws(() => dkimTokenOverrides(withTokens(dkimTokens.slice(0, 2))));
+  for (const bad of ['unused', '*', 'a'.repeat(31) + '?', 'A'.repeat(32), 'a'.repeat(31)]) {
+    assert.throws(
+      () => dkimTokenOverrides(withTokens([bad, ...dkimTokens.slice(1)])),
+      /not an Easy DKIM token/,
+      bad,
+    );
+  }
+  assert.deepEqual(dkimTokenOverrides(withTokens(dkimTokens)), [
+    `DkimToken1=${dkimTokens[0]}`,
+    `DkimToken2=${dkimTokens[1]}`,
+    `DkimToken3=${dkimTokens[2]}`,
+  ]);
+});
+
+test('the toolkit exports the DKIM token parameter names the overrides use', () => {
+  assert.deepEqual(toolkitTemplate.DKIM_TOKEN_PARAMETERS, dkimTokenParameters);
 });

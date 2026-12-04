@@ -57,17 +57,20 @@ When run locally, the contact service **logs** emails and messages instead of ca
 Set `MESSAGES_BUCKET` and `OWNER_EMAIL` to opt in to real AWS calls. The contact service listens
 on `127.0.0.1` in both modes.
 Put media in `assets/` (for example `assets/resume.pdf` or `assets/images/headshot.jpg`); in dev they're served at `/assets/...`.
+Run photos and screenshots through `pnpm assets:prepare <input> <output>` first: it strips metadata and caps the size.
 
-| Command                                         | What it does                                                                |
-| ----------------------------------------------- | --------------------------------------------------------------------------- |
-| `pnpm build`                                    | Builds `frontend/dist` and `backend/dist/apps/*/main.js` (Turbo, cached)    |
-| `pnpm test` / `pnpm typecheck`                  | All tests (Vitest everywhere) / type checks with TS 7 (Turbo, cached)       |
-| `pnpm synth`                                    | Builds what's needed, then `cdk synth` (Turbo, cached)                      |
-| `pnpm check`                                    | Everything CI runs: lint, format check, typecheck, test, build, synth       |
-| `pnpm lint` / `pnpm format`                     | oxlint / Prettier across the repo                                           |
-| `pnpm release:prepare …`                        | Verifies a downloaded assembly, publishes assets, and prepares a change set |
-| `pnpm assets:sync`                              | Uploads approved media to S3 `/assets/` and invalidates CloudFront          |
-| `pnpm --filter @portfolio/backend invoke:local` | Invokes the built Lambda bundle with a synthetic event                      |
+| Command                                         | What it does                                                                                                                                                        |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm build`                                    | Builds `frontend/dist` and `backend/dist/apps/*/main.js` (Turbo, cached)                                                                                            |
+| `pnpm test` / `pnpm typecheck`                  | All tests (Vitest everywhere) / type checks with TS 7 (Turbo, cached)                                                                                               |
+| `pnpm synth`                                    | Strict synth to `infra/cdk.out` (the release input); needs `HOSTED_ZONE_ID` when a domain is configured                                                             |
+| `pnpm synth:check`                              | Check-only synth to `infra/cdk.check.out`: fixture zone and account, marked so releases refuse it                                                                   |
+| `pnpm check`                                    | Everything CI runs: lint, format check, typecheck, test, build, synth via `synth:check`: fixture zone and account, output `infra/cdk.check.out`; releases refuse it |
+| `pnpm lint` / `pnpm format`                     | oxlint / Prettier across the repo                                                                                                                                   |
+| `pnpm release:prepare …`                        | Verifies a downloaded assembly, publishes assets, and prepares a change set                                                                                         |
+| `pnpm assets:sync`                              | Uploads approved media and generated variants to S3 `/assets/`, invalidates CloudFront                                                                              |
+| `pnpm assets:prepare <in> <out>`                | Orients, caps at 2400 px and strips metadata from an image for `assets/`                                                                                            |
+| `pnpm --filter @portfolio/backend invoke:local` | Invokes the built Lambda bundle with a synthetic event                                                                                                              |
 
 Turbo caches task results in `.turbo/` (gitignored), so a repeat `pnpm check` with no changes finishes in
 well under a second. Turbo runs in strict environment mode: any environment variable a task needs must be
@@ -106,6 +109,20 @@ Set `VITE_SITE_URL` (e.g. `https://example.com`) at build time to emit canonical
 Everything shown on the site lives in typed files under [frontend/src/content/](frontend/src/content/).
 Navigation entries and section anchors come from [pages.ts](frontend/src/content/pages.ts).
 Media paths are relative to `/assets/`.
+
+**Images.** List only the source image (`images/headshot.jpg`). `pnpm assets:sync` generates AVIF and
+WebP variants at 480, 960, 1600 and 2400 px plus a 960 px fallback in the source's own format (for a
+WebP source, the 960 px WebP variant is the fallback) (`images/headshot.w480.avif`, …)
+in its staging directory at publish time, from the shared naming in
+[imageVariants.ts](frontend/src/lib/imageVariants.ts). Variants are never stored in `assets/` or git.
+Components render them through `<picture>` with a `sizes` value that matches the image's rendered
+width. In dev, a variant URL serves the original. Only `.jpg`, `.jpeg`, `.png`, `.webp`, `.avif`,
+`.gif`, `.svg` and `.pdf` files can be published; export other images (`.jfif`, `.heic`, `.tiff`, …)
+as JPEG or PNG. Images must be metadata-free (no EXIF, XMP, IPTC or PNG text chunks). The sync reads
+every listed file, SVGs included, and refuses any that decodes as an image and carries these,
+whatever its extension; `pnpm assets:prepare` fixes them. An SVG must be readable (a `viewBox` or a
+width and height). The site-wide social card is
+`site.shareImage` (`images/share.jpg`, 1200×630); its tags need `VITE_SITE_URL`.
 
 ### Adding a microservice
 
@@ -173,14 +190,14 @@ that change set. Pull requests targeting `main` run CI.
 4. **Root `.env`.** `pnpm release:prepare` and `pnpm assets:sync` read it. Shell values take
    precedence. Keep AWS credentials out of it.
 
-   | Variable                                                  | Value                                                                       |
-   | --------------------------------------------------------- | --------------------------------------------------------------------------- |
-   | `PORTFOLIO_AWS_ACCOUNT`                                   | `aws sts get-caller-identity --profile admin --query Account --output text` |
-   | `PORTFOLIO_CDK_CLI`                                       | Absolute path to `package/bin/cdk` from step 3                              |
-   | `OWNER_EMAIL`, `SENDER_EMAIL`                             | Must match the toolkit's `OwnerEmail` and `SenderEmail` parameters          |
-   | `CREATE_OWNER_SES_IDENTITY`, `CREATE_SENDER_SES_IDENTITY` | `false`: both SES identities are verified outside the stack                 |
-   | `PORTFOLIO_VALIDATION`                                    | `false` (`true` targets the validation stack)                               |
-   | `MESSAGES_BUCKET`                                         | Leave empty, or `pnpm dev` sends real email using `OWNER_EMAIL`             |
+   | Variable                                                  | Value                                                                                                                     |
+   | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+   | `PORTFOLIO_AWS_ACCOUNT`                                   | `aws sts get-caller-identity --profile admin --query Account --output text`                                               |
+   | `PORTFOLIO_CDK_CLI`                                       | Absolute path to `package/bin/cdk` from step 3                                                                            |
+   | `OWNER_EMAIL`, `SENDER_EMAIL`                             | Must match the toolkit's `OwnerEmail` and `SenderEmail` parameters. `SENDER_EMAIL` is an address on the custom domain     |
+   | `CREATE_OWNER_SES_IDENTITY`, `CREATE_SENDER_SES_IDENTITY` | `false`: the owner email identity stays outside the stack, and the sender is verified through the stack's domain identity |
+   | `PORTFOLIO_VALIDATION`                                    | `false` (`true` targets the validation stack)                                                                             |
+   | `MESSAGES_BUCKET`                                         | Leave empty, or `pnpm dev` sends real email using `OWNER_EMAIL`                                                           |
 
 The repository variables `PORTFOLIO_AWS_ACCOUNT`, `HOSTED_ZONE_ID` and `VITE_SITE_URL` must be set
 (`gh variable list`). `PORTFOLIO_BOOTSTRAP_QUALIFIER` is optional and defaults to `portfolio`. The
@@ -188,11 +205,16 @@ workflows use no secrets.
 
 ### Releasing
 
+Pages request the AVIF/WebP variants that `pnpm assets:sync` generates, so run `pnpm assets:sync`
+(from a checkout that has the variant-generating script) before releasing a frontend that uses
+variants. Otherwise those images return 404. A sync is idempotent: rerunning it uploads only what's
+missing or changed, which also completes a sync that stopped part-way.
+
 1. **Build.** Run the release workflow from `main`. It has read-only repository permissions and
-   runs `pnpm check` before packaging. [Release workflow](.github/workflows/deploy.yml)
+   runs `pnpm check`, then a strict `pnpm synth`, before packaging. [Release workflow](.github/workflows/deploy.yml)
 
    ```sh
-   gh workflow run deploy.yml --ref main -f target=production -f origin-stage=signed -f expire-messages=true
+   gh workflow run deploy.yml --ref main -f target=production -f expire-messages=true
    sleep 10   # let the new run register; check `gh run list --workflow deploy.yml` if unsure
    run_id=$(gh run list --workflow deploy.yml --limit 1 --json databaseId -q '.[0].databaseId')
    gh run watch "$run_id" --exit-status
@@ -276,26 +298,24 @@ Changes to [infra/bootstrap/](infra/bootstrap/) take effect only after an IAM ad
 redeploys `PortfolioToolkit` ([update the toolkit](infra/bootstrap/README.md#update-the-toolkit)).
 Releases don't touch it.
 
-| Symptom                                                                 | Meaning                                                                                                                                 |
-| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `current credentials could not be used to assume ... Proceeding anyway` | Expected: the prepare session already is the role CDK tries to assume.                                                                  |
-| `Bootstrap stack outdated` notice                                       | Expected: the custom toolkit publishes version 6. Upgrading it is on the [roadmap](ROADMAP.md).                                         |
-| `cdk-portfolio-cfn-exec-role ... is not authorized to perform ...`      | The scoped execution policy lacks a permission. Add it to `portfolio-execution-policy.json` with a test, then update the toolkit.       |
-| `portfolio-portfolio-prepare-... is not authorized to perform ...`      | The prepare role lacks a permission. Add it to `toolkit.mjs` with a test, then update the toolkit.                                      |
-| `Release assembly digest does not match`                                | The download differs from the build. Download the artifact again; never edit it.                                                        |
-| Stack in `ROLLBACK_COMPLETE` after a failed first create                | Delete it with the admin profile before preparing again.                                                                                |
-| `UPDATE_ROLLBACK_FAILED`                                                | See [operator setup](infra/bootstrap/README.md#prepare-freeze-and-execute): fix the denied rollback action, then continue the rollback. |
+| Symptom                                                                 | Meaning                                                                                                                                                                                                                                 |
+| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `current credentials could not be used to assume ... Proceeding anyway` | Expected: the prepare session already is the role CDK tries to assume.                                                                                                                                                                  |
+| `Bootstrap stack outdated` notice                                       | Check the deployed bootstrap version against the pinned CLI's standard template. After a toolkit update, allow for the CLI's notice cache. [Toolkit setup](infra/bootstrap/README.md#update-the-toolkit).                               |
+| `cdk-portfolio-cfn-exec-role ... is not authorized to perform ...`      | Identify the denied action and resource. For alarm provisioning, review `portfolio-alarms-policy.json`. For other application resources, review `portfolio-execution-policy.json`. Test the scoped correction, then update the toolkit. |
+| CloudFront or ACM ID denied during execution                            | Check the physical ID and review the toolkit steps for a replacement. [Replacing a CloudFront or ACM resource](infra/bootstrap/README.md#replacing-a-cloudfront-or-acm-resource).                                                       |
+| `portfolio-portfolio-prepare-... is not authorized to perform ...`      | The prepare role lacks a permission. Add it to `toolkit.mjs` with a test, then update the toolkit.                                                                                                                                      |
+| `Release assembly digest does not match`                                | The download differs from the build. Download the artifact again; never edit it.                                                                                                                                                        |
+| Stack in `ROLLBACK_COMPLETE` after a failed first create                | Delete it with the admin profile before preparing again.                                                                                                                                                                                |
+| `UPDATE_ROLLBACK_FAILED`                                                | See [operator setup](infra/bootstrap/README.md#prepare-freeze-and-execute): fix the denied rollback action, then continue the rollback.                                                                                                 |
 
 The `validation` target builds an isolated rehearsal assembly. It uses the `portval` qualifier and
 `PORTFOLIO_VALIDATION_AWS_ACCOUNT`, and has no production DNS records.
 
 ### Contact origin
 
-CloudFront serves the contact API only through the IAM-signed Lambda function URL origin
-(`origin-stage=signed`), with the WAF rate limits in front. The `legacy` and `cutover` stages were
-written to migrate the original HTTP API stack in place. That stack was deleted and recreated at
-`signed` on 2026-12-01 instead, so always build with `signed`. The extra stages are scheduled for
-removal ([roadmap](ROADMAP.md)).
+CloudFront serves the contact API through an IAM-authenticated Lambda function URL. Its origin
+access control signs requests, and AWS WAF rate-limits requests to the contact API.
 
 ### Contact retention
 
@@ -305,6 +325,96 @@ input keeps them on by default. S3 expires objects asynchronously, and deleting 
 irreversible. Notification copies in the owner's mailbox, archive, trash and any exports have their
 own retention controls, so apply the same period there.
 [S3 lifecycle expiration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-expire-general-considerations.html)
+
+### Alarms
+
+The toolkit's alarm policy must be attached before the application release. If rolling back this
+feature, keep the policy attached until CloudFormation has finished removing the application alarm
+resources.
+
+After the application release, use the owner inbox to find the SNS confirmation email. Copy
+the link address locally without opening it. Check that its `TopicArn` matches the stack's
+`AlarmTopicArn` output in the approved account. Copy only the value of `Token` from that link, the
+part after `Token=` up to the next `&`. If it contains URL escapes, decode them locally before
+pasting. Keep the token and full link private.
+
+Run this in Git Bash with the `admin` profile for the approved account. The prompt hides the
+token and the CLI reads it from a temporary file removed when the command block exits.
+
+```sh
+(
+  set +x
+  set -e
+  account=$(aws sts get-caller-identity --profile admin --region us-east-1 \
+    --query Account --output text --no-cli-pager)
+  topic_arn=$(aws cloudformation describe-stacks --stack-name PortfolioStack \
+    --profile admin --region us-east-1 --no-cli-pager --output text \
+    --query "Stacks[0].Outputs[?OutputKey=='AlarmTopicArn'].OutputValue | [0]")
+  if [[ ! "$account" =~ ^[0-9]{12}$ || "$topic_arn" != "arn:aws:sns:us-east-1:$account:PortfolioStack-alarms" ]]; then
+    printf '%s\n' 'Check the admin account and the PortfolioStack AlarmTopicArn output.' >&2
+    exit 1
+  fi
+
+  umask 077
+  token_file=$(mktemp)
+  trap 'rm -f -- "$token_file"' EXIT
+  token_path=$(cygpath -m "$token_file")
+  IFS= read -r -s -p 'Paste the SNS confirmation token: ' token
+  printf '\n'
+  if [[ -z "$token" ]]; then exit 1; fi
+  printf '%s' "$token" > "$token_file"
+  unset token
+
+  subscription_arn=$(MSYS2_ARG_CONV_EXCL='file://' aws sns confirm-subscription --topic-arn "$topic_arn" \
+    --token "file://$token_path" --authenticate-on-unsubscribe true \
+    --profile admin --region us-east-1 --query SubscriptionArn --output text --no-cli-pager)
+  if [[ "$subscription_arn" != "$topic_arn":* ]]; then
+    printf '%s\n' 'SNS did not return a subscription ARN for the expected topic.' >&2
+    exit 1
+  fi
+  aws sns get-subscription-attributes --subscription-arn "$subscription_arn" \
+    --profile admin --region us-east-1 --output json --no-cli-pager \
+    --query 'Attributes.{PendingConfirmation:PendingConfirmation,ConfirmationWasAuthenticated:ConfirmationWasAuthenticated}'
+)
+```
+
+Expect `ConfirmationWasAuthenticated` to be `"true"` and `PendingConfirmation` to be `"false"`
+or absent (`null` in this output). The first attribute verifies that SNS authenticated the
+request. The signed command's `--authenticate-on-unsubscribe true` requires authentication for
+future unsubscribes. Resolve any pending or unauthenticated result through the stack-managed
+subscription before testing delivery. [SNS confirmation security](https://docs.aws.amazon.com/sns/latest/dg/sns-security-best-practices.html#enforce-authentication-on-unsubscribe) · [Subscription attributes](https://docs.aws.amazon.com/cli/latest/reference/sns/get-subscription-attributes.html)
+
+A transition to ALARM sends an email, and a transition to OK sends a recovery email. If email is
+missing, check the subscription status and review the alarm's action history in CloudWatch.
+
+| Alarm suffix                   | What triggers it                                           | What to check first                                      |
+| ------------------------------ | ---------------------------------------------------------- | -------------------------------------------------------- |
+| `-contact-errors`              | At least one contact Lambda error in five minutes          | Contact Lambda logs and the latest release               |
+| `-contact-throttles`           | At least one contact Lambda throttle in five minutes       | Lambda concurrency and contact traffic                   |
+| `-owner-notification-failures` | The contact handler logged an SES send failure             | The contact log and the owner/sender SES configuration   |
+| `-site-5xx-rate`               | CloudFront 5xx rate at least 5% in two five-minute periods | CloudFront errors and the health of its origins          |
+| `-waf-blocks`                  | At least 100 web ACL blocks in five minutes                | WAF rate-rule metrics and recent API traffic             |
+| `-ses-bounces`                 | At least one bounce from the contact configuration set     | The owner address and SES suppression or delivery status |
+| `-ses-complaints`              | At least one complaint from the contact configuration set  | The owner's inbox spam rules and SES sending reputation  |
+
+To test delivery after confirmation, check that `PortfolioStack-contact-errors` is OK in
+CloudWatch, then run the following with the admin profile. Check the inbox for the ALARM email
+and the recovery email when CloudWatch reevaluates the actual metric. Wait for an active alarm
+to recover before performing this test. [CloudWatch alarm state testing](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_SetAlarmState.html)
+
+```sh
+aws cloudwatch set-alarm-state --alarm-name PortfolioStack-contact-errors \
+  --state-value ALARM --state-reason 'Test alarm email delivery' --profile admin --region us-east-1
+```
+
+To intentionally stop delivery, an authorized principal in the topic or subscription owner's AWS
+account can run `aws sns unsubscribe --subscription-arn <subscription-arn> --profile admin --region us-east-1`.
+Direct unsubscribe changes the stack-managed subscription outside CloudFormation. To change the
+recipient, update the private `OwnerEmail` value in the toolkit and application release together,
+then confirm the replacement subscription using the signed procedure above. This also changes
+where the contact handler sends notifications. While SES is in the sandbox, verify the replacement
+owner as an SES recipient before changing the address. [SNS unsubscribe](https://docs.aws.amazon.com/cli/latest/reference/sns/unsubscribe.html)
+[SES sandbox requirements](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html)
 
 ### Security reviews
 
@@ -329,6 +439,18 @@ having CDK look it up) keeps synth credential-free, so CI can run it, and keeps 
 
 CDK then creates the DNS-validated ACM certificate, attaches it to CloudFront, and adds the A/AAAA alias records.
 The stack must be in `us-east-1`, which is the default here.
+
+The stack also owns the SES domain identity for the zone (`infra/lib/constructs/mail-domain.ts`): Easy DKIM
+with its three CNAMEs, the custom MAIL FROM domain `mail.<domain>` with its MX and SPF records, and a DMARC
+record (`p=none`, no reporting), all with TTL 300. The production identity and its six records were
+created in the SES console and imported into the stack
+([plan](docs/superpowers/plans/2026-12-02-ses-domain-identity.md)), so their values mirror the live ones and
+they keep `DeletionPolicy: Retain`. Importing the DKIM CNAMEs needs their names as literals, so
+`domain.dkimTokens` in `cdk.json` lists the identity's three Easy DKIM tokens (public DNS data); leave it
+out for a new identity, and the CNAMEs follow the identity's attributes. The toolkit's
+`DkimToken1`–`DkimToken3` parameters hold the same tokens and are the only DKIM names the stack may
+change ([toolkit parameters](infra/bootstrap/README.md#create-the-toolkit)). The notification sender
+(`SENDER_EMAIL`) is an address on the domain.
 
 ### Reading messages
 
@@ -357,3 +479,9 @@ aws s3 cp s3://<MessagesBucketName>/messages/ ./messages --recursive
   of injected classes (decorator metadata); `no-new` is off in `infra/` (CDK idiom).
 - **pnpm 11** enforces a minimum release age for dependencies and blocks install scripts.
   `allowBuilds` in `pnpm-workspace.yaml` lists the packages that safely ship prebuilt binaries.
+- **CDK feature flags:** every flag `aws-cdk-lib` recommends has a recorded decision in
+  [infra/test/flag-decisions.ts](infra/test/flag-decisions.ts): adopted in a batch, rejected with a
+  reason (`useCdkManagedLogGroup`, `enableAdditionalMetadataCollection`), or set in `cdk.json` before
+  the record existed. Tests pin each batch's exact template change, and a newly recommended flag (for
+  example after an `aws-cdk-lib` upgrade) fails `pnpm check` until it's decided. The batch procedure
+  is in the [flag plan](docs/superpowers/plans/2026-12-02-synth-fixture-and-feature-flags.md).

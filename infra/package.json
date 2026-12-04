@@ -6,6 +6,7 @@
   "scripts": {
     "cdk": "cdk",
     "synth": "cdk synth --quiet",
+    "synth:check": "cdk synth --quiet --output cdk.check.out --context portfolio-synth-fixture=true",
     "diff": "cdk diff",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

@@ -112,6 +112,11 @@
       "Action": ["s3:GetObject", "s3:GetObjectVersion"],
       "Resource": {
         "Fn::Sub": "arn:${AWS::Partition}:s3:::cdk-${Qualifier}-assets-${AWS::AccountId}-${AWS::Region}/*"
+      },
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceAccount": { "Ref": "AWS::AccountId" }
+        }
       }
     },
     {
@@ -329,25 +334,6 @@
       "Resource": {
         "Fn::Sub": "arn:${AWS::Partition}:wafv2:${AWS::Region}:${AWS::AccountId}:global/webacl/${AppStackName}-*/*"
       }
-    },
-    {
-      "Sid": "LegacyApiRetirement",
-      "Effect": "Allow",
-      "Action": [
-        "apigateway:GET",
-        "apigateway:DELETE",
-        "apigateway:PATCH",
-        "apigateway:POST",
-        "apigateway:PUT"
-      ],
-      "Resource": [
-        {
-          "Fn::Sub": "arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/${LegacyHttpApiId}"
-        },
-        {
-          "Fn::Sub": "arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/${LegacyHttpApiId}/*"
-        }
-      ]
     },
     {
       "Sid": "DnsValidationAndAliases",
