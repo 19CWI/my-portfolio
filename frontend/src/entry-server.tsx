@@ -2,7 +2,7 @@ import { StrictMode } from 'react';
 import { renderToString } from 'react-dom/server';
 import { createStaticHandler, createStaticRouter, StaticRouterProvider } from 'react-router';
 import { pages } from './content/pages';
-import { isUntracked, withoutAnalyticsBeacon } from './lib/analyticsIsolation';
+import { bootOrderProblems, isUntracked, withoutAnalyticsBeacon } from './lib/analyticsIsolation';
 import { routes } from './router';
 
 /**
@@ -67,6 +67,9 @@ export async function prerenderPage(template: string, path: string): Promise<str
   ] as const) {
     if (!template.match(pattern)) throw new Error(`prerender: the template has no ${what}`);
   }
+  // The shell (and so every tracked page) must run the app before the beacon (lib/bootDocument.ts).
+  const order = bootOrderProblems(template);
+  if (order.length > 0) throw new Error(`prerender: unsafe script order: ${order.join('; ')}`);
   const { html, status } = await render(path);
   if (status !== 200) throw new Error(`prerender: ${path} rendered with status ${status}`);
   const { head, body } = splitHead(html);

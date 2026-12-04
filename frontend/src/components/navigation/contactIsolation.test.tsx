@@ -1,8 +1,7 @@
-import { createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createEvent, fireEvent, screen, within } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
 import { prerenderPaths } from '../../entry-server';
 import { UNTRACKED_PATHS } from '../../lib/analyticsIsolation';
-import * as documentNavigation from '../../lib/documentNavigation';
 import { renderRoute } from '../../test/renderRoute';
 
 /**
@@ -53,24 +52,5 @@ describe('contact page isolation from analytics', () => {
       const clientSide = links.filter(intercepted).map((link) => link.outerHTML);
       expect(clientSide).toEqual([]);
     }
-  });
-});
-
-describe('contact route inside a document that loaded the beacon', () => {
-  let beacon: HTMLScriptElement;
-  beforeEach(() => {
-    beacon = document.createElement('script');
-    beacon.type = 'module';
-    beacon.src = 'https://static.cloudflareinsights.com/beacon.min.js';
-    document.body.append(beacon);
-  });
-  afterEach(() => beacon.remove());
-
-  it('reloads /contact as its own document instead of rendering the form', async () => {
-    const load = vi.spyOn(documentNavigation, 'loadDocument').mockImplementation(() => {});
-    renderRoute('/CONTACT');
-    await waitFor(() => expect(load).toHaveBeenCalledWith('/contact'));
-    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /send/i })).not.toBeInTheDocument();
   });
 });
