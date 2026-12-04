@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   UNTRACKED_PATHS,
-  documentHasAnalyticsBeacon,
+  bootOrderProblems,
   isUntracked,
   withoutAnalyticsBeacon,
 } from './analyticsIsolation';
@@ -12,11 +12,11 @@ const BEACON_TAG =
 const page = (beacon: string) =>
   `<!doctype html>\n<html lang="en">\n  <head>\n    <title>Contact</title>\n  </head>\n  <body>\n    <div id="root"><form></form></div>\n${beacon}\n  </body>\n</html>\n`;
 
-describe('analytics isolation', () => {
-  afterEach(() => {
-    document.querySelectorAll('script[src]').forEach((script) => script.remove());
-  });
+const APP = '<script type="module" crossorigin src="/static/index-abc.js"></script>';
+const doc = (head: string, body: string) =>
+  `<html><head><script>theme()</script>${head}</head><body><div id="root"></div>${body}</body></html>`;
 
+describe('analytics isolation', () => {
   it('keeps the contact page untracked', () => {
     expect(UNTRACKED_PATHS).toEqual(['/contact']);
     expect(isUntracked('/contact')).toBe(true);
@@ -39,12 +39,29 @@ describe('analytics isolation', () => {
     ).toThrow(/cloudflareinsights/);
   });
 
-  it('detects a document that loaded the beacon', () => {
-    expect(documentHasAnalyticsBeacon(document)).toBe(false);
-    const script = document.createElement('script');
-    script.type = 'module';
-    script.src = 'https://static.cloudflareinsights.com/beacon.min.js';
-    document.body.append(script);
-    expect(documentHasAnalyticsBeacon(document)).toBe(true);
+  describe('boot order', () => {
+    it('accepts the app module before a deferred module beacon, or no beacon at all', () => {
+      expect(bootOrderProblems(doc(APP, BEACON_TAG))).toEqual([]);
+      expect(bootOrderProblems(doc(APP, ''))).toEqual([]);
+    });
+
+    it('rejects a beacon that can run before the app captures the document', () => {
+      expect(bootOrderProblems(doc(BEACON_TAG, APP))).toEqual([
+        'the app module script /static/index-abc.js comes after the beacon',
+      ]);
+      expect(
+        bootOrderProblems(doc(APP, BEACON_TAG.replace('type="module" ', 'type="module" async '))),
+      ).toEqual(['the beacon script is async']);
+      expect(bootOrderProblems(doc(APP, BEACON_TAG.replace('type="module" ', '')))).toEqual([
+        'the beacon script is not type="module"',
+      ]);
+      expect(
+        bootOrderProblems(doc(APP.replace('crossorigin', 'async crossorigin'), BEACON_TAG)),
+      ).toEqual(['the app module script /static/index-abc.js is async']);
+      expect(bootOrderProblems(doc('', BEACON_TAG))).toEqual([
+        'no app module script precedes the beacon',
+      ]);
+      expect(bootOrderProblems(doc(APP, BEACON_TAG + BEACON_TAG))).toEqual(['2 beacon scripts']);
+    });
   });
 });

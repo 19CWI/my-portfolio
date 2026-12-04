@@ -254,6 +254,18 @@ describe('prerendered pages and the analytics beacon', () => {
     await expect(prerenderPage(extra, '/about')).resolves.toContain(BEACON);
   });
 
+  it('rejects a template whose beacon could run before the app boots', async () => {
+    const appScript =
+      '    <script type="module" crossorigin src="/static/index-abc.js"></script>\n';
+    const misordered = shell.replace(appScript, '').replace('  </body>', `${appScript}  </body>`);
+    await expect(prerenderPage(misordered, '/about')).rejects.toThrow(/after the beacon/);
+    const asyncBeacon = shell.replace(
+      BEACON,
+      BEACON.replace('type="module" ', 'type="module" async '),
+    );
+    await expect(prerenderPage(asyncBeacon, '/about')).rejects.toThrow(/async/);
+  });
+
   it('rejects a template without the shell placeholders', async () => {
     await expect(
       prerenderPage(shell.replace('<div id="root"></div>', ''), '/about'),
