@@ -371,6 +371,11 @@ frame-ancestors 'none'; object-src 'none'; upgrade-insecure-requests
     pnpm --filter @portfolio/frontend preview
   ```
 
+  The preview routes prerendered pages like CloudFront does (`/contact` serves
+  `dist/contact/index.html`, without the beacon; other extension-less paths get the shell). If a
+  server ever answers `/contact` with the shell, the contact route reloads once as
+  `/contact?isolated=1` and then shows a link instead of the form, with one console warning.
+
 - **Enforce and roll back:** set `portfolio.csp.mode` to `enforce` in a PR (after the Report-Only
   soak in the [CSP plan](docs/superpowers/plans/2026-12-02-csp-and-access-logs.md), Part C) and
   release. To roll back, revert that PR and release. CSP problems degrade the page rather than take
