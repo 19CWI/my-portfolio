@@ -117,20 +117,30 @@ None open. Remaining question A was moot (`USE_DEFAULT_VALUE`), and Decision 9 r
 - **`Identity.publicHostedZone` can't set the TTL** (installed 2.278.0, `aws-ses/lib/email-identity.js`). The DKIM records are `CfnRecordSet` with `ttl: "1800"` hard-coded, and the MAIL FROM `MxRecord`/`TxtRecord` get the default 30 minutes. Hence `Identity.domain` plus explicit records.
 - **Record names.** CDK emits `Name` with a trailing dot (`mail.iwamototech.ca.`). That's also how `list-resource-record-sets` returns the live names (Task 0.4), and how B3 writes the import identifiers.
 - **After merging toolkit-hardening (#11–#13, merge `<pre-purge commit>`).** The repo's inline application policy now resolves to 9,003 characters (`LegacyApiRetirement` removed, `aws:ResourceAccount` added). The mail grants (about 1,600 characters) would still pass 10,240 inline, so the separate managed policy stays; it resolves to 1,713 of 6,144. The minified release toolkit is 26,559 bytes. `ReadHostedZone`, `DnsValidationAndAliases` and the alarm policy are unchanged, and managed policies still attach through `Roles`. The prepare role's `CreateChangeSet` keeps its `ArnEquals` condition on `cloudformation:RoleArn`; the execute role keeps `ExecuteChangeSet`. All three operator trusts now require an absent external ID, so a profile with `external_id` fails to assume. `sts:TagSession` applies only to the file-publishing trust and doesn't touch B4/B5. Main's toolkit sources are unchanged since the R2 source commit `<pre-purge commit>`.
+- **DKIM names pinned (review finding L-1).** `*._domainkey.${DomainName}` would let a compromised execution role publish its own DKIM selector and send DMARC-passing mail as the domain from outside AWS. `MailDkimRecords` now names exactly `${DkimToken1..3}._domainkey.${DomainName}`. The tokens are three String toolkit parameters (`[a-z0-9]{32}|unused`, default `unused`), and the rule `MailDomainDkimTokens` rejects an `unused` token once `DomainName` isn't `unused.invalid`. They must equal `cdk.json` `portfolio.domain.dkimTokens`: `infra/bootstrap/dkim-token-overrides.mjs` derives the deploy overrides from `cdk.json`, a policy test checks its output against `cdk.json`, the pattern and the rule, and B1's guard compares that output with the live identity. The minified toolkit is 27,651 bytes, and the mail policy resolves to 1,807 characters.
 - **The synthesized records equal the live records.** The check synth's six mail records (name, type, TTL, values) are identical to `$WORK/mail-records-before.json`, and all seven resources are `Retain`.
 - **Logical IDs** (pinned in `infra/test/portfolio-stack.test.ts`): `MailIdentity4EC7C521`, `MailDkimRecord1523D1070`, `MailDkimRecord26232ECD4`, `MailDkimRecord31D29CABA`, `MailMailFromMxE9ADAB79`, `MailMailFromSpf7A8C1C2A` and `MailDmarc4B2A0B50`. The three DKIM IDs are the fixture's; they depend only on construct paths (`Mail/DkimRecord1–3`), so they're the same in production.
 - **Feature flags.** `infra/test/flag-decisions.ts` is untouched, and every batch test in `infra/test/feature-flags.test.ts` passes with the construct.
 - **Template size.** The check synth with the seven resources is well under the 51,200-byte `--template-body` limit when minified. B3 refuses anything larger.
+
+### Review findings (2026-12-03)
+
+Independent differential review of the branch: no Critical, High or Medium findings.
+
+- **L-1 (fixed, `<pre-purge commit>`, `<pre-purge commit>`).** The DKIM grant `*._domainkey.${DomainName}` let the execution role publish any DKIM selector. It now names exactly the three token parameters (see Findings). Defaults are inert (`unused`, rejected by the rule on a real domain). Overrides come from `cdk.json` through the tested helper.
+- **I-1 (no change).** DMARC `p=none` with no `rua` is Decision 4, and it mirrors the live record.
+- **I-2 (no change).** The role can update the identity's DKIM signing, feedback forwarding and MAIL FROM, and the records. These are the minimum CloudFormation's update handlers need (read and update only, never create or delete).
+- **I-3 (no change).** One statement per record name and type works because each `AWS::Route53::RecordSet` is its own `ChangeResourceRecordSets` call, the same pattern as `DnsValidationAndAliases`. A batch that mixed names from two statements would be denied, so it fails closed.
 
 ## Global Constraints
 
 - Region `us-east-1`. AWS profile `admin` for operator reads and toolkit changes. `portfolio-prepare` creates change sets (release and import), and `portfolio-execute` executes them, as in [README › Releasing](../../../README.md#releasing).
 - The identity and the six records mirror the live resources exactly (Task 0, Decision 9), and all seven are `Retain` with literal properties. A change to any value is a reviewed update of the live resource in a normal release, never a console edit.
 - DMARC `v=DMARC1; p=none;` (no `rua`, Decision 4). No identity default configuration set. No `deleteExisting` on records.
-- The validation stack (`domain: null`) gets no mail resources. No new CloudFormation parameters, env vars or boundary statements. `DomainConfig` gains only `dkimTokens`.
+- The validation stack (`domain: null`) gets no mail resources. No new application-stack parameters, env vars or boundary statements. `DomainConfig` gains only `dkimTokens`. The toolkit gains only `DkimToken1`–`DkimToken3` (L-1), which must equal `cdk.json` `dkimTokens`.
 - `infra/test/flag-decisions.ts` stays untouched, and `infra/test/feature-flags.test.ts` must pass unchanged. The toolkit JSON uses `arn:${AWS::Partition}`; the CDK code adds no ARNs.
 - Never write an email address or the hosted zone ID into a repository file, test, commit message or this plan. Tests use `example.com` and the fixture zone.
-- Full gate before each commit: `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check`. Counts after merging toolkit-hardening: tools 83, infra 82, frontend 107, backend 21.
+- Full gate before each commit: `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check`. Counts after the toolkit-hardening merge and the L-1 fix: tools 89, infra 82, frontend 107, backend 21.
 - Toolkit deploys and freezes follow [infra/bootstrap/README.md › Update the toolkit](../../../infra/bootstrap/README.md#update-the-toolkit): a compact template (`write_inline_toolkit` or `fetch_toolkit_template`), `deploy --no-execute-changeset`, `review_toolkit_change_set`, then execute only the reviewed ARN. No toolkit template update while a `PortfolioStack` change set, including the import change set, waits to be executed.
 - Landing order (Decision 7): toolkit-hardening's R1/R2 must be complete before B1. Main records both as deployed on 2026-12-03 ([rollout evidence](2026-12-02-toolkit-hardening.md#rollout-evidence-2026-12-03)). B1's guard checks the live toolkit itself, so it stops if R2 isn't live and passes only when the release adds nothing but the mail policy.
 
@@ -325,9 +335,9 @@ Each task was done test-first and passed the full gate before its commit.
 - **Task 3 — toolkit** (`infra/bootstrap/portfolio-mail-domain-policy.json`, `toolkit.mjs`, `infra/bootstrap/README.md`, `policy.test.mjs`; `<pre-purge commit>`, extended in `<pre-purge commit>`):
   - `MailDomainProvisioningPolicy` contains these Sids:
     - `ContactDomainIdentity`: read ∪ update handler actions (9; the same as Task 0.7) on `identity/${DomainName}`;
-    - `MailDkimRecords`, `MailFromRecords` and `DmarcRecord`, scoped by name and type for later changes;
+    - `MailDkimRecords`, `MailFromRecords` and `DmarcRecord`, scoped by name and type for later changes. `MailDkimRecords` names exactly `${DkimToken1..3}._domainkey.${DomainName}` (L-1, `<pre-purge commit>`). `infra/bootstrap/dkim-token-overrides.mjs` derives the deploy overrides from `cdk.json` (`<pre-purge commit>`). The new parameters `DkimToken1`–`DkimToken3` (pattern `[a-z0-9]{32}|unused`, default `unused`) and the rule `MailDomainDkimTokens` reject the defaults on a real domain;
     - `FindHostedZonesForRecordImport`: `route53:ListHostedZones` on `"*"`.
-  - Tests cover the policy's attachment and Sids, the identity actions (no create or delete anywhere), the (name, type) evaluator, the size limit, and the record read permissions (`ListHostedZones` here; `GetHostedZone` and `ListResourceRecordSets` in the inline `ReadHostedZone`).
+  - Tests cover the policy's attachment and Sids, the identity actions (no create or delete anywhere), the (name, type) evaluator (the three pinned DKIM names are allowed; other selectors, `*`, nested and sibling-zone names are denied), the token pattern and rule, the `cdk.json` tokens against the parameters, the size limit, and the record read permissions (`ListHostedZones` here; `GetHostedZone` and `ListResourceRecordSets` in the inline `ReadHostedZone`).
 - **Task 4 — docs** (`<pre-purge commit>`, updated in `<pre-purge commit>`): README Custom domain section and `.env` table, `.env.example`, `infra/bootstrap/README.md`, and ROADMAP #6 → 🔜.
 - **Remaining:** a whole-branch review (superpowers:requesting-code-review), then push and a PR to `main`. The owner merges. Releases build only from `main`.
 
@@ -352,21 +362,23 @@ aws cloudformation describe-stacks --stack-name PortfolioToolkit --profile admin
 
 Paste the table output and `toolkit-params.json`.
 
-- [ ] **[agent]** The new files equal the Task 0 files. `PortfolioStack` still owns only the four alias records, and no change set is waiting to execute. `PortfolioToolkit` is `UPDATE_COMPLETE` at version `34`, `FreezeAssets` and `AllowWildcardIds` are `false`, none of the five IDs is `*`, and there's no `LegacyHttpApiId`. If any of that fails, R2 isn't live (or was changed): stop and ask the owner. Don't start B1.
+- [ ] **[agent]** The new files equal the Task 0 files. `PortfolioStack` still owns only the four alias records, and no change set is waiting to execute. `PortfolioToolkit` is `UPDATE_COMPLETE` at version `34`, `FreezeAssets` and `AllowWildcardIds` are `false`, none of the five IDs is `*`, there's no `LegacyHttpApiId`, and there's no `DkimToken1`–`DkimToken3` yet. If any of that fails, R2 isn't live (or was changed): stop and ask the owner. Don't start B1.
 
 ### B1: Redeploy `PortfolioToolkit` (admin), with the landing-order guard
 
 - [ ] **[agent]** Write `$WORK/toolkit-guard.mjs`:
 
 ```js
-// node.exe toolkit-guard.mjs <live-template> <release-template> <toolkit-parameters>
+// node.exe toolkit-guard.mjs <live-template> <release-template> <toolkit-parameters> <dkim-overrides> <identity-now>
 import { readFileSync } from 'node:fs';
-const [livePath, releasePath, paramsPath] = process.argv.slice(2);
+const [livePath, releasePath, paramsPath, overridesPath, identityPath] = process.argv.slice(2);
 const read = (path) => JSON.parse(readFileSync(path, 'utf8'));
 const live = read(livePath);
 const release = read(releasePath);
 const params = Object.fromEntries(read(paramsPath).map((p) => [p.ParameterKey, p.ParameterValue]));
 const MAIL = 'MailDomainProvisioningPolicy';
+const TOKEN_PARAMETERS = ['DkimToken1', 'DkimToken2', 'DkimToken3'];
+const TOKEN_RULE = 'MailDomainDkimTokens';
 const IDS = [
   'DistributionId',
   'OriginRequestPolicyId',
@@ -374,6 +386,12 @@ const IDS = [
   'ContactOacId',
   'CertificateId',
 ];
+// dkim-overrides is the output of infra/bootstrap/dkim-token-overrides.mjs (tested against cdk.json).
+const overrides = readFileSync(overridesPath, 'utf8').trim().split(/\s+/);
+const overrideTokens = TOKEN_PARAMETERS.map((name, index) =>
+  overrides[index]?.startsWith(`${name}=`) ? overrides[index].slice(name.length + 1) : null,
+);
+const sesTokens = read(identityPath).DkimAttributes?.Tokens ?? [];
 // Toolkit-hardening R2 left these marks on the live template (its Tasks 3-5).
 const r2 = {
   bootstrapVersion: live.Resources.BootstrapVersion?.Properties?.Value ?? null,
@@ -398,17 +416,28 @@ const canonical = (value) =>
       : value;
 const withoutMail = structuredClone(release);
 delete withoutMail.Resources[MAIL];
-const keys = (template) => Object.keys(template.Resources);
+for (const name of TOKEN_PARAMETERS) delete withoutMail.Parameters[name];
+delete withoutMail.Rules?.[TOKEN_RULE];
+const added = (section) =>
+  Object.keys(release[section] ?? {}).filter((k) => !Object.hasOwn(live[section] ?? {}, k));
+const removed = (section) =>
+  Object.keys(live[section] ?? {}).filter((k) => !Object.hasOwn(release[section] ?? {}, k));
 const report = {
   r2,
   r2Deployed,
   allowWildcardIds: params.AllowWildcardIds ?? null,
   wildcardIds: IDS.filter((id) => params[id] === '*'),
   freezeAssets: params.FreezeAssets ?? null,
-  added: keys(release).filter((k) => !Object.hasOwn(live.Resources, k)),
-  removed: keys(live).filter((k) => !Object.hasOwn(release.Resources, k)),
+  addedResources: added('Resources'),
+  removedResources: removed('Resources'),
+  addedParameters: added('Parameters'),
+  removedParameters: removed('Parameters'),
+  addedRules: added('Rules'),
   identicalApartFromMailPolicy:
     JSON.stringify(canonical(live)) === JSON.stringify(canonical(withoutMail)),
+  overrideTokens,
+  overridesEqualSesTokens:
+    overrides.length === 3 && JSON.stringify(overrideTokens) === JSON.stringify(sesTokens),
 };
 console.log(JSON.stringify(report, null, 2));
 const stop = (why) => {
@@ -426,33 +455,52 @@ if (report.allowWildcardIds !== 'false' || report.wildcardIds.length > 0) {
   );
 }
 if (report.freezeAssets !== 'false') stop('FreezeAssets must be false.');
-if (report.added.join() !== MAIL || report.removed.length > 0) {
-  stop('the release toolkit must add only MailDomainProvisioningPolicy.');
+if (
+  report.addedResources.join() !== MAIL ||
+  report.removedResources.length > 0 ||
+  report.addedParameters.join() !== TOKEN_PARAMETERS.join() ||
+  report.removedParameters.length > 0 ||
+  report.addedRules.join() !== TOKEN_RULE
+) {
+  stop(
+    'the release toolkit must add only MailDomainProvisioningPolicy, DkimToken1-3 and MailDomainDkimTokens.',
+  );
 }
 if (!report.identicalApartFromMailPolicy) {
   stop(
     'the live toolkit differs from the release render beyond the mail policy. Diff the files; that change needs its own reviewed rollout.',
   );
 }
-console.log('PASS: R2 is live and the release adds only MailDomainProvisioningPolicy.');
+if (!report.overridesEqualSesTokens) {
+  stop(
+    'the cdk.json DKIM tokens (dkim-overrides) differ from the live identity tokens. Fix cdk.json first.',
+  );
+}
+console.log(
+  'PASS: R2 is live, and the release adds only the mail policy and the live DKIM tokens.',
+);
 ```
 
-- [ ] **[operator]** From the release commit (`main` with Part A merged), with the helpers defined, render the compact release template, save the compact live template (also the rollback copy), and run the guard:
+- [ ] **[operator]** From the release commit (`main` with Part A merged), with the helpers defined, render the compact release template, save the compact live template (also the rollback copy), derive the DKIM token overrides from `cdk.json`, and run the guard:
 
 ```sh
 node.exe infra/bootstrap/toolkit.mjs "$WORK/toolkit-review.json"
 write_inline_toolkit "$WORK/toolkit.json" < "$WORK/toolkit-review.json"
 fetch_toolkit_template "$WORK/toolkit-live.json"
-node.exe "$WORK/toolkit-guard.mjs" "$WORK/toolkit-live.json" "$WORK/toolkit.json" "$WORK/toolkit-params.json"; echo "exit=$?"
+node.exe infra/bootstrap/dkim-token-overrides.mjs > "$WORK/dkim-overrides.txt" && cat "$WORK/dkim-overrides.txt"
+node.exe "$WORK/toolkit-guard.mjs" "$WORK/toolkit-live.json" "$WORK/toolkit.json" "$WORK/toolkit-params.json" \
+  "$WORK/dkim-overrides.txt" "$WORK/identity-now.json"; echo "exit=$?"
 ```
 
-- [ ] **[agent] Landing-order guard.** Pass only on `PASS` with `exit=0`: R2's marks are on the live template (version `34`, `AllowWildcardIds` and `NarrowResourceIds`, no `LegacyHttpApiId`), `added` is `["MailDomainProvisioningPolicy"]`, `removed` is empty and `identicalApartFromMailPolicy` is `true`. The guard compares key-sorted JSON, so key order can't fail it. Both helpers enforce 51,200 bytes. On any `STOP`, don't deploy:
+- [ ] **[agent] Landing-order guard.** Pass only on `PASS` with `exit=0`: R2's marks are on the live template (version `34`, `AllowWildcardIds` and `NarrowResourceIds`, no `LegacyHttpApiId`), `addedResources` is `["MailDomainProvisioningPolicy"]`, `addedParameters` is `["DkimToken1","DkimToken2","DkimToken3"]`, `addedRules` is `["MailDomainDkimTokens"]`, nothing is removed, `identicalApartFromMailPolicy` is `true` and `overridesEqualSesTokens` is `true`. `dkim-overrides.txt` holds the three `cdk.json` tokens in order. The guard compares key-sorted JSON, so key order can't fail it. Both helpers enforce 51,200 bytes. On any `STOP`, don't deploy:
   - not R2 (toolkit-hardening merged but R2 not deployed, or rolled back): finish that plan's Part B (R1, the legacy API inventory, R2, B3 smoke checks), then redo B0 and B1. Deploying this render would carry R2's changes unreviewed;
-  - R2 live but other differences: diff `toolkit-live.json` and `toolkit.json`. A toolkit change merged after `<pre-purge commit>`, or live drift, needs its own reviewed rollout first.
+  - R2 live but other differences: diff `toolkit-live.json` and `toolkit.json`. A toolkit change merged after `<pre-purge commit>`, or live drift, needs its own reviewed rollout first;
+  - tokens: if `cdk.json` differs from the live identity, fix `cdk.json` (and the Part A tests) first. Never pass tokens by hand.
 - [ ] **[operator]** Create the toolkit change set without executing it, then review it:
 
 ```sh
 aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$WORK/toolkit.json" \
+  --parameter-overrides $(cat "$WORK/dkim-overrides.txt") \
   --capabilities CAPABILITY_NAMED_IAM --no-execute-changeset --profile admin --region us-east-1
 read -r -p 'Paste the new toolkit change-set ARN: ' toolkit_change_set_arn
 review_toolkit_change_set "$toolkit_change_set_arn"
@@ -460,7 +508,7 @@ review_toolkit_change_set "$toolkit_change_set_arn"
 
 - [ ] **[agent]** Pass only if:
   - the deploy printed a new change-set ARN (no ARN means no change: stop);
-  - `Params` equal `toolkit-params.json` (no overrides: the five IDs, `AllowWildcardIds=false`, `FreezeAssets=false`);
+  - `Params` equal `toolkit-params.json` plus exactly `DkimToken1`–`DkimToken3` with the values in `dkim-overrides.txt` (the five IDs, `AllowWildcardIds=false` and `FreezeAssets=false` are unchanged). Without the overrides the rule rejects the stack update, so the deploy prints no ARN;
   - `Changes` is exactly one row: `Add` `MailDomainProvisioningPolicy` `AWS::IAM::ManagedPolicy`. Attaching it through `Roles` doesn't modify `CloudFormationExecutionRole`.
 
   Otherwise: `aws cloudformation delete-change-set --change-set-name "$toolkit_change_set_arn" --profile admin --region us-east-1`, and stop.
@@ -475,7 +523,7 @@ aws iam list-attached-role-policies --role-name "cdk-portfolio-cfn-exec-role-$ac
   --query 'AttachedPolicies[].PolicyName' --output text
 ```
 
-Expected: `portfolio-portfolio-alarms-us-east-1` and `portfolio-portfolio-mail-domain-us-east-1`. Rollback, if the agent asks for it: the same review steps with `$WORK/toolkit-live.json`.
+Expected: `portfolio-portfolio-alarms-us-east-1` and `portfolio-portfolio-mail-domain-us-east-1`. Rollback, if the agent asks for it: the same review steps with `$WORK/toolkit-live.json` and no overrides. The change set has exactly one row, `Remove` `MailDomainProvisioningPolicy`, and `Params` lose `DkimToken1`–`DkimToken3`. Don't roll back after B5 while the stack owns the imported records: the role would lose the record and identity grants that later releases and drift fixes need.
 
 ### B2: Build
 
@@ -730,6 +778,8 @@ B4 fails or shows anything other than seven `Import` rows because of the records
 - The `MailDkimRecords`, `MailFromRecords` and `DmarcRecord` statements already allow those creates.
 
 ---
+
+**Deploy order if the identity is ever recreated** (this Fallback's recreate path, or later): a new identity has new DKIM tokens. Update `cdk.json` `dkimTokens`, then redeploy the toolkit with `dkim-token-overrides.mjs` output (B1's review steps, expecting only `Params` changes on `DkimToken1`–`DkimToken3`), and only then release the stack. In the other order CloudFormation is denied the DNS changes and rolls the release back: a safe failure that blocks the release.
 
 ## Part C — Sender switch: skipped (Decision 10)
 
