@@ -60,6 +60,26 @@ Answer these before Task 2 (Q1, Q7), Task 6 (Q2, Q3) and Part C (Q4, Q5). The pl
    aren't counted. There's no `data-domains` equivalent, so that attribute is dropped. (The postfix
    match also accepts look-alike hosts such as `fooiwamototech.ca`; noise only, accepted.)
 
+4. **The remaining questions take the recommendations** (owner: "defaults", 2026-12-04):
+   - **Q2:** access logs expire after **30 days** (current objects; the bucket is unversioned).
+   - **Q3:** **no IP fields** and none of `cs(Cookie)`, `cs(User-Agent)`, `cs(Referer)`, `cs-uri-query`,
+     `cs(Host)`, `viewer-*-log-data`; keep `c-country`.
+   - **Q4:** **no** CSP violation reporting endpoint.
+   - **Q5:** **7 days** in Report-Only, plus the Part B browser checks with zero violations, before
+     Part C.
+   - **Q6:** the privacy sentence comes later with the content work, worded no further than the
+     Cloudflare docs go (Decision 1).
+   - **D1:** `ResponseHeadersPolicyId` follows toolkit-hardening's R2 pattern: no default, in
+     `scopedResourceIds`/`NarrowResourceIds`; the first toolkit update allows `*` with
+     `AllowWildcardIds=true`, and a narrowing toolkit update after the release sets the real ID and
+     returns `AllowWildcardIds` to `false`.
+   - **D2:** the log bucket's ARN joins the inline `ApplicationBuckets` statement (about 50 characters);
+     every other new execution-role grant goes in a new managed policy.
+   - **D4:** the bucket policy keeps the log service's `s3:GetBucketAcl`/`s3:ListBucket` statement,
+     scoped to the exact delivery-source ARN, alongside `s3:PutObject`.
+   - **D5:** whether CloudFront accepts `Content-Security-Policy-Report-Only` as a custom header is
+     found at release time; the plan's stop-and-decide point stays (rollback is safe).
+
 ## Design decisions
 
 | Decision                | Choice                                                                                                                                                                                                                                                                                                                                                              | Why                                                                                                                                                                                                                                                                                                                                                                                   |
