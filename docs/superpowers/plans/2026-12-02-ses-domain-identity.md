@@ -116,6 +116,7 @@ None open. Remaining question A was moot (`USE_DEFAULT_VALUE`), and Decision 9 r
 - **References between imported resources.** The manual-import docs don't say whether a property of one imported resource may `Fn::GetAtt` another resource in the same import. The automatic-import docs require static names ("Dynamic names (using !Ref or other functions) are not currently supported"), and CloudFormation must compare each identifier with the template before anything is read. So the DKIM CNAMEs use **literal** names and values, which certainly works. The cost: the three tokens live in `cdk.json`, and a new identity (new tokens) needs a `cdk.json` edit, with records replaced in a reviewed release.
 - **`Identity.publicHostedZone` can't set the TTL** (installed 2.278.0, `aws-ses/lib/email-identity.js`). The DKIM records are `CfnRecordSet` with `ttl: "1800"` hard-coded, and the MAIL FROM `MxRecord`/`TxtRecord` get the default 30 minutes. Hence `Identity.domain` plus explicit records.
 - **Record names.** CDK emits `Name` with a trailing dot (`mail.iwamototech.ca.`). That's also how `list-resource-record-sets` returns the live names (Task 0.4), and how B3 writes the import identifiers.
+- **After merging toolkit-hardening (#11–#13, merge `e8149c6`).** The repo's inline application policy now resolves to 9,003 characters (`LegacyApiRetirement` removed, `aws:ResourceAccount` added). The mail grants (about 1,600 characters) would still pass 10,240 inline, so the separate managed policy stays; it resolves to 1,713 of 6,144. The minified release toolkit is 26,559 bytes. `ReadHostedZone`, `DnsValidationAndAliases` and the alarm policy are unchanged, and managed policies still attach through `Roles`. The prepare role's `CreateChangeSet` keeps its `ArnEquals` condition on `cloudformation:RoleArn`; the execute role keeps `ExecuteChangeSet`. All three operator trusts now require an absent external ID, so a profile with `external_id` fails to assume. `sts:TagSession` applies only to the file-publishing trust and doesn't touch B4/B5. Main's toolkit sources are unchanged since the R2 source commit `50a00be`.
 - **The synthesized records equal the live records.** The check synth's six mail records (name, type, TTL, values) are identical to `$WORK/mail-records-before.json`, and all seven resources are `Retain`.
 - **Logical IDs** (pinned in `infra/test/portfolio-stack.test.ts`): `MailIdentity4EC7C521`, `MailDkimRecord1523D1070`, `MailDkimRecord26232ECD4`, `MailDkimRecord31D29CABA`, `MailMailFromMxE9ADAB79`, `MailMailFromSpf7A8C1C2A` and `MailDmarc4B2A0B50`. The three DKIM IDs are the fixture's; they depend only on construct paths (`Mail/DkimRecord1–3`), so they're the same in production.
 - **Feature flags.** `infra/test/flag-decisions.ts` is untouched, and every batch test in `infra/test/feature-flags.test.ts` passes with the construct.
@@ -129,9 +130,9 @@ None open. Remaining question A was moot (`USE_DEFAULT_VALUE`), and Decision 9 r
 - The validation stack (`domain: null`) gets no mail resources. No new CloudFormation parameters, env vars or boundary statements. `DomainConfig` gains only `dkimTokens`.
 - `infra/test/flag-decisions.ts` stays untouched, and `infra/test/feature-flags.test.ts` must pass unchanged. The toolkit JSON uses `arn:${AWS::Partition}`; the CDK code adds no ARNs.
 - Never write an email address or the hosted zone ID into a repository file, test, commit message or this plan. Tests use `example.com` and the fixture zone.
-- Full gate before each commit: `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check`. Counts after Part A: tools 72, infra 83, frontend 107, backend 21.
-- Toolkit deploys use a minified render. Freezes use `update-stack --use-previous-template`. No toolkit template update while a `PortfolioStack` change set, including the import change set, waits to be executed.
-- Landing order (Decision 7): toolkit-hardening's R1/R2 must be complete before B1. B1's guard enforces it.
+- Full gate before each commit: `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check`. Counts after merging toolkit-hardening: tools 83, infra 82, frontend 107, backend 21.
+- Toolkit deploys and freezes follow [infra/bootstrap/README.md › Update the toolkit](../../../infra/bootstrap/README.md#update-the-toolkit): a compact template (`write_inline_toolkit` or `fetch_toolkit_template`), `deploy --no-execute-changeset`, `review_toolkit_change_set`, then execute only the reviewed ARN. No toolkit template update while a `PortfolioStack` change set, including the import change set, waits to be executed.
+- Landing order (Decision 7): toolkit-hardening's R1/R2 must be complete before B1. Main records both as deployed on 2026-12-03 ([rollout evidence](2026-12-02-toolkit-hardening.md#rollout-evidence-2026-12-03)). B1's guard checks the live toolkit itself, so it stops if R2 isn't live and passes only when the release adds nothing but the mail policy.
 
 ## Review Focus
 
@@ -159,19 +160,7 @@ Shell: Git Bash (as in the README). Use `node.exe` for local scripts, and files 
 - `HOSTED_ZONE_ID` (bare `Z…`);
 - `WORK=~/portfolio-releases/ses-domain` (`mkdir -p "$WORK"`; durable, since it holds the Task 0 outputs and the import files) and `WORKW=$(cygpath -m "$WORK")` (the Windows form, for `file://` arguments).
 
-Toolkit parameter helper (admin; used by freezes and the sender change). It prints `UsePreviousValue` for every parameter except the ones named:
-
-```sh
-toolkit_keep() {
-  aws cloudformation describe-stacks --stack-name PortfolioToolkit --profile admin --region us-east-1 \
-    --query 'Stacks[0].Parameters[].ParameterKey' --output text | tr '\t' '\n' \
-    | grep -v -x -F "$(printf '%s\n' "$@")" | sed 's/.*/ParameterKey=&,UsePreviousValue=true/' | tr '\n' ' '
-}
-# Freeze:  aws cloudformation update-stack --stack-name PortfolioToolkit --use-previous-template --capabilities CAPABILITY_NAMED_IAM \
-#            --parameters $(toolkit_keep FreezeAssets) ParameterKey=FreezeAssets,ParameterValue=true --profile admin --region us-east-1
-#          aws cloudformation wait stack-update-complete --stack-name PortfolioToolkit --profile admin --region us-east-1
-# Reopen:  the same with FreezeAssets,ParameterValue=false.
-```
+Toolkit helpers (admin): define `write_inline_toolkit`, `fetch_toolkit_template` and `review_toolkit_change_set` exactly as in the [toolkit-hardening helper block](2026-12-02-toolkit-hardening.md#step-2-operator-read-only-infrastructure-preflight-physical-ids-toolkit-state-standard-template) (only its function definitions; skip its preflight checks). B1 uses them, and so do the freezes in README › Releasing step 3. The sender change that needed a parameter-only helper is skipped (Decision 10).
 
 ## Error-resolution protocol
 
@@ -350,32 +339,143 @@ Order: B0 → B1 (toolkit) → B2 (build) → B3 (import template) → B4 (IMPOR
 
 ### B0: Pre-flight
 
-- [ ] **[operator]** Confirm that toolkit-hardening's R1 and R2 are complete (Decision 7). Re-run 0.2, 0.4 and 0.5, writing to new files (`identity-now.json`, `mail-records-now.json`), plus `aws cloudformation list-change-sets --stack-name PortfolioStack --profile admin --region us-east-1 --query 'Summaries[].[ChangeSetName,Status,ExecutionStatus]' --output table`.
-- [ ] **[agent]** The new files equal the Task 0 files. `PortfolioStack` still owns only the four alias records. `FreezeAssets` is `false`, and no change set is waiting to execute.
+- [ ] **[operator]** Re-run 0.2, 0.4 and 0.5, writing to new files (`identity-now.json`, `mail-records-now.json`), plus:
+
+```sh
+aws cloudformation list-change-sets --stack-name PortfolioStack --profile admin --region us-east-1 \
+  --query 'Summaries[].[ChangeSetName,Status,ExecutionStatus]' --output table
+aws cloudformation describe-stacks --stack-name PortfolioToolkit --profile admin --region us-east-1 --output json \
+  --query 'Stacks[0].Parameters[?ParameterKey!=`OwnerEmail` && ParameterKey!=`SenderEmail`]' > "$WORK/toolkit-params.json"
+aws cloudformation describe-stacks --stack-name PortfolioToolkit --profile admin --region us-east-1 --output table \
+  --query 'Stacks[0].{Status:StackStatus,Version:Outputs[?OutputKey==`BootstrapVersion`]|[0].OutputValue}'
+```
+
+Paste the table output and `toolkit-params.json`.
+
+- [ ] **[agent]** The new files equal the Task 0 files. `PortfolioStack` still owns only the four alias records, and no change set is waiting to execute. `PortfolioToolkit` is `UPDATE_COMPLETE` at version `34`, `FreezeAssets` and `AllowWildcardIds` are `false`, none of the five IDs is `*`, and there's no `LegacyHttpApiId`. If any of that fails, R2 isn't live (or was changed): stop and ask the owner. Don't start B1.
 
 ### B1: Redeploy `PortfolioToolkit` (admin), with the landing-order guard
 
-- [ ] **[operator]** Render from the release commit (`main` with Part A merged), and fetch the live template:
+- [ ] **[agent]** Write `$WORK/toolkit-guard.mjs`:
 
-```sh
-node.exe infra/bootstrap/toolkit.mjs "$WORK/toolkit.json"
-aws cloudformation get-template --stack-name PortfolioToolkit --template-stage Original --profile admin --region us-east-1 \
-  --query TemplateBody --output json > "$WORK/toolkit-live.json"
-node.exe -e "const fs=require('fs');const [a,b]=process.argv.slice(1,3).map(p=>JSON.parse(fs.readFileSync(p,'utf8')));const k=o=>Object.keys(o.Resources);console.log('added',k(b).filter(x=>!(x in a.Resources)),'removed',k(a).filter(x=>!(x in b.Resources)));const s=o=>{const c=structuredClone(o);delete c.Resources.MailDomainProvisioningPolicy;return JSON.stringify(c)};console.log('identical apart from the mail policy:',s(a)===s(b));const m=JSON.stringify(b);fs.writeFileSync(process.argv[3],m);console.log('minified bytes',m.length)" "$WORK/toolkit-live.json" "$WORK/toolkit.json" "$WORK/toolkit.min.json"
+```js
+// node.exe toolkit-guard.mjs <live-template> <release-template> <toolkit-parameters>
+import { readFileSync } from 'node:fs';
+const [livePath, releasePath, paramsPath] = process.argv.slice(2);
+const read = (path) => JSON.parse(readFileSync(path, 'utf8'));
+const live = read(livePath);
+const release = read(releasePath);
+const params = Object.fromEntries(read(paramsPath).map((p) => [p.ParameterKey, p.ParameterValue]));
+const MAIL = 'MailDomainProvisioningPolicy';
+const IDS = [
+  'DistributionId',
+  'OriginRequestPolicyId',
+  'SiteOacId',
+  'ContactOacId',
+  'CertificateId',
+];
+// Toolkit-hardening R2 left these marks on the live template (its Tasks 3-5).
+const r2 = {
+  bootstrapVersion: live.Resources.BootstrapVersion?.Properties?.Value ?? null,
+  allowWildcardIdsParameter: Object.hasOwn(live.Parameters, 'AllowWildcardIds'),
+  narrowResourceIdsRule: Boolean(live.Rules?.NarrowResourceIds),
+  legacyHttpApiIdParameter: Object.hasOwn(live.Parameters, 'LegacyHttpApiId'),
+};
+const r2Deployed =
+  r2.bootstrapVersion === '34' &&
+  r2.allowWildcardIdsParameter &&
+  r2.narrowResourceIdsRule &&
+  !r2.legacyHttpApiIdParameter;
+const canonical = (value) =>
+  Array.isArray(value)
+    ? value.map(canonical)
+    : value && typeof value === 'object'
+      ? Object.fromEntries(
+          Object.keys(value)
+            .toSorted()
+            .map((k) => [k, canonical(value[k])]),
+        )
+      : value;
+const withoutMail = structuredClone(release);
+delete withoutMail.Resources[MAIL];
+const keys = (template) => Object.keys(template.Resources);
+const report = {
+  r2,
+  r2Deployed,
+  allowWildcardIds: params.AllowWildcardIds ?? null,
+  wildcardIds: IDS.filter((id) => params[id] === '*'),
+  freezeAssets: params.FreezeAssets ?? null,
+  added: keys(release).filter((k) => !Object.hasOwn(live.Resources, k)),
+  removed: keys(live).filter((k) => !Object.hasOwn(release.Resources, k)),
+  identicalApartFromMailPolicy:
+    JSON.stringify(canonical(live)) === JSON.stringify(canonical(withoutMail)),
+};
+console.log(JSON.stringify(report, null, 2));
+const stop = (why) => {
+  console.error(`STOP: ${why}`);
+  process.exit(1);
+};
+if (!r2Deployed) {
+  stop(
+    'the live toolkit is not toolkit-hardening R2. Finish that plan (R1, the legacy API inventory, R2, B3 smoke checks), then redo B0 and B1.',
+  );
+}
+if (report.allowWildcardIds !== 'false' || report.wildcardIds.length > 0) {
+  stop(
+    'AllowWildcardIds must be false and all five IDs narrowed. Resolve that with a reviewed toolkit update first.',
+  );
+}
+if (report.freezeAssets !== 'false') stop('FreezeAssets must be false.');
+if (report.added.join() !== MAIL || report.removed.length > 0) {
+  stop('the release toolkit must add only MailDomainProvisioningPolicy.');
+}
+if (!report.identicalApartFromMailPolicy) {
+  stop(
+    'the live toolkit differs from the release render beyond the mail policy. Diff the files; that change needs its own reviewed rollout.',
+  );
+}
+console.log('PASS: R2 is live and the release adds only MailDomainProvisioningPolicy.');
 ```
 
-- [ ] **[agent] Landing-order guard.** Pass only if `added` is `['MailDomainProvisioningPolicy']`, `removed` is empty, `identical apart from the mail policy: true` and `minified bytes` < 51,200. Anything else (for example toolkit-hardening merged but its R2 not deployed): **stop**, finish that plan's Part B, and redo this step. A `false` caused only by key order is resolved by diffing the files, never by deploying.
-- [ ] **[operator]** Deploy and check:
+- [ ] **[operator]** From the release commit (`main` with Part A merged), with the helpers defined, render the compact release template, save the compact live template (also the rollback copy), and run the guard:
 
 ```sh
+node.exe infra/bootstrap/toolkit.mjs "$WORK/toolkit-review.json"
+write_inline_toolkit "$WORK/toolkit.json" < "$WORK/toolkit-review.json"
+fetch_toolkit_template "$WORK/toolkit-live.json"
+node.exe "$WORK/toolkit-guard.mjs" "$WORK/toolkit-live.json" "$WORK/toolkit.json" "$WORK/toolkit-params.json"; echo "exit=$?"
+```
+
+- [ ] **[agent] Landing-order guard.** Pass only on `PASS` with `exit=0`: R2's marks are on the live template (version `34`, `AllowWildcardIds` and `NarrowResourceIds`, no `LegacyHttpApiId`), `added` is `["MailDomainProvisioningPolicy"]`, `removed` is empty and `identicalApartFromMailPolicy` is `true`. The guard compares key-sorted JSON, so key order can't fail it. Both helpers enforce 51,200 bytes. On any `STOP`, don't deploy:
+  - not R2 (toolkit-hardening merged but R2 not deployed, or rolled back): finish that plan's Part B (R1, the legacy API inventory, R2, B3 smoke checks), then redo B0 and B1. Deploying this render would carry R2's changes unreviewed;
+  - R2 live but other differences: diff `toolkit-live.json` and `toolkit.json`. A toolkit change merged after `50a00be`, or live drift, needs its own reviewed rollout first.
+- [ ] **[operator]** Create the toolkit change set without executing it, then review it:
+
+```sh
+aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$WORK/toolkit.json" \
+  --capabilities CAPABILITY_NAMED_IAM --no-execute-changeset --profile admin --region us-east-1
+read -r -p 'Paste the new toolkit change-set ARN: ' toolkit_change_set_arn
+review_toolkit_change_set "$toolkit_change_set_arn"
+```
+
+- [ ] **[agent]** Pass only if:
+  - the deploy printed a new change-set ARN (no ARN means no change: stop);
+  - `Params` equal `toolkit-params.json` (no overrides: the five IDs, `AllowWildcardIds=false`, `FreezeAssets=false`);
+  - `Changes` is exactly one row: `Add` `MailDomainProvisioningPolicy` `AWS::IAM::ManagedPolicy`. Attaching it through `Roles` doesn't modify `CloudFormationExecutionRole`.
+
+  Otherwise: `aws cloudformation delete-change-set --change-set-name "$toolkit_change_set_arn" --profile admin --region us-east-1`, and stop.
+
+- [ ] **[operator]** Execute only the reviewed ARN, then check:
+
+```sh
+aws cloudformation execute-change-set --change-set-name "$toolkit_change_set_arn" --profile admin --region us-east-1
+aws cloudformation wait stack-update-complete --stack-name PortfolioToolkit --profile admin --region us-east-1
 acct=$(aws sts get-caller-identity --profile admin --query Account --output text)
-aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$WORK/toolkit.min.json" \
-  --capabilities CAPABILITY_NAMED_IAM --profile admin --region us-east-1
 aws iam list-attached-role-policies --role-name "cdk-portfolio-cfn-exec-role-$acct-us-east-1" --profile admin \
   --query 'AttachedPolicies[].PolicyName' --output text
 ```
 
-Expected: `portfolio-portfolio-alarms-us-east-1` and `portfolio-portfolio-mail-domain-us-east-1`.
+Expected: `portfolio-portfolio-alarms-us-east-1` and `portfolio-portfolio-mail-domain-us-east-1`. Rollback, if the agent asks for it: the same review steps with `$WORK/toolkit-live.json`.
 
 ### B2: Build
 
