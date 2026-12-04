@@ -232,15 +232,35 @@ gh variable list
   - The handler does **not** list `cloudfront:AllowVendedLogDeliveryForResource`, but Step 2's template names it as CloudFront's `allowedActionForAllowVendedLogsDeliveryForResource`. Grant both: `cloudfront:AllowVendedLogDeliveryForResource` on `distribution/${DistributionId}` (`AllowDistributionLogDelivery`), and `logs:AllowVendedLogDeliveryForResource` in `SiteAccessLogDelivery`, with its resource scope taken from the Service Authorization Reference (if it has no resource type, it goes in the `*` Sid and the `*`-Sid test lists it).
   - `DeliveryDestination`: create `PutDeliveryDestination`, `GetDeliveryDestination`, `ListTagsForResource`, `TagResource`, `UntagResource`, `PutDeliveryDestinationPolicy`, `GetDeliveryDestinationPolicy`; update adds `DeleteDeliveryDestinationPolicy`; delete `DeleteDeliveryDestination`, `DeleteDeliveryDestinationPolicy`. Create-only: `Name`, `OutputFormat`, `DestinationResourceArn`, `DeliveryDestinationType`.
   - `Delivery`: create `CreateDelivery`, `GetDelivery`, `DescribeDeliveries`, `ListTagsForResource`, `TagResource`, `GetDeliverySource`, `GetDeliveryDestination`; update `GetDelivery`, `ListTagsForResource`, `TagResource`, `UntagResource`, `UpdateDeliveryConfiguration`; delete `DeleteDelivery`, `ListTagsForResource`, `UntagResource`. Create-only: `DeliverySourceName`, `DeliveryDestinationArn`. `DescribeDeliveries` is the `DescribeLogDeliveries` candidate for `*`.
-  - No delivery handler needs `s3:GetBucketPolicy`/`s3:PutBucketPolicy`, so the execution role doesn't get them and the log service can't append its own statement (Review Focus 4).
+  - No delivery handler needs `s3:GetBucketPolicy`/`s3:PutBucketPolicy`, so the site-edge policy doesn't grant them. The execution role still holds them on the log bucket through `ApplicationBuckets` (D2, needed for the stack's bucket policy), so the safeguard against a service-appended statement is the stack-owned statement itself; B8 checks the live policy (Review Focus 4). (Corrected after implementation.)
   - `Distribution`: the handler also lists `CreateConnectionGroup`, `GetConnectionGroup`, `GetVpcOrigin`, `UpdateDistributionWithStagingConfig` and `CreateDistributionWithTags`, which the existing `Distribution` Sid lacks. Every release so far has updated the distribution without them (connection groups, VPC origins and staging aren't used), so the Sid is unchanged.
   - **Review Focus 3 addition:** the source and destination have fixed names, so changing the destination's `OutputFormat` or bucket (create-only) forces a replacement that CloudFormation refuses for a named resource. Such a change also needs a new destination name. A comment on the destination says so.
 - **Step 2 (log template):** every `ACCESS_LOG_FIELDS` name is in `allowedFields` (all optional); `json` is allowed; `DistributionId`, `yyyy`, `MM`, `dd` and `HH` are allowed suffix fields. The default field set includes `c-ip`, `cs(User-Agent)`, `cs(Cookie)` and others, so the explicit `RecordFields` list is required.
 - **Step 3:** the managed policy sends `X-XSS-Protection: 1; mode=block`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Content-Type-Options: nosniff` and HSTS `max-age=31536000`, with no CSP. That matches the "Other security headers" decision. Toolkit: `UPDATE_COMPLETE`, version `34`, `FreezeAssets=false`, `AllowWildcardIds=false`, none of the five IDs is `*`, no `ResponseHeadersPolicyId` or `LogsBucketPattern`.
 - **Step 4:** `Logging.Enabled` is `false` (no bucket), no delivery source for the distribution, and no custom response headers policies in the account (`null`).
-- **Step 5:** pending (the agent's `curl` was blocked; the operator runs it).
-- **Step 6:** site `iwamototech.ca` added without the proxy. The snippet is `<script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "…"}'></script>`, wrapped in two HTML comments (`Cloudflare Web Analytics` / `End Cloudflare Web Analytics`). It differs from the documented form only in quote style on `type`/`src` and the comments: same element, attributes, src and JSON shape, no inline code. Task 2 keeps its own canonical tag (no comments). Token `fffcdfb91cf1414ea7cbed829884bb90` (public; it ships in every page) matches `^[0-9a-f]{32}$`, so the pattern stays. The repository variable is set by the owner (`gh variable set VITE_CF_ANALYTICS_TOKEN`) before Part B.
+- **Step 5 (run by the operator; the agent's `curl` was blocked):** `X-XSS-Protection: 1; mode=block`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Content-Type-Options: nosniff`, `Strict-Transport-Security: max-age=31536000`, and no `content-security-policy*` line. This is the B8 baseline.
+- **Step 6:** site `iwamototech.ca` added without the proxy. The snippet is `<script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "…"}'></script>`, wrapped in two HTML comments (`Cloudflare Web Analytics` / `End Cloudflare Web Analytics`). It differs from the documented form only in quote style on `type`/`src` and the comments: same element, attributes, src and JSON shape, no inline code. Task 2 keeps its own canonical tag (no comments). Token `fffcdfb91cf1414ea7cbed829884bb90` (public; it ships in every page) matches `^[0-9a-f]{32}$`, so the pattern stays. The owner set the repository variable `VITE_CF_ANALYTICS_TOKEN` on 2026-12-04.
 - **Proxy (owner, 2026-12-04):** analytics ships script-only now; the Cloudflare reverse proxy with Terraform is roadmap #22 and out of scope here. Nothing in this plan may assume the proxy.
+
+
+### Implementation notes (2026-12-04, recorded by the orchestrator)
+
+Tasks 1–8 are `623e196`…`e5441fb`. The orchestrator re-ran the gate: tools 117, infra 107, frontend 116, backend 21, csp-coverage green. Sizes: inline `ApplicationResources` 9,126 of 10,240 resolved; `SiteEdgeProvisioningPolicy` 1,620 of 6,144; compact toolkit render 30,117 of 51,200 bytes.
+
+- **Service Authorization Reference:** `logs:AllowVendedLogDeliveryForResource` has no resource type, so it has its own `*` Sid `AllowVendedLogDelivery`. `logs:DescribeDeliveries` is `*` (`DescribeLogDeliveries`). `CreateDelivery` and `UpdateDeliveryConfiguration` need all three delivery resource types, which `SiteAccessLogDelivery` covers. The site-edge `*` Sids are `AllowVendedLogDelivery`, `CreateSiteHeadersPolicy` and `DescribeLogDeliveries`.
+- **Accepted deviations:**
+  - The delivery source's `ResourceArn` is a literal `arn:aws:cloudfront::<account>:distribution/<Ref>`. `distributionArn` would add an `${AWS::Partition}` path to the reviewed partition-literal set and change `flag-decisions.ts`; the us-east-1 guard pins the partition.
+  - The `WorkloadBoundary` pin is a SHA-256 of its JSON.
+  - The per-Sid uniqueness test exempts the logs tag actions, because `ContactLogs` also grants them.
+- **Deferred minor findings:**
+  - Nothing fails a production build when `VITE_CF_ANALYTICS_TOKEN` is unset. B8's dashboard check catches it.
+  - The inline-style detector is a whole-page regex (fails safe).
+  - `csp.ts` and `csp-coverage.mjs` disagree on a valueless `src` attribute, which nothing produces.
+  - The infra vitest `hookTimeout` (10 s) flakes under turbo load.
+- **For Part B:**
+  - Add a direct `/assets/resume.pdf` navigation to the B4/B8 header checks.
+  - Refresh the README's access-log claims after B8.
+  - The validation toolkit (`portval`) needs `LogsBucketPattern` and `ResponseHeadersPolicyId` on its next update, since neither has a default.
 
 ---
 
