@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { CDK_CLI_VERSION } from '../../scripts/prepare-release.mjs';
+import { dkimTokenOverrides, readCdkJson } from './dkim-token-overrides.mjs';
 import * as toolkitTemplate from './toolkit.mjs';
 
 const { toolkit } = toolkitTemplate;
@@ -705,7 +706,9 @@ test('the resolved mail-domain policy stays within the managed policy size limit
     'AWS::AccountId': '123456789012',
     DomainName: 'iwamototech.ca',
     HostedZoneId: 'Z0123456789ABCDEFGHIJ',
-    ...Object.fromEntries(dkimTokenParameters.map((name) => [name, 'x'.repeat(32)])),
+    DkimToken1: 'p2n5nimbwfxokkcwqvvqz2fpka5osr3t',
+    DkimToken2: 'onbjsy2ipyzjkcvvqv4l3nw3n7aqyet3',
+    DkimToken3: '2kyhtfs3lgjq6yl4baio2ksxpe7xs23q',
   };
   const document = mailPolicy?.Properties.PolicyDocument;
   assert.ok(document, 'mail-domain permissions must have their own IAM policy');
@@ -771,9 +774,14 @@ test('DKIM token parameters accept only SES Easy DKIM tokens or the inert defaul
       'a'.repeat(31),
       'a'.repeat(33),
       'A'.repeat(32),
+      '?',
       'a'.repeat(31) + '*',
+      'a'.repeat(31) + '?',
+      '*'.repeat(32),
       'a'.repeat(31) + '.',
+      'a'.repeat(30) + '.b',
       'unused1',
+      'none',
     ]) {
       assert.ok(!pattern.test(value), `${name} must reject ${JSON.stringify(value)}`);
     }
@@ -799,13 +807,53 @@ test('a real domain requires the three DKIM tokens, so the defaults grant nothin
   assert.deepEqual(failedAssertions(rule, mailValues), []);
 });
 
-test('the cdk.json DKIM tokens fit the toolkit token parameters they must equal', () => {
-  const cdkJson = JSON.parse(readFileSync(new URL('../cdk.json', import.meta.url), 'utf8'));
+test('toolkit DKIM token overrides come from cdk.json and fit the parameters', () => {
+  const cdkJson = readCdkJson();
   const tokens = cdkJson.context.portfolio.domain.dkimTokens;
-  assert.equal(tokens.length, dkimTokenParameters.length);
+  const overrides = dkimTokenOverrides(cdkJson);
+  assert.deepEqual(
+    overrides,
+    dkimTokenParameters.map((name, index) => `${name}=${tokens[index]}`),
+  );
   assert.equal(new Set(tokens).size, tokens.length);
-  for (const [index, name] of dkimTokenParameters.entries()) {
+  for (const override of overrides) {
+    const [name, value] = override.split('=');
     const pattern = new RegExp(`^(?:${toolkit.Parameters[name].AllowedPattern})$`);
-    assert.ok(pattern.test(tokens[index]) && tokens[index] !== 'unused', name);
+    assert.ok(pattern.test(value) && value !== 'unused', override);
   }
+  // The rule accepts the derived values for the configured domain.
+  const values = Object.fromEntries(overrides.map((override) => override.split('=')));
+  assert.deepEqual(
+    failedAssertions(toolkit.Rules.MailDomainDkimTokens, {
+      ...values,
+      DomainName: cdkJson.context.portfolio.domain.domainName,
+    }),
+    [],
+  );
+});
+
+const cdkJsonWithTokens = (tokens) => ({
+  context: { portfolio: { domain: { dkimTokens: tokens } } },
+});
+
+test('toolkit DKIM token overrides refuse missing, placeholder or malformed tokens', () => {
+  const withTokens = cdkJsonWithTokens;
+  assert.throws(() => dkimTokenOverrides({ context: { portfolio: { domain: {} } } }));
+  assert.throws(() => dkimTokenOverrides(withTokens(dkimTokens.slice(0, 2))));
+  for (const bad of ['unused', '*', 'a'.repeat(31) + '?', 'A'.repeat(32), 'a'.repeat(31)]) {
+    assert.throws(
+      () => dkimTokenOverrides(withTokens([bad, ...dkimTokens.slice(1)])),
+      /not an Easy DKIM token/,
+      bad,
+    );
+  }
+  assert.deepEqual(dkimTokenOverrides(withTokens(dkimTokens)), [
+    `DkimToken1=${dkimTokens[0]}`,
+    `DkimToken2=${dkimTokens[1]}`,
+    `DkimToken3=${dkimTokens[2]}`,
+  ]);
+});
+
+test('the toolkit exports the DKIM token parameter names the overrides use', () => {
+  assert.deepEqual(toolkitTemplate.DKIM_TOKEN_PARAMETERS, dkimTokenParameters);
 });
