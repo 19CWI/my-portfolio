@@ -190,14 +190,14 @@ that change set. Pull requests targeting `main` run CI.
 4. **Root `.env`.** `pnpm release:prepare` and `pnpm assets:sync` read it. Shell values take
    precedence. Keep AWS credentials out of it.
 
-   | Variable                                                  | Value                                                                       |
-   | --------------------------------------------------------- | --------------------------------------------------------------------------- |
-   | `PORTFOLIO_AWS_ACCOUNT`                                   | `aws sts get-caller-identity --profile admin --query Account --output text` |
-   | `PORTFOLIO_CDK_CLI`                                       | Absolute path to `package/bin/cdk` from step 3                              |
-   | `OWNER_EMAIL`, `SENDER_EMAIL`                             | Must match the toolkit's `OwnerEmail` and `SenderEmail` parameters          |
-   | `CREATE_OWNER_SES_IDENTITY`, `CREATE_SENDER_SES_IDENTITY` | `false`: both SES identities are verified outside the stack                 |
-   | `PORTFOLIO_VALIDATION`                                    | `false` (`true` targets the validation stack)                               |
-   | `MESSAGES_BUCKET`                                         | Leave empty, or `pnpm dev` sends real email using `OWNER_EMAIL`             |
+   | Variable                                                  | Value                                                                                                                     |
+   | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+   | `PORTFOLIO_AWS_ACCOUNT`                                   | `aws sts get-caller-identity --profile admin --query Account --output text`                                               |
+   | `PORTFOLIO_CDK_CLI`                                       | Absolute path to `package/bin/cdk` from step 3                                                                            |
+   | `OWNER_EMAIL`, `SENDER_EMAIL`                             | Must match the toolkit's `OwnerEmail` and `SenderEmail` parameters. `SENDER_EMAIL` is an address on the custom domain     |
+   | `CREATE_OWNER_SES_IDENTITY`, `CREATE_SENDER_SES_IDENTITY` | `false`: the owner email identity stays outside the stack, and the sender is verified through the stack's domain identity |
+   | `PORTFOLIO_VALIDATION`                                    | `false` (`true` targets the validation stack)                                                                             |
+   | `MESSAGES_BUCKET`                                         | Leave empty, or `pnpm dev` sends real email using `OWNER_EMAIL`                                                           |
 
 The repository variables `PORTFOLIO_AWS_ACCOUNT`, `HOSTED_ZONE_ID` and `VITE_SITE_URL` must be set
 (`gh variable list`). `PORTFOLIO_BOOTSTRAP_QUALIFIER` is optional and defaults to `portfolio`. The
@@ -439,6 +439,18 @@ having CDK look it up) keeps synth credential-free, so CI can run it, and keeps 
 
 CDK then creates the DNS-validated ACM certificate, attaches it to CloudFront, and adds the A/AAAA alias records.
 The stack must be in `us-east-1`, which is the default here.
+
+The stack also owns the SES domain identity for the zone (`infra/lib/constructs/mail-domain.ts`): Easy DKIM
+with its three CNAMEs, the custom MAIL FROM domain `mail.<domain>` with its MX and SPF records, and a DMARC
+record (`p=none`, no reporting), all with TTL 300. The production identity and its six records were
+created in the SES console and imported into the stack
+([plan](docs/superpowers/plans/2026-12-02-ses-domain-identity.md)), so their values mirror the live ones and
+they keep `DeletionPolicy: Retain`. Importing the DKIM CNAMEs needs their names as literals, so
+`domain.dkimTokens` in `cdk.json` lists the identity's three Easy DKIM tokens (public DNS data); leave it
+out for a new identity, and the CNAMEs follow the identity's attributes. The toolkit's
+`DkimToken1`–`DkimToken3` parameters hold the same tokens and are the only DKIM names the stack may
+change ([toolkit parameters](infra/bootstrap/README.md#create-the-toolkit)). The notification sender
+(`SENDER_EMAIL`) is an address on the domain.
 
 ### Reading messages
 

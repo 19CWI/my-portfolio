@@ -23,6 +23,13 @@ export interface DomainConfig {
   hostedZoneId: string;
   /** Also serve www.<domainName>. */
   includeWww?: boolean;
+  /**
+   * The SES domain identity's three Easy DKIM tokens (`aws sesv2 get-email-identity`), in SES order.
+   * Public DNS data. Set them when the identity already exists, so its CNAMEs can be imported;
+   * leave them out for a new identity. The toolkit's `DkimToken1`–`DkimToken3` parameters must hold
+   * the same tokens: they are the only DKIM names the execution role may change.
+   */
+  dkimTokens?: string[];
 }
 
 export interface PortfolioConfig {
