@@ -63,16 +63,13 @@ launch content and post-launch operations.
 
 10. ✅ **Alarms → SNS email:** Lambda errors and throttles, owner notification failures, CloudFront
     5xx rate, WAF block spikes, and SES bounces and complaints. Deployed and verified on 2026-12-03.
-11. 📋 **Narrow the toolkit's wildcard resource IDs.** `PortfolioToolkit` was created with `*` for the
-    distribution, OAC, origin request policy and certificate IDs because the stack didn't exist yet.
-    Redeploy it with the real IDs so the execution role can't touch other CloudFront resources.
-12. 📋 **Upgrade the custom CDK bootstrap template.** `PortfolioToolkit` publishes bootstrap version 6,
-    the minimum the release needs, so the CDK CLI warns that the bootstrap is outdated (< 21). Compare
-    it with the current standard bootstrap template, adopt the relevant changes without giving up the
-    prepare/execute split or the scoped execution policy, then publish the matching version.
-13. 📋 **Remove the origin migration code.** The `legacy` and `cutover` stages, `ServicesApi`, the
-    `origin-stage` workflow input and the `LegacyHttpApiId` permissions only existed to migrate the
-    deleted stack.
+11. ✅ **Narrow the toolkit's wildcard resource IDs.** R1 set and verified all five production
+    IDs. R2 installed the guard against restoring wildcards. [Rollout evidence](docs/superpowers/plans/2026-12-02-toolkit-hardening.md#rollout-evidence-2026-12-03).
+12. ✅ **Upgrade the custom CDK bootstrap template.** Production reports version 34. The prepare
+    and execute roles and the file-publishing trust checks passed.
+13. ✅ **Remove the origin migration code.** Removed the `legacy` and `cutover` stages, the
+    `origin-stage` workflow input, and the `LegacyHttpApiId` parameter and permissions. The
+    production probe found no application stack changes.
 14. 📋 **Content-Security-Policy** response header tuned for the app (the site has managed security
     headers only).
 15. 📋 **Keep pinned dependencies current.** Dependabot or Renovate for the SHA-pinned actions and npm,
@@ -190,7 +187,7 @@ A finding closes after its live evidence is recorded (#3).
 - 📋 Content-Security-Policy response header tuned for the app (#14)
 - ✅ Review and enable recommended CDK feature flags (`cdk flags`) (#17), released 2026-12-03
 - 📋 Dependabot/Renovate for SHA-pinned actions and npm dependencies (#15)
-- 📋 Narrow the toolkit's wildcard resource IDs; upgrade the custom bootstrap template (#11, #12)
+- ✅ Production toolkit IDs narrowed, wildcard guard enabled, and bootstrap upgraded to version 34 (#11, #12)
 - 📋 Pre-publication history review, then secret scanning, push protection and a `main` ruleset (#7, #8)
 - 📋 Per-component CI/CD: path-filtered CI, frontend → S3, backend → Lambda versions and alias, infra → guarded change sets (#9)
 
