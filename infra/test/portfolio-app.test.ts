@@ -64,6 +64,10 @@ describe('definePortfolioApp', () => {
     });
   });
 
+  it('keeps access logs for 30 days from cdk.json', () => {
+    expect(loadConfig(newApp()).accessLogs).toEqual({ retentionDays: 30 });
+  });
+
   it('ignores a stale PORTFOLIO_ORIGIN_STAGE and always builds the signed origin', () => {
     stubEnv({ HOSTED_ZONE_ID: 'ZREALZONE0000000000', CDK_DEFAULT_ACCOUNT: '123456789012' });
     vi.stubEnv('PORTFOLIO_ORIGIN_STAGE', 'legacy');

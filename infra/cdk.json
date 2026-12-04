@@ -21,7 +21,8 @@
         "mode": "report-only",
         "scriptOrigins": ["https://static.cloudflareinsights.com"],
         "connectOrigins": ["https://cloudflareinsights.com"]
-      }
+      },
+      "accessLogs": { "retentionDays": 30 }
     },
     "@aws-cdk/core:checkSecretUsage": true,
     "@aws-cdk/aws-iam:minimizePolicies": true,

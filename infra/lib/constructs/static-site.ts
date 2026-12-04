@@ -23,8 +23,9 @@ import { BlockPublicAccess, Bucket, BucketEncryption, ObjectOwnership } from 'aw
 import { BucketDeployment, CacheControl, Source } from 'aws-cdk-lib/aws-s3-deployment';
 import { CfnWebACL } from 'aws-cdk-lib/aws-wafv2';
 import { Construct } from 'constructs';
-import type { CspConfig } from '../config';
+import type { AccessLogsConfig, CspConfig } from '../config';
 import { contentSecurityPolicy, externalScriptOrigins, inlineScriptHashes } from '../csp';
+import { SiteAccessLogs } from './access-logs';
 import { SecurityHeaders } from './security-headers';
 
 export interface StaticSiteProps {
@@ -41,6 +42,8 @@ export interface StaticSiteProps {
   homePath?: string;
   /** CSP mode and the analytics allowlists from cdk.json. */
   csp: CspConfig;
+  /** Access log retention for the standard logging v2 bucket. */
+  accessLogs: AccessLogsConfig;
 }
 
 /**
@@ -145,6 +148,7 @@ function contactWebAcl(scope: Construct, name: string) {
  * - private S3 bucket (Block Public Access, SSL-only, versioned) readable only via CloudFront OAC
  * - CloudFront with HTTP->HTTPS redirect, TLS 1.2+, and the site's security headers policy: the
  *   managed security headers plus a Content-Security-Policy derived from the build (lib/csp.ts)
+ * - standard logging v2 to a private, expiring bucket with a privacy-minimal field set (access-logs.ts)
  * - bucket layout:  /index.html, /favicon.svg ...  (site shell, no-cache)
  *                   /<route>/index.html, /sitemap.xml (prerendered pages, no-cache)
  *                   /static/*   (hashed Vite bundles, immutable)
@@ -154,6 +158,7 @@ export class StaticSite extends Construct {
   readonly bucket: Bucket;
   readonly distribution: Distribution;
   readonly webAclName: string;
+  readonly accessLogs: SiteAccessLogs;
 
   constructor(scope: Construct, id: string, props: StaticSiteProps) {
     super(scope, id);
@@ -262,6 +267,11 @@ export class StaticSite extends Construct {
           responseHeadersPolicy: headers.policy,
         },
       },
+    });
+
+    this.accessLogs = new SiteAccessLogs(this, 'Logs', {
+      distribution: this.distribution,
+      retentionDays: props.accessLogs.retentionDays,
     });
 
     // 1) Hashed bundles: cache forever; prune only within /static/ to drop old builds.
