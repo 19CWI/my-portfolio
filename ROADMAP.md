@@ -24,12 +24,13 @@ launch content and post-launch operations.
 4. ✅ **Media.** Headshot, résumé PDF and share card published from `assets/` through
    `assets/publish.json`. Released 2026-12-03 (<pre-purge commit>).
 5. 📋 **Manual screen-reader pass and in-browser contrast measurement.**
-6. 🔜 **SES domain identity (DKIM/SPF/DMARC) in the stack; production access deferred.** The
-   console-made domain identity, its DKIM CNAMEs, MAIL FROM records and DMARC record exist outside
-   CloudFormation. The [plan](docs/superpowers/plans/2026-12-02-ses-domain-identity.md) imports the
-   identity (keeping its DKIM tokens), recreates the six records in the stack, and moves the sender to
-   the domain. Code is ready; the import and the two releases are pending. Production access waits
-   for the Phase 3 visitor acknowledgement: owner-only notifications work from the sandbox.
+6. ✅ **SES domain identity (DKIM/SPF/DMARC) in the stack; production access deferred.** The
+   console-made domain identity was imported into `PortfolioStack` (DKIM tokens and verification
+   unchanged), and its three DKIM CNAMEs, MAIL FROM MX and SPF TXT and DMARC TXT were recreated in the
+   stack with identical values. Released 2026-12-03 (<pre-purge commit>); the sender was already the domain's
+   `noreply` address. [Plan](docs/superpowers/plans/2026-12-02-ses-domain-identity.md). Production
+   access waits for the Phase 3 visitor acknowledgement: owner-only notifications work from the
+   sandbox.
 
 ### P2 — Before making the repository public
 
@@ -173,7 +174,7 @@ A finding closes after its live evidence is recorded (#3).
 ## Phase 2 — Production readiness 📋
 
 - ✅ Custom domain `iwamototech.ca` (Route 53 zone, DNS-validated certificate, alias records)
-- 🔜 SES domain identity (DKIM/SPF/DMARC) in the stack (#6); production access deferred
+- ✅ SES domain identity (DKIM/SPF/DMARC) in the stack (#6), released 2026-12-03; production access deferred
 - ✅ Per-IP and aggregate AWS WAF rate limits; public HTTP API retired
 - 📋 Bot protection upgrade if spam appears (Cloudflare Turnstile)
 - 📋 CloudFront standard logs → S3 with lifecycle; privacy-friendly analytics (Plausible/Umami) (#18)
