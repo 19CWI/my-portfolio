@@ -163,8 +163,10 @@ repository.
   which the prepare role allows. See the [release checklist](../../README.md#aws-releases).
 - Before preparing a routine production release, check the live toolkit template and ID parameters.
   A pre-R2 template can still freeze or reopen with its current values. If the live template
-  contains `NarrowResourceIds` and any of the five IDs is `*`, resolve narrowing before preparing
-  the release. Reserve `AllowWildcardIds` overrides for initial creation or a reviewed replacement.
+  contains `NarrowResourceIds` and any of the six IDs is `*`, resolve narrowing before preparing
+  the release. The one expected exception: `ResponseHeadersPolicyId=*` with `AllowWildcardIds=true`
+  between B2 and B9 of the [CSP plan](../../docs/superpowers/plans/2026-12-02-csp-and-access-logs.md)'s
+  first release, which creates the headers policy. Reserve `AllowWildcardIds` overrides for initial creation or a reviewed replacement.
 - Record the prepared change-set ARN and verified artifact digest. Finish all preparation and
   have the toolkit administrator fetch the current toolkit template with `fetch_toolkit_template`
   and set `FreezeAssets=true` as the sole parameter override, using the compact file and the
