@@ -64,6 +64,24 @@ function cspConfig(raw: unknown): CspConfig {
   };
 }
 
+export interface AccessLogsConfig {
+  /** Days before an access log object expires (1-365). */
+  retentionDays: number;
+}
+
+function accessLogsConfig(raw: unknown): AccessLogsConfig {
+  const retentionDays = ((raw ?? {}) as Record<string, unknown>).retentionDays ?? 30;
+  if (
+    typeof retentionDays !== 'number' ||
+    !Number.isInteger(retentionDays) ||
+    retentionDays < 1 ||
+    retentionDays > 365
+  ) {
+    throw new Error('portfolio.accessLogs.retentionDays must be a whole number from 1 to 365');
+  }
+  return { retentionDays };
+}
+
 export interface PortfolioConfig {
   account?: string;
   region: string;
@@ -77,13 +95,16 @@ export interface PortfolioConfig {
   synthFixture?: boolean;
   /** Content-Security-Policy mode and analytics allowlists (cdk.json › portfolio.csp only). */
   csp: CspConfig;
+  /** CloudFront access log retention (cdk.json › portfolio.accessLogs). */
+  accessLogs: AccessLogsConfig;
 }
 
 export function loadConfig(app: App): PortfolioConfig {
   const ctx = (app.node.tryGetContext('portfolio') ?? {}) as Partial<
-    Omit<PortfolioConfig, 'csp'>
+    Omit<PortfolioConfig, 'csp' | 'accessLogs'>
   > & {
     csp?: unknown;
+    accessLogs?: unknown;
   };
   const env = process.env;
   const synthFixture = [true, 'true'].includes(app.node.tryGetContext(SYNTH_FIXTURE_CONTEXT));
@@ -109,5 +130,6 @@ export function loadConfig(app: App): PortfolioConfig {
     contactReservedConcurrency: ctx.contactReservedConcurrency,
     synthFixture,
     csp: cspConfig(ctx.csp),
+    accessLogs: accessLogsConfig(ctx.accessLogs),
   };
 }

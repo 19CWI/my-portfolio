@@ -9,6 +9,7 @@ export const config: PortfolioConfig = {
   messageExpiration: true,
   domain: null,
   csp: { mode: 'report-only', scriptOrigins: [], connectOrigins: [] },
+  accessLogs: { retentionDays: 30 },
 };
 
 /** Fake build outputs so the stack can synthesize without running real builds. */
