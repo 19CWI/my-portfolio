@@ -3,10 +3,12 @@ import { createReadStream, realpathSync, statSync } from 'node:fs';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import { VARIANT_NAME, variantSources } from './src/lib/imageVariants.ts';
 
 const MEDIA_DIR = resolve(import.meta.dirname, '../assets');
+// One .env for the whole monorepo, at the repo root (see .env.example).
+const ENV_DIR = resolve(import.meta.dirname, '..');
 const MIME: Record<string, string> = {
   '.pdf': 'application/pdf',
   '.jpg': 'image/jpeg',
@@ -79,10 +81,51 @@ export function localMedia(mediaDir = MEDIA_DIR): Plugin {
   };
 }
 
-export default defineConfig({
-  plugins: [react(), tailwindcss(), localMedia()],
-  // One .env for the whole monorepo, at the repo root (see .env.example).
-  envDir: resolve(import.meta.dirname, '..'),
+export const CLOUDFLARE_BEACON_SRC = 'https://static.cloudflareinsights.com/beacon.min.js';
+const CLOUDFLARE_TOKEN = /^[0-9a-f]{32}$/;
+
+/**
+ * Builds only: add the Cloudflare Web Analytics beacon before `</body>` when a site token is set
+ * (production releases pass `VITE_CF_ANALYTICS_TOKEN`; dev, CI and validation builds have none).
+ * Prerendering copies the whole template, so every page gets the tag.
+ *
+ * The CSP must allow it: the script origin is in `infra/cdk.json` › `portfolio.csp.scriptOrigins`
+ * (synth fails otherwise), and the beacon endpoint `https://cloudflareinsights.com` is in
+ * `connectOrigins`. No `integrity` attribute: Cloudflare doesn't version-pin the beacon, so the CSP
+ * pins the origin, not the bytes. No `defer` (module scripts are deferred) and no `?token=` URL form.
+ */
+export function cloudflareAnalytics({ token }: { token?: string }): Plugin {
+  return {
+    name: 'portfolio-cloudflare-analytics',
+    apply: 'build',
+    transformIndexHtml() {
+      if (!token) return [];
+      if (!CLOUDFLARE_TOKEN.test(token)) {
+        throw new Error('VITE_CF_ANALYTICS_TOKEN must be the 32-character hex site token.');
+      }
+      return [
+        {
+          tag: 'script',
+          attrs: {
+            type: 'module',
+            src: CLOUDFLARE_BEACON_SRC,
+            'data-cf-beacon': JSON.stringify({ token }),
+          },
+          injectTo: 'body',
+        },
+      ];
+    },
+  };
+}
+
+export default defineConfig(({ mode }) => ({
+  plugins: [
+    react(),
+    tailwindcss(),
+    localMedia(),
+    cloudflareAnalytics({ token: loadEnv(mode, ENV_DIR, 'VITE_').VITE_CF_ANALYTICS_TOKEN }),
+  ],
+  envDir: ENV_DIR,
   build: {
     // Hashed build output goes under /static/ so it never collides with media under /assets/ in S3.
     assetsDir: 'static',
@@ -92,9 +135,13 @@ export default defineConfig({
       '/api': 'http://127.0.0.1:3000',
     },
   },
+  // Local enforcing-CSP preview only (README › Security headers and CSP).
+  preview: {
+    headers: process.env.PREVIEW_CSP ? { 'Content-Security-Policy': process.env.PREVIEW_CSP } : {},
+  },
   test: {
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
     css: false,
   },
-});
+}));

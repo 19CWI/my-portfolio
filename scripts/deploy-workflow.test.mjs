@@ -87,3 +87,33 @@ test('release builds package a strict synth, never check-only output', () => {
   assert.ok(check >= 0 && check < synth && synth < pack, 'pnpm check, pnpm synth, then package');
   assert.doesNotMatch(source, /synth-fixture|synth:check|cdk\.check\.out/);
 });
+
+test('the analytics token reaches production builds only', () => {
+  const source = workflow('deploy');
+  const env = source.match(/^  build:\r?\n[\s\S]*?^    env:\r?\n([\s\S]*?)^    steps:/m)[1];
+  assert.match(
+    env,
+    /^      VITE_CF_ANALYTICS_TOKEN: \$\{\{ inputs\.target == 'production' && vars\.VITE_CF_ANALYTICS_TOKEN \|\| '' \}\}$/m,
+  );
+  assert.equal(source.match(/VITE_CF_ANALYTICS_TOKEN/g).length, 2, 'only the build job env line');
+});
+
+test('release builds check the strict synth CSP against the built pages', () => {
+  const source = workflow('deploy');
+  const synth = source.search(/run: pnpm synth\r?\n/);
+  const coverage = source.indexOf('run: node scripts/csp-coverage.mjs frontend/dist infra/cdk.out');
+  const pack = source.indexOf('release-assembly.mjs create infra/cdk.out');
+  assert.ok(
+    synth >= 0 && synth < coverage && coverage < pack,
+    'pnpm synth, coverage, then package',
+  );
+});
+
+test('pnpm check ends with the CSP coverage check over the check-only synth', () => {
+  const { scripts } = JSON.parse(read('package.json'));
+  assert.match(scripts.check, / && pnpm test:csp$/);
+  assert.equal(
+    scripts['test:csp'],
+    'node scripts/csp-coverage.mjs frontend/dist infra/cdk.check.out',
+  );
+});

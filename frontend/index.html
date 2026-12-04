@@ -10,7 +10,8 @@
     <!--
       Theme bootstrap: applies the stored/system theme before first paint so there is no flash.
       Must stay inline and blocking in <head> (before the stylesheet). Mirrors src/lib/theme.ts (storage key
-      "portfolio-theme": "light" | "dark"; absent = follow system). A future CSP needs its hash.
+      "portfolio-theme": "light" | "dark"; absent = follow system). The CSP allows it by hash, derived
+      at synth; changing this script changes the hash and needs a stack release.
     -->
     <script>
       (function () {
