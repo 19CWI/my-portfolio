@@ -6,7 +6,7 @@ import { createBrowserRouter, type DataRouter } from 'react-router';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { pageSeo } from './content/seo';
 import { site } from './content/site';
-import { prerenderPaths, render, splitHead } from './entry-server';
+import { prerenderPage, prerenderPaths, render, splitHead } from './entry-server';
 import { THEME_STORAGE_KEY } from './lib/theme';
 import { mount } from './mount';
 import { routes } from './router';
@@ -201,5 +201,62 @@ describe('prerendering', () => {
     const { consoleError } = await hydrate('/does-not-exist', container);
     expect(container.querySelector('h1')?.textContent).toBe('Page not found');
     expect(consoleError).not.toHaveBeenCalled();
+  });
+});
+
+describe('prerendered pages and the analytics beacon', () => {
+  // dist/index.html as `vite build` writes it with a made-up VITE_CF_ANALYTICS_TOKEN.
+  const BEACON =
+    '<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon="{&quot;token&quot;:&quot;0123456789abcdef0123456789abcdef&quot;}"></script>';
+  const shell = [
+    '<!doctype html>',
+    '<html lang="en">',
+    '  <head>',
+    '    <meta charset="UTF-8" />',
+    '    <meta name="description" content="Shell description" />',
+    '    <title>Shell</title>',
+    '    <script type="module" crossorigin src="/static/index-abc.js"></script>',
+    '  </head>',
+    '  <body>',
+    '    <div id="root"></div>',
+    `    ${BEACON}`,
+    '  </body>',
+    '</html>',
+    '',
+  ].join('\n');
+
+  it('writes the contact page without the beacon and every other page with it', async () => {
+    expect(shell).toContain(BEACON);
+    const pages = await Promise.all(
+      prerenderPaths.map(async (path) => [path, await prerenderPage(shell, path)] as const),
+    );
+    // Beacon tags per page: one everywhere but the contact page, which keeps its app script.
+    expect(
+      Object.fromEntries(pages.map(([path, page]) => [path, page.split(BEACON).length - 1])),
+    ).toEqual({
+      '/about': 1,
+      '/experience': 1,
+      '/projects': 1,
+      '/contact': 0,
+    });
+    const contact = pages.find(([path]) => path === '/contact')?.[1] ?? '';
+    expect(contact).not.toContain('cloudflareinsights');
+    expect(contact).toContain('/static/index-abc.js');
+    expect(contact).toContain('<div id="root"><');
+  });
+
+  it('fails the contact page if anything from the analytics vendor is left', async () => {
+    const extra = shell.replace(
+      '</head>',
+      '<link rel="preconnect" href="https://cloudflareinsights.com" />\n  </head>',
+    );
+    await expect(prerenderPage(extra, '/contact')).rejects.toThrow(/cloudflareinsights/);
+    await expect(prerenderPage(extra, '/about')).resolves.toContain(BEACON);
+  });
+
+  it('rejects a template without the shell placeholders', async () => {
+    await expect(
+      prerenderPage(shell.replace('<div id="root"></div>', ''), '/about'),
+    ).rejects.toThrow(/root/);
   });
 });
