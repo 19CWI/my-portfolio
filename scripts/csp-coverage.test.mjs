@@ -109,6 +109,36 @@ test('reports an external script without a connect-src origin for its beacon', (
   assert.match(problems[0], /connect-src/);
 });
 
+test('requires the exact Cloudflare beacon endpoint when the beacon script is present', () => {
+  const dist = dir({ 'index.html': page(BEACON) });
+  const problems = coverageProblems(
+    dist,
+    policy({ scriptOrigins: CLOUDFLARE.scriptOrigins, connectOrigins: ['https://example.com'] }),
+  );
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /connect-src/);
+  assert.ok(problems[0].includes('https://cloudflareinsights.com'), problems[0]);
+});
+
+test('the live-header path rejects a beacon build whose connect-src lacks the endpoint', () => {
+  const dist = dir({ 'index.html': page(BEACON) });
+  const live = spawnSync(process.execPath, [CLI, dist, '-'], {
+    encoding: 'utf8',
+    input:
+      'HTTP/2 200\ncontent-security-policy-report-only: ' +
+      policy({ scriptOrigins: CLOUDFLARE.scriptOrigins, connectOrigins: ['https://example.com'] }) +
+      '\n',
+  });
+  assert.equal(live.status, 1);
+  assert.equal(live.stderr.trim().split('\n').length, 1);
+  assert.match(live.stderr, /https:\/\/cloudflareinsights\.com/);
+  const covered = spawnSync(process.execPath, [CLI, dist, '-'], {
+    encoding: 'utf8',
+    input: `HTTP/2 200\ncontent-security-policy-report-only: ${policy(CLOUDFLARE)}\n`,
+  });
+  assert.equal(covered.status, 0, covered.stderr);
+});
+
 test('reports allowlists in a build without an external script', () => {
   const dist = dir({ 'index.html': page() });
   for (const lists of [

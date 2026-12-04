@@ -14,6 +14,9 @@ import { pathToFileURL } from 'node:url';
 const UNSAFE = ["'unsafe-inline'", "'unsafe-eval'", "'unsafe-hashes'", "'strict-dynamic'"];
 const NOT_EXECUTED = ['application/ld+json', 'application/json'];
 const isOrigin = (source) => source.startsWith('https://');
+// Cloudflare Web Analytics: the recognized beacon script posts to this exact endpoint origin.
+const CLOUDFLARE_BEACON = 'https://static.cloudflareinsights.com/beacon.min.js';
+const CLOUDFLARE_ENDPOINT = 'https://cloudflareinsights.com';
 
 function pages(distDir) {
   const found = [];
@@ -64,6 +67,7 @@ export function coverageProblems(distDir, csp) {
   const scriptSrc = policy.get('script-src') ?? [];
   const connectSrc = policy.get('connect-src') ?? [];
   let externalScripts = 0;
+  let cloudflareBeacon = false;
 
   for (const file of pages(distDir)) {
     const html = readFileSync(file, 'utf8');
@@ -74,6 +78,7 @@ export function coverageProblems(distDir, csp) {
         const url = new URL(src, 'https://same-origin.invalid/');
         if (url.origin === 'https://same-origin.invalid') continue;
         externalScripts += 1;
+        if (url.origin + url.pathname === CLOUDFLARE_BEACON) cloudflareBeacon = true;
         if (!scriptSrc.includes(url.origin)) {
           problems.push(`${where}: external script origin ${url.origin} is not in script-src`);
         }
@@ -94,7 +99,13 @@ export function coverageProblems(distDir, csp) {
     }
   }
 
-  if (externalScripts > 0 && !connectSrc.some(isOrigin)) {
+  if (cloudflareBeacon) {
+    if (!connectSrc.includes(CLOUDFLARE_ENDPOINT)) {
+      problems.push(
+        `the build loads the Cloudflare beacon but connect-src lacks ${CLOUDFLARE_ENDPOINT}`,
+      );
+    }
+  } else if (externalScripts > 0 && !connectSrc.some(isOrigin)) {
     problems.push('the build loads an external script but connect-src allows no beacon origin');
   }
   if (externalScripts === 0 && (scriptSrc.some(isOrigin) || connectSrc.some(isOrigin))) {
