@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,6 +15,8 @@ const resources = toolkit.Resources;
 const statements = (role) =>
   resources[role].Properties.Policies.flatMap((policy) => policy.PolicyDocument.Statement);
 const actions = (role) => statements(role).flatMap((statement) => statement.Action);
+const siteEdgeStatements = () =>
+  resources.SiteEdgeProvisioningPolicy?.Properties.PolicyDocument.Statement ?? [];
 const principal = (role) =>
   resources[role].Properties.AssumeRolePolicyDocument.Statement[0].Principal;
 
@@ -50,6 +53,7 @@ test('production resource IDs cannot be wildcards unless explicitly allowed', ()
     'SiteOacId',
     'ContactOacId',
     'CertificateId',
+    'ResponseHeadersPolicyId',
   ];
   assert.deepEqual(toolkit.Parameters.AllowWildcardIds, {
     Type: 'String',
@@ -77,6 +81,7 @@ test('production resource IDs cannot be wildcards unless explicitly allowed', ()
 
 test('CloudFront and ACM management is scoped to the ID parameters', () => {
   const execution = statements('CloudFormationExecutionRole');
+  const grants = [...execution, ...siteEdgeStatements()];
   const cloudFront = 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:';
   const distribution = cloudFront + 'distribution/${DistributionId}';
   for (const [sid, arns] of Object.entries({
@@ -89,8 +94,9 @@ test('CloudFront and ACM management is scoped to the ID parameters', () => {
     ManageCertificate: [
       'arn:${AWS::Partition}:acm:${AWS::Region}:${AWS::AccountId}:certificate/${CertificateId}',
     ],
+    SiteHeadersPolicy: [cloudFront + 'response-headers-policy/${ResponseHeadersPolicyId}'],
   })) {
-    const grant = execution.find((statement) => statement.Sid === sid);
+    const grant = grants.find((statement) => statement.Sid === sid);
     assert.deepEqual(
       [grant.Resource].flat().map((resource) => resource['Fn::Sub']),
       arns,
@@ -856,4 +862,258 @@ test('toolkit DKIM token overrides refuse missing, placeholder or malformed toke
 
 test('the toolkit exports the DKIM token parameter names the overrides use', () => {
   assert.deepEqual(toolkitTemplate.DKIM_TOKEN_PARAMETERS, dkimTokenParameters);
+});
+
+// Site headers policy and access log delivery (CSP and access-logs plan, Task 7). Actions come
+// from the CloudFormation handler permissions recorded in the plan's Task 0 results.
+const siteEdgePolicy = resources.SiteEdgeProvisioningPolicy;
+const logsArn = 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:';
+const cloudFrontArn = 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:';
+const siteEdgeGrants = {
+  SiteHeadersPolicy: {
+    actions: [
+      'cloudfront:DeleteResponseHeadersPolicy',
+      'cloudfront:GetResponseHeadersPolicy',
+      'cloudfront:UpdateResponseHeadersPolicy',
+    ],
+    resources: [cloudFrontArn + 'response-headers-policy/${ResponseHeadersPolicyId}'],
+  },
+  CreateSiteHeadersPolicy: {
+    actions: ['cloudfront:CreateResponseHeadersPolicy'],
+    resources: ['*'],
+  },
+  AllowDistributionLogDelivery: {
+    actions: ['cloudfront:AllowVendedLogDeliveryForResource'],
+    resources: [cloudFrontArn + 'distribution/${DistributionId}'],
+  },
+  SiteAccessLogDelivery: {
+    actions: [
+      'logs:CreateDelivery',
+      'logs:DeleteDelivery',
+      'logs:DeleteDeliveryDestination',
+      'logs:DeleteDeliveryDestinationPolicy',
+      'logs:DeleteDeliverySource',
+      'logs:GetDelivery',
+      'logs:GetDeliveryDestination',
+      'logs:GetDeliveryDestinationPolicy',
+      'logs:GetDeliverySource',
+      'logs:ListTagsForResource',
+      'logs:PutDeliveryDestination',
+      'logs:PutDeliveryDestinationPolicy',
+      'logs:PutDeliverySource',
+      'logs:TagResource',
+      'logs:UntagResource',
+      'logs:UpdateDeliveryConfiguration',
+    ],
+    resources: [
+      logsArn + 'delivery-source:${AppStackName}-site-access',
+      logsArn + 'delivery-destination:${AppStackName}-site-access-s3',
+      logsArn + 'delivery:*',
+    ],
+  },
+  AllowVendedLogDelivery: {
+    actions: ['logs:AllowVendedLogDeliveryForResource'],
+    resources: ['*'],
+  },
+  DescribeLogDeliveries: { actions: ['logs:DescribeDeliveries'], resources: ['*'] },
+};
+const resolveWith = (document, values) =>
+  JSON.stringify(
+    document,
+    (key, value) =>
+      value?.['Fn::Sub']?.replace(/\$\{([^}]+)\}/g, (_, name) => {
+        assert.ok(Object.hasOwn(values, name), `Missing policy test value: ${name}`);
+        return values[name];
+      }) ?? value,
+  );
+const validationValues = {
+  'AWS::Partition': 'aws',
+  'AWS::Region': 'us-east-1',
+  'AWS::AccountId': '123456789012',
+  Qualifier: 'portval',
+  AppStackName: 'PortfolioSecurityValidationStack',
+  SiteBucketPattern: 'portfoliosecurityvalidationstack-sitesitebucket7ca177d5-abcdefghijkl',
+  MessagesBucketPattern:
+    'portfoliosecurityvalidationstack-contactmessagesbucketa5e125be-abcdefghijkl',
+  LogsBucketPattern: 'portfoliosecurityvalidationstack-sitelogsbucket3c1a7f2e-abcdefghijkl',
+  DistributionId: 'E1ABCDEFGHIJKL',
+  OriginRequestPolicyId: '0123abcd-4567-89ef-0123-456789abcdef',
+  SiteOacId: 'E2ABCDEFGHIJKL',
+  ContactOacId: 'E3ABCDEFGHIJKL',
+  CertificateId: '01234567-89ab-cdef-0123-456789abcdef',
+  ResponseHeadersPolicyId: '89abcdef-0123-4567-89ab-cdef01234567',
+  HostedZoneId: 'Z0123456789ABCDEFGHIJ',
+  DomainName: 'iwamototech.ca',
+  OwnerEmail: 'portfolio-owner@example.com',
+  SenderEmail: 'portfolio-contact@example.com',
+};
+
+test('the site-edge policy is a separate managed policy on the execution role', () => {
+  assert.ok(siteEdgePolicy, 'SiteEdgeProvisioningPolicy is required');
+  assert.equal(siteEdgePolicy.Type, 'AWS::IAM::ManagedPolicy');
+  assert.deepEqual(siteEdgePolicy.Properties.ManagedPolicyName, {
+    'Fn::Sub': 'portfolio-${Qualifier}-site-edge-${AWS::Region}',
+  });
+  assert.deepEqual(siteEdgePolicy.Properties.Roles, [{ Ref: 'CloudFormationExecutionRole' }]);
+  assert.equal(siteEdgePolicy.Properties.Users, undefined);
+  assert.equal(siteEdgePolicy.Properties.Groups, undefined);
+  assert.deepEqual(
+    siteEdgeStatements().map((statement) => statement.Sid),
+    Object.keys(siteEdgeGrants),
+  );
+});
+
+for (const [sid, grant] of Object.entries(siteEdgeGrants)) {
+  test(`the site-edge ${sid} grant has exactly its actions and resources`, () => {
+    const statement = siteEdgeStatements().find((candidate) => candidate.Sid === sid);
+    assert.ok(statement, `${sid} statement is required`);
+    assert.equal(statement.Effect, 'Allow');
+    assert.equal(statement.Condition, undefined);
+    assert.deepEqual([statement.Action].flat().toSorted(), grant.actions);
+    assert.deepEqual(
+      [statement.Resource].flat().map((resource) => resource['Fn::Sub'] ?? resource),
+      grant.resources,
+    );
+    // No other statement grants these actions. The logs tag actions are shared with ContactLogs,
+    // which scopes them to the stack's log groups, never to a delivery resource.
+    const others = [
+      ...statements('CloudFormationExecutionRole'),
+      ...alarmStatements,
+      ...mailStatements,
+      ...siteEdgeStatements(),
+    ].filter((candidate) => candidate !== statement);
+    const shared = ['logs:ListTagsForResource', 'logs:TagResource', 'logs:UntagResource'];
+    for (const action of grant.actions.filter((name) => !shared.includes(name))) {
+      assert.ok(
+        others.every((other) => ![other.Action].flat().includes(action)),
+        action,
+      );
+    }
+    for (const other of others.filter(({ Sid }) => Sid !== 'SiteAccessLogDelivery')) {
+      assert.doesNotMatch(
+        JSON.stringify(other.Resource ?? null),
+        /:delivery(-source|-destination)?:/,
+        other.Sid,
+      );
+    }
+  });
+}
+
+test('the site-edge policy has no wildcard actions, bucket policy grants or broader deliveries', () => {
+  const site = JSON.stringify(siteEdgePolicy?.Properties.PolicyDocument ?? {});
+  for (const action of siteEdgeStatements().flatMap(({ Action }) => [Action].flat())) {
+    assert.ok(!action.includes('*'), action);
+  }
+  assert.doesNotMatch(site, /s3:(Get|Put)BucketPolicy|codewhisperer:|autoloop:|workmail:/);
+  // Delivery IDs are generated, so delivery:* is the narrowest form; it appears nowhere else.
+  assert.equal(JSON.stringify(toolkit).match(/:delivery:\*/g)?.length, 1);
+  assert.deepEqual(
+    siteEdgeStatements()
+      .filter(({ Resource }) => [Resource].flat().includes('*'))
+      .map(({ Sid }) => Sid)
+      .toSorted(),
+    ['AllowVendedLogDelivery', 'CreateSiteHeadersPolicy', 'DescribeLogDeliveries'],
+  );
+});
+
+test('the resolved site-edge policy stays within the managed policy size limit', () => {
+  const document = siteEdgePolicy?.Properties.PolicyDocument;
+  assert.ok(document, 'site-edge permissions must have their own IAM policy');
+  const resolved = resolveWith(document, validationValues);
+  assert.ok(resolved.length <= 6144, `Managed policy rendered to ${resolved.length} characters`);
+});
+
+test('the resolved inline application policy stays within IAM aggregate inline limit', () => {
+  const { Policies } = resources.CloudFormationExecutionRole.Properties;
+  const resolved = Policies.map(({ PolicyName, PolicyDocument }) =>
+    resolveWith({ PolicyName, PolicyDocument }, validationValues),
+  ).join('');
+  assert.ok(resolved.length <= 10240, `Inline policies rendered to ${resolved.length} characters`);
+});
+
+test('the log bucket joins ApplicationBuckets last, with the same actions', () => {
+  const buckets = statements('CloudFormationExecutionRole').find(
+    ({ Sid }) => Sid === 'ApplicationBuckets',
+  );
+  assert.deepEqual(
+    buckets.Resource.map((resource) => resource['Fn::Sub']),
+    [
+      'arn:${AWS::Partition}:s3:::${SiteBucketPattern}',
+      'arn:${AWS::Partition}:s3:::${MessagesBucketPattern}',
+      'arn:${AWS::Partition}:s3:::${LogsBucketPattern}',
+    ],
+  );
+  assert.deepEqual(buckets.Action, [
+    's3:CreateBucket',
+    's3:DeleteBucket',
+    's3:GetBucketLocation',
+    's3:ListBucket',
+    's3:GetBucketPolicy',
+    's3:PutBucketPolicy',
+    's3:DeleteBucketPolicy',
+    's3:GetBucketPublicAccessBlock',
+    's3:PutBucketPublicAccessBlock',
+    's3:GetEncryptionConfiguration',
+    's3:PutEncryptionConfiguration',
+    's3:GetBucketOwnershipControls',
+    's3:PutBucketOwnershipControls',
+    's3:GetBucketVersioning',
+    's3:PutBucketVersioning',
+    's3:GetLifecycleConfiguration',
+    's3:PutLifecycleConfiguration',
+    's3:GetBucketTagging',
+    's3:PutBucketTagging',
+    's3:GetBucketAcl',
+    's3:GetBucketNotification',
+    's3:GetBucketCors',
+    's3:GetBucketLogging',
+    's3:GetBucketWebsite',
+    's3:GetBucketObjectLockConfiguration',
+    's3:GetReplicationConfiguration',
+    's3:GetAccelerateConfiguration',
+    's3:GetBucketRequestPayment',
+    's3:GetBucketPolicyStatus',
+  ]);
+  const parameter = toolkit.Parameters.LogsBucketPattern;
+  assert.deepEqual(parameter, {
+    Type: 'String',
+    AllowedPattern: '[a-z0-9][a-z0-9-]+-sitelogsbucket[a-z0-9*-]+',
+  });
+  const pattern = new RegExp(`^(?:${parameter.AllowedPattern})$`);
+  for (const name of [
+    'portfoliostack-sitelogsbucket*',
+    'portfoliosecurityvalidationstack-sitelogsbucket*',
+    validationValues.LogsBucketPattern,
+  ]) {
+    assert.match(name, pattern);
+  }
+  for (const name of ['*', 'portfoliostack-sitesitebucket*', 'other-bucket']) {
+    assert.doesNotMatch(name, pattern);
+  }
+});
+
+test('the response headers policy ID follows the narrowed ID pattern', () => {
+  assert.deepEqual(toolkit.Parameters.ResponseHeadersPolicyId, {
+    Type: 'String',
+    AllowedPattern: '[A-Za-z0-9-]+|\\*',
+  });
+  const rule = toolkit.Rules.NarrowResourceIds;
+  const narrow = { ...validationValues, AllowWildcardIds: 'false' };
+  assert.deepEqual(failedAssertions(rule, narrow), []);
+  assert.equal(failedAssertions(rule, { ...narrow, ResponseHeadersPolicyId: '*' }).length, 1);
+  assert.deepEqual(
+    failedAssertions(rule, { ...narrow, AllowWildcardIds: 'true', ResponseHeadersPolicyId: '*' }),
+    [],
+  );
+});
+
+test('the site-edge change leaves the workload boundary and the template size in bounds', () => {
+  // The workload boundary doesn't change: its rendered value is pinned by hash.
+  assert.equal(
+    createHash('sha256').update(JSON.stringify(resources.WorkloadBoundary)).digest('hex'),
+    'e18871503a958ce9ade27b8abc70a1f9877d2efbd041e6c947f4deda3c995bf5',
+  );
+  // CloudFormation's limit for a template sent inline (write_inline_toolkit).
+  const bytes = Buffer.byteLength(JSON.stringify(toolkit), 'utf8');
+  assert.ok(bytes <= 51200, `Toolkit template is ${bytes} bytes`);
 });

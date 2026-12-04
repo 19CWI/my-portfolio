@@ -93,8 +93,9 @@ export class SiteAccessLogs extends Construct {
       resourceArn: `arn:aws:cloudfront::${stack.account}:distribution/${props.distribution.distributionId}`,
     });
 
-    // The bucket policy is the stack's, so the log service never appends its own statement (the
-    // execution role has no s3:PutBucketPolicy for it to use; a next release would overwrite it).
+    // The stack owns the log service's statements. The service appends its own only when the policy
+    // lacks one (the execution role can put bucket policies on this bucket, for CloudFormation), and
+    // the next release would overwrite an appended statement: drift.
     const fromThisSource = {
       StringEquals: { 'aws:SourceAccount': stack.account },
       ArnLike: { 'aws:SourceArn': source.attrArn },

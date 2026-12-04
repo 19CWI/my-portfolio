@@ -103,6 +103,9 @@
         },
         {
           "Fn::Sub": "arn:${AWS::Partition}:s3:::${MessagesBucketPattern}"
+        },
+        {
+          "Fn::Sub": "arn:${AWS::Partition}:s3:::${LogsBucketPattern}"
         }
       ]
     },
