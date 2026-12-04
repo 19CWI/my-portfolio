@@ -2,6 +2,12 @@
 // SWC + rolldown and Vitest (backend), so it avoids relative imports and module-format quirks.
 import { z } from 'zod';
 
+// Before any schema is built or parsed: no JIT, so Zod never probes `new Function('')`
+// (allowsEval). The site's CSP has no 'unsafe-eval', and the browser reports the probe as a
+// violation even though Zod catches the throw. The Lambda shares this module and the setting;
+// the interpreted parser is plenty for one small payload per request.
+z.config({ jitless: true });
+
 export const CONTACT_LIMITS = {
   name: 100,
   email: 254,

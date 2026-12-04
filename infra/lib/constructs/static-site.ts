@@ -15,7 +15,6 @@ import {
   OriginRequestHeaderBehavior,
   OriginRequestPolicy,
   PriceClass,
-  ResponseHeadersPolicy,
   SecurityPolicyProtocol,
   ViewerProtocolPolicy,
 } from 'aws-cdk-lib/aws-cloudfront';
@@ -24,12 +23,15 @@ import { BlockPublicAccess, Bucket, BucketEncryption, ObjectOwnership } from 'aw
 import { BucketDeployment, CacheControl, Source } from 'aws-cdk-lib/aws-s3-deployment';
 import { CfnWebACL } from 'aws-cdk-lib/aws-wafv2';
 import { Construct } from 'constructs';
+import type { AccessLogsConfig, CspConfig } from '../config';
+import { contentSecurityPolicy, externalScriptOrigins, inlineScriptHashes } from '../csp';
+import { SiteAccessLogs } from './access-logs';
+import { SecurityHeaders } from './security-headers';
 
 export interface StaticSiteProps {
   /** Vite build output (frontend/dist). Hashed files live in dist/static/. */
   siteDistPath: string;
   contactOrigin: IOrigin;
-  signedOrigin: boolean;
   /** Custom domain(s) + us-east-1 ACM certificate. Omit to use *.cloudfront.net. */
   domainNames?: string[];
   certificate?: ICertificate;
@@ -38,6 +40,10 @@ export interface StaticSiteProps {
    * Only applied when that route is prerendered; otherwise `/` serves the SPA shell.
    */
   homePath?: string;
+  /** CSP mode and the analytics allowlists from cdk.json. */
+  csp: CspConfig;
+  /** Access log retention for the standard logging v2 bucket. */
+  accessLogs: AccessLogsConfig;
 }
 
 /**
@@ -126,10 +132,10 @@ function contactRateRule(aggregateKeyType: 'IP' | 'CONSTANT', priority: number, 
   };
 }
 
-function contactWebAcl(scope: Construct) {
+function contactWebAcl(scope: Construct, name: string) {
   return new CfnWebACL(scope, 'ContactWebAcl', {
     // Named explicitly: the bootstrap execution policy only allows web ACLs named <stack>-*.
-    name: Stack.of(scope).stackName + '-contact',
+    name,
     scope: 'CLOUDFRONT',
     defaultAction: { allow: {} },
     visibilityConfig: visibility('ContactWebAcl'),
@@ -140,7 +146,9 @@ function contactWebAcl(scope: Construct) {
 /**
  * SPA hosting per the project's security requirements:
  * - private S3 bucket (Block Public Access, SSL-only, versioned) readable only via CloudFront OAC
- * - CloudFront with HTTP->HTTPS redirect, TLS 1.2+, managed security headers
+ * - CloudFront with HTTP->HTTPS redirect, TLS 1.2+, and the site's security headers policy: the
+ *   managed security headers plus a Content-Security-Policy derived from the build (lib/csp.ts)
+ * - standard logging v2 to a private, expiring bucket with a privacy-minimal field set (access-logs.ts)
  * - bucket layout:  /index.html, /favicon.svg ...  (site shell, no-cache)
  *                   /<route>/index.html, /sitemap.xml (prerendered pages, no-cache)
  *                   /static/*   (hashed Vite bundles, immutable)
@@ -149,6 +157,8 @@ function contactWebAcl(scope: Construct) {
 export class StaticSite extends Construct {
   readonly bucket: Bucket;
   readonly distribution: Distribution;
+  readonly webAclName: string;
+  readonly accessLogs: SiteAccessLogs;
 
   constructor(scope: Construct, id: string, props: StaticSiteProps) {
     super(scope, id);
@@ -180,6 +190,27 @@ export class StaticSite extends Construct {
       ),
     });
 
+    // The CSP allows 'self', the hash of every inline script in the build and, only when the build
+    // loads an external script (the analytics beacon), the configured allowlists. The build can't
+    // widen the CSP on its own: an external script origin that isn't allowlisted fails synth.
+    const externalOrigins = externalScriptOrigins(props.siteDistPath);
+    const unlisted = externalOrigins.filter((origin) => !props.csp.scriptOrigins.includes(origin));
+    if (unlisted.length > 0) {
+      throw new Error(
+        `The build loads scripts from ${unlisted.join(', ')}, which cdk.json › portfolio.csp.scriptOrigins does not allow.`,
+      );
+    }
+    const analytics = externalOrigins.length > 0;
+    const headers = new SecurityHeaders(this, 'Headers', {
+      mode: props.csp.mode,
+      contentSecurityPolicy: contentSecurityPolicy({
+        scriptHashes: inlineScriptHashes(props.siteDistPath),
+        scriptOrigins: analytics ? props.csp.scriptOrigins : [],
+        connectOrigins: analytics ? props.csp.connectOrigins : [],
+        mode: props.csp.mode,
+      }),
+    });
+
     const s3Origin = S3BucketOrigin.withOriginAccessControl(this.bucket);
     const s3Behavior = {
       origin: s3Origin,
@@ -188,28 +219,26 @@ export class StaticSite extends Construct {
       // CloudFront forwards ETag/Last-Modified, so browsers revalidate with
       // If-None-Match / If-Modified-Since and get 304s.
       cachePolicy: CachePolicy.CACHING_OPTIMIZED,
-      responseHeadersPolicy: ResponseHeadersPolicy.SECURITY_HEADERS,
+      responseHeadersPolicy: headers.policy,
       compress: true,
     };
 
-    const contactGuard = props.signedOrigin
-      ? new CfFunction(this, 'ContactGuard', {
-          functionName: stackName + '-contact-guard',
-          runtime: FunctionRuntime.JS_2_0,
-          code: FunctionCode.fromInline(contactViewerCode),
-        })
-      : undefined;
-    const contactRequestPolicy = props.signedOrigin
-      ? new OriginRequestPolicy(this, 'ContactRequestPolicy', {
-          // x-amz-content-sha256 is not allowed here. OAC uses the viewer's header when it signs
-          // the Lambda URL request, and ContactGuard requires the viewer to send it.
-          headerBehavior: OriginRequestHeaderBehavior.allowList('content-type'),
-        })
-      : OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER;
+    const contactGuard = new CfFunction(this, 'ContactGuard', {
+      functionName: stackName + '-contact-guard',
+      runtime: FunctionRuntime.JS_2_0,
+      code: FunctionCode.fromInline(contactViewerCode),
+    });
+    const contactRequestPolicy = new OriginRequestPolicy(this, 'ContactRequestPolicy', {
+      // x-amz-content-sha256 is not allowed here. OAC uses the viewer's header when it signs
+      // the Lambda URL request, and ContactGuard requires the viewer to send it.
+      headerBehavior: OriginRequestHeaderBehavior.allowList('content-type'),
+    });
 
+    this.webAclName = stackName + '-contact';
+    const webAcl = contactWebAcl(this, this.webAclName);
     this.distribution = new Distribution(this, 'Distribution', {
       comment: 'Portfolio SPA',
-      webAclId: props.signedOrigin ? contactWebAcl(this).attrArn : undefined,
+      webAclId: webAcl.attrArn,
       defaultRootObject: 'index.html',
       httpVersion: HttpVersion.HTTP2_AND_3,
       priceClass: PriceClass.PRICE_CLASS_100,
@@ -228,16 +257,21 @@ export class StaticSite extends Construct {
         '/assets/*': s3Behavior,
         '/api/*': {
           origin: props.contactOrigin,
-          functionAssociations: contactGuard
-            ? [{ function: contactGuard, eventType: FunctionEventType.VIEWER_REQUEST }]
-            : undefined,
+          functionAssociations: [
+            { function: contactGuard, eventType: FunctionEventType.VIEWER_REQUEST },
+          ],
           viewerProtocolPolicy: ViewerProtocolPolicy.HTTPS_ONLY,
           allowedMethods: AllowedMethods.ALLOW_ALL,
           cachePolicy: CachePolicy.CACHING_DISABLED,
           originRequestPolicy: contactRequestPolicy,
-          responseHeadersPolicy: ResponseHeadersPolicy.SECURITY_HEADERS,
+          responseHeadersPolicy: headers.policy,
         },
       },
+    });
+
+    this.accessLogs = new SiteAccessLogs(this, 'Logs', {
+      distribution: this.distribution,
+      retentionDays: props.accessLogs.retentionDays,
     });
 
     // 1) Hashed bundles: cache forever; prune only within /static/ to drop old builds.

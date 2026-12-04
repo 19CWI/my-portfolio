@@ -1,40 +1,17 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { App } from 'aws-cdk-lib';
+import { App, Stack } from 'aws-cdk-lib';
+import { Distribution } from 'aws-cdk-lib/aws-cloudfront';
+import { HttpOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { loadConfig, type PortfolioConfig } from '../lib/config';
 import { findPrerenderedRoutes, spaRewriteCode } from '../lib/constructs/static-site';
+import { ACCESS_LOG_FIELDS, SiteAccessLogs } from '../lib/constructs/access-logs';
+import { contentSecurityPolicy } from '../lib/csp';
 import { PortfolioStack } from '../lib/portfolio-stack';
-
-const config: PortfolioConfig = {
-  account: '123456789012',
-  region: 'us-east-1',
-  originStage: 'signed',
-  messageExpiration: true,
-  domain: null,
-};
-
-/** Fake build outputs so the stack can synthesize without running real builds. */
-function fakeBuilds() {
-  const root = mkdtempSync(join(tmpdir(), 'portfolio-infra-'));
-  const siteDistPath = join(root, 'site');
-  mkdirSync(join(siteDistPath, 'static'), { recursive: true });
-  writeFileSync(join(siteDistPath, 'index.html'), '<!doctype html>');
-  writeFileSync(join(siteDistPath, 'static', 'index-abc.js'), '');
-  // Prerendered routes; static/ never counts, and directories without index.html are skipped.
-  for (const route of ['about', 'experience', 'static/nested', 'empty']) {
-    mkdirSync(join(siteDistPath, route), { recursive: true });
-  }
-  writeFileSync(join(siteDistPath, 'about', 'index.html'), '<!doctype html>');
-  writeFileSync(join(siteDistPath, 'experience', 'index.html'), '<!doctype html>');
-  writeFileSync(join(siteDistPath, 'static', 'nested', 'index.html'), '');
-  const contactCodePath = join(root, 'contact');
-  mkdirSync(contactCodePath);
-  writeFileSync(join(contactCodePath, 'main.js'), 'exports.handler = async () => ({});');
-  return { siteDistPath, contactCodePath };
-}
+import { config, fakeBuilds } from './support';
 
 describe('PortfolioStack', () => {
   let template: Template;
@@ -67,12 +44,15 @@ describe('PortfolioStack', () => {
   });
 
   it('keeps every bucket private, encrypted, versioned and SSL-only', () => {
-    const buckets = template.findResources('AWS::S3::Bucket', {
-      Properties: { VersioningConfiguration: { Status: 'Enabled' } },
-    });
-    // site + messages (BucketDeployment does not create buckets)
-    expect(Object.keys(buckets)).toHaveLength(2);
-    for (const bucket of Object.values(buckets)) {
+    const all = template.findResources('AWS::S3::Bucket');
+    // site + messages + access logs (BucketDeployment does not create buckets)
+    expect(Object.keys(all)).toHaveLength(3);
+    const buckets = Object.entries(all)
+      .filter(([id]) => id.startsWith('SiteSiteBucket') || id.startsWith('ContactMessagesBucket'))
+      .map(([, bucket]) => bucket);
+    expect(buckets).toHaveLength(2);
+    for (const bucket of buckets) {
+      expect(bucket.Properties.VersioningConfiguration).toEqual({ Status: 'Enabled' });
       expect(bucket.Properties.PublicAccessBlockConfiguration).toEqual({
         BlockPublicAcls: true,
         BlockPublicPolicy: true,
@@ -171,6 +151,54 @@ describe('PortfolioStack', () => {
     template.hasResourceProperties('AWS::SES::ConfigurationSet', {
       Name: 'TestStack-contact-mail',
       DeliveryOptions: { TlsPolicy: 'REQUIRE' },
+    });
+  });
+
+  describe('contact signals', () => {
+    it('counts caught owner-notification failures from the contact log', () => {
+      const [contact] = Object.values(
+        template.findResources('AWS::Lambda::Function', {
+          Properties: { Handler: 'main.handler' },
+        }),
+      );
+      template.resourceCountIs('AWS::Logs::MetricFilter', 1);
+      template.hasResourceProperties('AWS::Logs::MetricFilter', {
+        FilterName: 'TestStack-owner-notification-failures',
+        FilterPattern: '"Owner notification failed"',
+        LogGroupName: contact.Properties.LoggingConfig.LogGroup,
+        MetricTransformations: [
+          {
+            MetricNamespace: 'Portfolio/TestStack',
+            MetricName: 'OwnerNotificationFailures',
+            MetricValue: '1',
+          },
+        ],
+      });
+    });
+
+    it('publishes bounces and complaints from the contact configuration set to CloudWatch', () => {
+      const [setId] = Object.keys(template.findResources('AWS::SES::ConfigurationSet'));
+      const resourceType = 'AWS::SES::ConfigurationSetEventDestination';
+      template.resourceCountIs(resourceType, 1);
+      const [resource] = Object.values(template.findResources(resourceType));
+      expect(resource.Properties).toEqual({
+        ConfigurationSetName: { Ref: setId },
+        EventDestination: {
+          Name: 'TestStack-mail-metrics',
+          Enabled: true,
+          MatchingEventTypes: expect.arrayContaining(['bounce', 'complaint', 'send']),
+          CloudWatchDestination: {
+            DimensionConfigurations: [
+              {
+                DimensionName: 'ses:configuration-set',
+                DimensionValueSource: 'messageTag',
+                DefaultDimensionValue: 'TestStack-contact-mail',
+              },
+            ],
+          },
+        },
+      });
+      expect(resource.Properties.EventDestination.MatchingEventTypes).toHaveLength(3);
     });
   });
 
@@ -355,46 +383,461 @@ describe('PortfolioStack', () => {
     expect(names.toSorted()).toEqual([stackName + '-contact-guard', stackName + '-spa-rewrite']);
     for (const name of names) expect(name.length).toBeLessThanOrEqual(64);
     named.hasResourceProperties('AWS::WAFv2::WebACL', { Name: stackName + '-contact' });
+    named.hasResourceProperties('AWS::CloudFront::ResponseHeadersPolicy', {
+      ResponseHeadersPolicyConfig: { Name: stackName + '-site-headers' },
+    });
+    // Fixed names (no hash): renaming the delivery source forces a replacement that fails while
+    // the old source still holds the distribution (one source per distribution).
+    named.hasResourceProperties('AWS::Logs::DeliverySource', { Name: stackName + '-site-access' });
+    named.hasResourceProperties('AWS::Logs::DeliveryDestination', {
+      Name: stackName + '-site-access-s3',
+    });
+    expect((stackName + '-site-access-s3').length).toBeLessThanOrEqual(60);
     // The execution policy and workload boundary allow exactly configuration-set/<stack>-contact-mail.
     named.hasResourceProperties('AWS::SES::ConfigurationSet', {
       Name: stackName + '-contact-mail',
     });
     expect((stackName + '-contact-mail').length).toBeLessThanOrEqual(64);
+    // Without a custom domain the stack writes no DNS records.
+    expect(named.findResources('AWS::Route53::RecordSet')).toEqual({});
   });
 
-  it.each(['legacy', 'cutover'] as const)('preserves the original API during %s', (originStage) => {
-    const migrated = Template.fromStack(
-      new PortfolioStack(new App(), 'Migration', {
+  it('creates no domain identity without a custom domain', () => {
+    const identities = template.findResources('AWS::SES::EmailIdentity');
+    expect(Object.keys(identities).toSorted()).toEqual([
+      expect.stringMatching(/^ContactOwnerIdentity/),
+      expect.stringMatching(/^ContactSenderIdentity/),
+    ]);
+    expect(
+      template.findResources('AWS::SES::EmailIdentity', {
+        Properties: { EmailIdentity: 'example.com' },
+      }),
+    ).toEqual({});
+  });
+
+  it('only expires noncurrent message versions when message expiration is disabled', () => {
+    const retained = Template.fromStack(
+      new PortfolioStack(new App(), 'RetainedMessages', {
         env: { account: config.account, region: config.region },
-        config: { ...config, originStage, messageExpiration: false },
+        config: { ...config, messageExpiration: false },
         ...builds,
       }),
     );
-    migrated.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey: 'POST /api/contact' });
-    migrated.hasResourceProperties('AWS::Lambda::Permission', {
-      Principal: 'apigateway.amazonaws.com',
+    const buckets = retained.findResources('AWS::S3::Bucket', {
+      Properties: {
+        LifecycleConfiguration: {
+          Rules: [
+            Match.objectLike({
+              NoncurrentVersionExpiration: { NoncurrentDays: 90 },
+              ExpirationInDays: Match.absent(),
+            }),
+          ],
+        },
+      },
     });
-    migrated.hasResourceProperties('AWS::ApiGatewayV2::Stage', {
-      DefaultRouteSettings: { ThrottlingRateLimit: 1, ThrottlingBurstLimit: 5 },
+    expect(Object.keys(buckets)).toHaveLength(1);
+  });
+});
+
+const domainConfig: PortfolioConfig = {
+  ...config,
+  domain: {
+    domainName: 'example.com',
+    hostedZoneName: 'example.com',
+    hostedZoneId: 'Z0123456789ABCDEFGHIJ',
+    includeWww: true,
+    dkimTokens: [
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1',
+      'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2',
+      'ccccccccccccccccccccccccccccccc3',
+    ],
+  },
+};
+
+const T_HASH = `'sha256-${createHash('sha256').update('t()', 'utf8').digest('base64')}'`;
+const BEACON =
+  '<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon="{&quot;token&quot;:&quot;0123456789abcdef0123456789abcdef&quot;}"></script>';
+const CLOUDFLARE = {
+  scriptOrigins: ['https://static.cloudflareinsights.com'],
+  connectOrigins: ['https://cloudflareinsights.com'],
+};
+const MANAGED_SECURITY_HEADERS_POLICY = '67f7725c-6f97-4210-82d7-5512b31e9d03';
+
+/** Fake builds whose pages also carry the Cloudflare beacon tag. */
+function beaconBuilds() {
+  const builds = fakeBuilds();
+  writeFileSync(
+    join(builds.siteDistPath, 'about', 'index.html'),
+    `<!doctype html><script>t()</script>${BEACON}`,
+  );
+  return builds;
+}
+
+function synth(csp: PortfolioConfig['csp'], builds = fakeBuilds()) {
+  return Template.fromStack(
+    new PortfolioStack(new App(), 'TestStack', {
+      env: { account: config.account, region: config.region },
+      config: { ...config, csp },
+      ...builds,
+    }),
+  );
+}
+
+function headersPolicy(template: Template) {
+  const policies = Object.values(template.findResources('AWS::CloudFront::ResponseHeadersPolicy'));
+  expect(policies).toHaveLength(1);
+  return policies[0].Properties.ResponseHeadersPolicyConfig;
+}
+
+describe('site security headers', () => {
+  it('sends the CSP in report-only mode with the managed security headers kept', () => {
+    const policy = headersPolicy(synth(config.csp));
+    expect(policy.Name).toBe('TestStack-site-headers');
+    expect(policy.CustomHeadersConfig.Items).toEqual([
+      {
+        Header: 'Content-Security-Policy-Report-Only',
+        Value: contentSecurityPolicy({
+          scriptHashes: [T_HASH],
+          scriptOrigins: [],
+          connectOrigins: [],
+          mode: 'report-only',
+        }),
+        Override: true,
+      },
+    ]);
+    expect(policy.SecurityHeadersConfig).toEqual({
+      ReferrerPolicy: { ReferrerPolicy: 'strict-origin-when-cross-origin', Override: true },
+      StrictTransportSecurity: { AccessControlMaxAgeSec: 31536000, Override: true },
+      ContentTypeOptions: { Override: true },
+      FrameOptions: { FrameOption: 'DENY', Override: true },
+      XSSProtection: { Protection: false, Override: true },
     });
-    migrated.resourceCountIs('AWS::Lambda::Url', originStage === 'legacy' ? 0 : 1);
-    migrated.resourceCountIs('AWS::WAFv2::WebACL', originStage === 'legacy' ? 0 : 1);
-    const [dist] = Object.values(migrated.findResources('AWS::CloudFront::Distribution'));
-    expect(JSON.stringify(dist.Properties.DistributionConfig.Origins).includes('execute-api')).toBe(
-      originStage === 'legacy',
+  });
+
+  it('enforces the CSP when configured', () => {
+    const policy = headersPolicy(synth({ ...config.csp, mode: 'enforce' }));
+    expect(policy.SecurityHeadersConfig.ContentSecurityPolicy).toEqual({
+      ContentSecurityPolicy: contentSecurityPolicy({
+        scriptHashes: [T_HASH],
+        scriptOrigins: [],
+        connectOrigins: [],
+        mode: 'enforce',
+      }),
+      Override: true,
+    });
+    expect(policy.CustomHeadersConfig).toBeUndefined();
+  });
+
+  it('attaches the site headers policy to every behavior', () => {
+    const template = synth(config.csp);
+    const [policyId] = Object.keys(
+      template.findResources('AWS::CloudFront::ResponseHeadersPolicy'),
     );
-    migrated.hasResourceProperties('AWS::S3::Bucket', {
-      LifecycleConfiguration: {
-        Rules: [
+    const [distribution] = Object.values(template.findResources('AWS::CloudFront::Distribution'));
+    const { DefaultCacheBehavior, CacheBehaviors } = distribution.Properties.DistributionConfig;
+    const behaviors = [DefaultCacheBehavior, ...CacheBehaviors];
+    expect(behaviors).toHaveLength(4);
+    for (const behavior of behaviors) {
+      expect(behavior.ResponseHeadersPolicyId).toEqual({ Ref: policyId });
+    }
+    expect(JSON.stringify(template.toJSON())).not.toContain(MANAGED_SECURITY_HEADERS_POLICY);
+  });
+
+  it('refuses external scripts that are not allowlisted', () => {
+    expect(() => synth(config.csp, beaconBuilds())).toThrow(
+      /https:\/\/static\.cloudflareinsights\.com.*scriptOrigins/,
+    );
+  });
+
+  it('allows the analytics origins only when the build has the beacon', () => {
+    const csp = { mode: 'enforce' as const, ...CLOUDFLARE };
+    const withBeacon = headersPolicy(synth(csp, beaconBuilds())).SecurityHeadersConfig
+      .ContentSecurityPolicy.ContentSecurityPolicy;
+    expect(withBeacon).toContain(
+      `script-src 'self' ${T_HASH} https://static.cloudflareinsights.com;`,
+    );
+    expect(withBeacon).toContain("connect-src 'self' https://cloudflareinsights.com;");
+    const without = headersPolicy(synth(csp)).SecurityHeadersConfig.ContentSecurityPolicy
+      .ContentSecurityPolicy;
+    expect(without).not.toContain('cloudflareinsights');
+  });
+});
+
+describe('site access logs', () => {
+  let template: Template;
+  const resources = (type: string) => Object.entries(template.findResources(type));
+  const logBucket = () => {
+    const found = resources('AWS::S3::Bucket').filter(([id]) => id.startsWith('SiteLogsBucket'));
+    expect(found).toHaveLength(1);
+    return found[0];
+  };
+  const one = (type: string) => {
+    const found = resources(type);
+    expect(found).toHaveLength(1);
+    return found[0];
+  };
+  const EXCLUDED = [
+    'c-ip',
+    'x-forwarded-for',
+    'c-port',
+    'asn',
+    'cs(Cookie)',
+    'cs(User-Agent)',
+    'cs(Referer)',
+    'cs-uri-query',
+    'cs(Host)',
+    'viewer-request-log-data',
+    'viewer-response-log-data',
+  ];
+
+  beforeAll(() => {
+    template = Template.fromStack(
+      new PortfolioStack(new App(), 'TestStack', {
+        env: { account: config.account, region: config.region },
+        config,
+        ...fakeBuilds(),
+      }),
+    );
+  });
+
+  it('keeps access logs private, unversioned and expiring', () => {
+    const [id, bucket] = logBucket();
+    expect(bucket.Properties.PublicAccessBlockConfiguration).toEqual({
+      BlockPublicAcls: true,
+      BlockPublicPolicy: true,
+      IgnorePublicAcls: true,
+      RestrictPublicBuckets: true,
+    });
+    expect(bucket.Properties.BucketEncryption).toEqual({
+      ServerSideEncryptionConfiguration: [
+        { ServerSideEncryptionByDefault: { SSEAlgorithm: 'AES256' } },
+      ],
+    });
+    expect(bucket.Properties.OwnershipControls).toEqual({
+      Rules: [{ ObjectOwnership: 'BucketOwnerEnforced' }],
+    });
+    expect(bucket.Properties.VersioningConfiguration).toBeUndefined();
+    expect(bucket.Properties.LifecycleConfiguration.Rules).toEqual([
+      expect.objectContaining({
+        Status: 'Enabled',
+        ExpirationInDays: 30,
+        AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 },
+      }),
+    ]);
+    expect(bucket.DeletionPolicy).toBe('Retain');
+    template.hasResourceProperties('AWS::S3::BucketPolicy', {
+      Bucket: { Ref: id },
+      PolicyDocument: {
+        Statement: Match.arrayWith([
           Match.objectLike({
-            NoncurrentVersionExpiration: { NoncurrentDays: 90 },
-            ExpirationInDays: Match.absent(),
+            Effect: 'Deny',
+            Condition: { Bool: { 'aws:SecureTransport': 'false' } },
           }),
-        ],
+        ]),
       },
     });
   });
+
+  it("lets only this distribution's log delivery write under AWSLogs/", () => {
+    const [bucketId] = logBucket();
+    const [sourceId] = one('AWS::Logs::DeliverySource');
+    const bucketArn = { 'Fn::GetAtt': [bucketId, 'Arn'] };
+    const source = {
+      StringEquals: { 'aws:SourceAccount': config.account },
+      ArnLike: { 'aws:SourceArn': { 'Fn::GetAtt': [sourceId, 'Arn'] } },
+    };
+    const [, policy] = resources('AWS::S3::BucketPolicy').find(
+      ([, p]) => p.Properties.Bucket.Ref === bucketId,
+    )!;
+    const allows = policy.Properties.PolicyDocument.Statement.filter(
+      (s: { Effect: string }) => s.Effect === 'Allow',
+    );
+    expect(allows).toEqual([
+      {
+        Effect: 'Allow',
+        Principal: { Service: 'delivery.logs.amazonaws.com' },
+        Action: 's3:PutObject',
+        Resource: { 'Fn::Join': ['', [bucketArn, `/AWSLogs/${config.account}/*`]] },
+        Condition: {
+          StringEquals: {
+            's3:x-amz-acl': 'bucket-owner-full-control',
+            'aws:SourceAccount': config.account,
+          },
+          ArnLike: source.ArnLike,
+        },
+      },
+      {
+        Effect: 'Allow',
+        Principal: { Service: 'delivery.logs.amazonaws.com' },
+        Action: ['s3:GetBucketAcl', 's3:ListBucket'],
+        Resource: bucketArn,
+        Condition: source,
+      },
+    ]);
+  });
+
+  it('delivers standard logs v2 with the privacy-minimal field set', () => {
+    const [bucketId] = logBucket();
+    const [sourceId, source] = one('AWS::Logs::DeliverySource');
+    const [destinationId, destination] = one('AWS::Logs::DeliveryDestination');
+    const [, delivery] = one('AWS::Logs::Delivery');
+    const [distributionId] = one('AWS::CloudFront::Distribution');
+    expect(source.Properties).toEqual(
+      expect.objectContaining({
+        Name: 'TestStack-site-access',
+        LogType: 'ACCESS_LOGS',
+        ResourceArn: {
+          'Fn::Join': [
+            '',
+            [`arn:aws:cloudfront::${config.account}:distribution/`, { Ref: distributionId }],
+          ],
+        },
+      }),
+    );
+    expect(destination.Properties).toEqual(
+      expect.objectContaining({
+        Name: 'TestStack-site-access-s3',
+        OutputFormat: 'json',
+        DestinationResourceArn: { 'Fn::GetAtt': [bucketId, 'Arn'] },
+      }),
+    );
+    expect(delivery.Properties).toEqual(
+      expect.objectContaining({
+        DeliverySourceName: 'TestStack-site-access',
+        DeliveryDestinationArn: { 'Fn::GetAtt': [destinationId, 'Arn'] },
+        RecordFields: [...ACCESS_LOG_FIELDS],
+        S3SuffixPath: '{DistributionId}/{yyyy}/{MM}/{dd}/{HH}',
+      }),
+    );
+    const [policyId] = resources('AWS::S3::BucketPolicy').find(
+      ([, p]) => p.Properties.Bucket.Ref === bucketId,
+    )!;
+    expect(delivery.DependsOn).toEqual(expect.arrayContaining([sourceId, destinationId, policyId]));
+    for (const field of EXCLUDED) expect(ACCESS_LOG_FIELDS).not.toContain(field);
+    expect(JSON.stringify(template.toJSON())).not.toMatch(
+      /"(c-ip|x-forwarded-for|c-port|asn|cs\(Cookie\)|cs\(User-Agent\)|cs\(Referer\)|cs-uri-query|cs\(Host\)|viewer-request-log-data|viewer-response-log-data)"/,
+    );
+  });
+
+  it('refuses to configure CloudFront log delivery outside us-east-1', () => {
+    // The stack's WAF already requires us-east-1, so exercise the construct on its own.
+    const stack = new Stack(new App(), 'Elsewhere', {
+      env: { account: config.account, region: 'eu-west-1' },
+    });
+    const distribution = new Distribution(stack, 'Distribution', {
+      defaultBehavior: { origin: new HttpOrigin('example.com') },
+    });
+    expect(() => new SiteAccessLogs(stack, 'Logs', { distribution, retentionDays: 30 })).toThrow(
+      /log delivery \(standard logging v2\) is configured in us-east-1/,
+    );
+  });
+
+  it('never uses legacy standard logging', () => {
+    const [, distribution] = one('AWS::CloudFront::Distribution');
+    expect(distribution.Properties.DistributionConfig).not.toHaveProperty('Logging');
+  });
+
+  it('outputs the access log bucket name', () => {
+    const [bucketId] = logBucket();
+    template.hasOutput('AccessLogBucketName', { Value: { Ref: bucketId } });
+  });
 });
+
+describe('PortfolioStack with a custom domain', () => {
+  let template: Template;
+
+  beforeAll(() => {
+    const stack = new PortfolioStack(new App(), 'TestStack', {
+      env: { account: config.account, region: config.region },
+      config: domainConfig,
+      ...fakeBuilds(),
+    });
+    template = Template.fromStack(stack);
+  });
+
+  it('keeps the certificate and alias records unchanged', () => {
+    // Captured from the template before the mail domain existed: a Replacement here would
+    // re-validate the CloudFront certificate or rewrite the site's alias records.
+    const zoneId = 'Z0123456789ABCDEFGHIJ';
+    expect(template.findResources('AWS::CertificateManager::Certificate')).toEqual({
+      Certificate4E7ABB08: expect.objectContaining({
+        Properties: {
+          DomainName: 'example.com',
+          DomainValidationOptions: [
+            { DomainName: 'example.com', HostedZoneId: zoneId },
+            { DomainName: 'www.example.com', HostedZoneId: zoneId },
+          ],
+          SubjectAlternativeNames: ['www.example.com'],
+          Tags: [{ Key: 'Name', Value: 'TestStack/Certificate' }],
+          ValidationMethod: 'DNS',
+        },
+      }),
+    });
+    const aliasTarget = {
+      DNSName: { 'Fn::GetAtt': ['SiteDistribution390DED28', 'DomainName'] },
+      HostedZoneId: {
+        'Fn::FindInMap': [
+          'AWSCloudFrontPartitionHostedZoneIdMap',
+          { Ref: 'AWS::Partition' },
+          'zoneId',
+        ],
+      },
+    };
+    const aliases = {
+      AliasA040FEB8BA: ['example.com.', 'A'],
+      AliasAAAA0089C2F1D: ['example.com.', 'AAAA'],
+      AliasA189FE2762: ['www.example.com.', 'A'],
+      AliasAAAA1509A1B0A: ['www.example.com.', 'AAAA'],
+    };
+    const records = template.findResources('AWS::Route53::RecordSet');
+    for (const [id, [Name, Type]] of Object.entries(aliases)) {
+      expect(records[id]?.Properties).toEqual({
+        AliasTarget: aliasTarget,
+        HostedZoneId: zoneId,
+        Name,
+        Type,
+      });
+    }
+  });
+
+  it('keeps the mail logical IDs the import change set depends on', () => {
+    // The import change set (plan Part B) names these IDs; later releases must keep them.
+    expect(Object.keys(template.findResources('AWS::SES::EmailIdentity')).toSorted()).toEqual([
+      expect.stringMatching(/^ContactOwnerIdentity/),
+      expect.stringMatching(/^ContactSenderIdentity/),
+      'MailIdentity4EC7C521',
+    ]);
+    template.hasResource('AWS::SES::EmailIdentity', {
+      Properties: Match.objectLike({ EmailIdentity: 'example.com' }),
+      DeletionPolicy: 'Retain',
+    });
+    expect(
+      Object.keys(
+        template.findResources('AWS::SES::EmailIdentity', {
+          Properties: { EmailIdentity: 'example.com' },
+        }),
+      ),
+    ).toEqual(['MailIdentity4EC7C521']);
+    const records = Object.keys(template.findResources('AWS::Route53::RecordSet'));
+    expect(records.filter((id) => !id.startsWith('Alias')).toSorted()).toEqual([
+      'MailDkimRecord1523D1070',
+      'MailDkimRecord26232ECD4',
+      'MailDkimRecord31D29CABA',
+      'MailDmarc4B2A0B50',
+      'MailMailFromMxE9ADAB79',
+      'MailMailFromSpf7A8C1C2A',
+    ]);
+    expect(records).toHaveLength(4 + 6);
+    template.hasResourceProperties('AWS::Route53::RecordSet', {
+      Name: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1._domainkey.example.com.',
+      Type: 'CNAME',
+      TTL: '300',
+    });
+  });
+});
+
+const retention = (retentionDays: unknown) =>
+  loadConfig(new App({ context: { portfolio: { accessLogs: { retentionDays } } } }));
 
 describe('loadConfig', () => {
   it('expires contact messages unless explicitly disabled', () => {
@@ -422,6 +865,37 @@ describe('loadConfig', () => {
     } finally {
       if (previous === undefined) delete process.env.CDK_DEFAULT_REGION;
       else process.env.CDK_DEFAULT_REGION = previous;
+    }
+  });
+
+  it('reads the access log retention from context', () => {
+    expect(loadConfig(new App()).accessLogs).toEqual({ retentionDays: 30 });
+    expect(retention(7).accessLogs).toEqual({ retentionDays: 7 });
+    for (const bad of [0, 366, 1.5, '30']) {
+      expect(() => retention(bad)).toThrow(/retentionDays/);
+    }
+  });
+
+  it('reads the CSP mode and analytics allowlists from context', () => {
+    expect(loadConfig(new App()).csp).toEqual({
+      mode: 'report-only',
+      scriptOrigins: [],
+      connectOrigins: [],
+    });
+    const csp = {
+      mode: 'enforce',
+      scriptOrigins: ['https://static.cloudflareinsights.com'],
+      connectOrigins: ['https://cloudflareinsights.com'],
+    };
+    expect(loadConfig(new App({ context: { portfolio: { csp } } })).csp).toEqual(csp);
+    for (const bad of [
+      { mode: 'off' },
+      { scriptOrigins: ['http://x'] },
+      { connectOrigins: ['http://x'] },
+      { scriptOrigins: 'https://x.example' },
+      { connectOrigins: { 0: 'https://x.example' } },
+    ]) {
+      expect(() => loadConfig(new App({ context: { portfolio: { csp: bad } } }))).toThrow(/csp/);
     }
   });
 });

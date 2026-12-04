@@ -1,0 +1,277 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import {
+  coverageProblems,
+  cspFromHeaders,
+  cspFromTemplate,
+  stackTemplatePath,
+} from './csp-coverage.mjs';
+
+const CLI = fileURLToPath(new URL('./csp-coverage.mjs', import.meta.url));
+const hash = (text) => `'sha256-${createHash('sha256').update(text, 'utf8').digest('base64')}'`;
+const THEME = '\n  theme();\n';
+const BEACON =
+  '<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon="{&quot;token&quot;:&quot;0123456789abcdef0123456789abcdef&quot;}"></script>';
+
+function dir(files) {
+  const root = mkdtempSync(join(tmpdir(), 'csp-coverage-'));
+  for (const [path, contents] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), contents);
+  }
+  return root;
+}
+
+const page = (body = '') =>
+  `<!doctype html><html><head><script>${THEME}</script>` +
+  '<script type="module" crossorigin src="/static/index-abc.js"></script>' +
+  `<script type="application/ld+json">{"@type":"Person"}</script></head><body>${body}</body></html>`;
+
+const policy = ({ hashes = [hash(THEME)], scriptOrigins = [], connectOrigins = [] } = {}) =>
+  [
+    "default-src 'none'",
+    ["script-src 'self'", ...hashes, ...scriptOrigins].join(' '),
+    "style-src 'self'",
+    "img-src 'self'",
+    "font-src 'self'",
+    ["connect-src 'self'", ...connectOrigins].join(' '),
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+  ].join('; ');
+
+const CLOUDFLARE = {
+  scriptOrigins: ['https://static.cloudflareinsights.com'],
+  connectOrigins: ['https://cloudflareinsights.com'],
+};
+
+/** A template holding one response headers policy with this config. */
+const headersTemplate = (config) => ({
+  Resources: {
+    Other: { Type: 'AWS::S3::Bucket', Properties: {} },
+    Headers: {
+      Type: 'AWS::CloudFront::ResponseHeadersPolicy',
+      Properties: { ResponseHeadersPolicyConfig: config },
+    },
+  },
+});
+
+const manifest = (artifacts) => JSON.stringify({ version: '1', artifacts });
+const stack = (file) => ({
+  type: 'aws:cloudformation:stack',
+  properties: { templateFile: file },
+});
+
+test('a build without analytics is covered by self and its hashes', () => {
+  const dist = dir({
+    'index.html': page(),
+    'about/index.html': page(),
+    'static/index-abc.js': '',
+    'static/nested/index.html': '<script>ignored()</script><p style="x">',
+  });
+  assert.deepEqual(coverageProblems(dist, policy()), []);
+});
+
+test('a build with the beacon is covered when both Cloudflare origins are allowed', () => {
+  const dist = dir({ 'index.html': page(BEACON), 'about/index.html': page(BEACON) });
+  assert.deepEqual(coverageProblems(dist, policy(CLOUDFLARE)), []);
+});
+
+test('reports an inline script whose hash is not allowed, CRLF normalized', () => {
+  const dist = dir({ 'index.html': page().replace(THEME, THEME.replace(/\n/g, '\r\n')) });
+  assert.deepEqual(coverageProblems(dist, policy()), []);
+  const changed = dir({ 'about/index.html': page().replace('theme()', 'theme(1)') });
+  // A relative dist path, as the CLI gets it, labels pages relative to the dist folder.
+  const problems = coverageProblems(relative(process.cwd(), changed), policy());
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /^about\/index\.html: inline script/);
+  assert.ok(problems[0].includes(hash(THEME.replace('theme()', 'theme(1)'))));
+});
+
+test('reports an external script whose origin is not allowed', () => {
+  const dist = dir({ 'index.html': page(BEACON) });
+  const problems = coverageProblems(dist, policy({ connectOrigins: CLOUDFLARE.connectOrigins }));
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /https:\/\/static\.cloudflareinsights\.com/);
+});
+
+test('reports an external script without a connect-src origin for its beacon', () => {
+  const dist = dir({ 'index.html': page(BEACON) });
+  const problems = coverageProblems(dist, policy({ scriptOrigins: CLOUDFLARE.scriptOrigins }));
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /connect-src/);
+});
+
+test('requires the exact Cloudflare beacon endpoint when the beacon script is present', () => {
+  const dist = dir({ 'index.html': page(BEACON) });
+  const problems = coverageProblems(
+    dist,
+    policy({ scriptOrigins: CLOUDFLARE.scriptOrigins, connectOrigins: ['https://example.com'] }),
+  );
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /connect-src/);
+  assert.ok(problems[0].includes('https://cloudflareinsights.com'), problems[0]);
+});
+
+test('the live-header path rejects a beacon build whose connect-src lacks the endpoint', () => {
+  const dist = dir({ 'index.html': page(BEACON) });
+  const live = spawnSync(process.execPath, [CLI, dist, '-'], {
+    encoding: 'utf8',
+    input:
+      'HTTP/2 200\ncontent-security-policy-report-only: ' +
+      policy({ scriptOrigins: CLOUDFLARE.scriptOrigins, connectOrigins: ['https://example.com'] }) +
+      '\n',
+  });
+  assert.equal(live.status, 1);
+  assert.equal(live.stderr.trim().split('\n').length, 1);
+  assert.match(live.stderr, /https:\/\/cloudflareinsights\.com/);
+  const covered = spawnSync(process.execPath, [CLI, dist, '-'], {
+    encoding: 'utf8',
+    input: `HTTP/2 200\ncontent-security-policy-report-only: ${policy(CLOUDFLARE)}\n`,
+  });
+  assert.equal(covered.status, 0, covered.stderr);
+});
+
+test('reports allowlists in a build without an external script', () => {
+  const dist = dir({ 'index.html': page() });
+  for (const lists of [
+    { scriptOrigins: CLOUDFLARE.scriptOrigins },
+    { connectOrigins: CLOUDFLARE.connectOrigins },
+  ]) {
+    const problems = coverageProblems(dist, policy(lists));
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /no external script/);
+  }
+});
+
+test('reports inline style attributes and style elements', () => {
+  const attr = coverageProblems(
+    dir({ 'index.html': page('<div style="aspect-ratio:1">') }),
+    policy(),
+  );
+  assert.equal(attr.length, 1);
+  assert.match(attr[0], /style/);
+  const element = coverageProblems(dir({ 'index.html': page('<style>p{}</style>') }), policy());
+  assert.equal(element.length, 1);
+  assert.match(element[0], /style/);
+});
+
+test('reports unsafe keywords anywhere in the policy', () => {
+  const dist = dir({ 'index.html': page() });
+  for (const keyword of [
+    "'unsafe-inline'",
+    "'unsafe-eval'",
+    "'unsafe-hashes'",
+    "'strict-dynamic'",
+  ]) {
+    const problems = coverageProblems(dist, policy() + `; style-src-attr ${keyword}`);
+    assert.ok(
+      problems.some((p) => p.includes(keyword)),
+      keyword,
+    );
+  }
+});
+
+test('reads the Report-Only custom header or the enforcing header from a template', () => {
+  assert.equal(
+    cspFromTemplate(
+      headersTemplate({
+        CustomHeadersConfig: {
+          Items: [{ Header: 'Content-Security-Policy-Report-Only', Value: 'a', Override: true }],
+        },
+        SecurityHeadersConfig: {},
+      }),
+    ),
+    'a',
+  );
+  assert.equal(
+    cspFromTemplate(
+      headersTemplate({
+        SecurityHeadersConfig: {
+          ContentSecurityPolicy: { ContentSecurityPolicy: 'b', Override: true },
+        },
+      }),
+    ),
+    'b',
+  );
+  assert.throws(() => cspFromTemplate(headersTemplate({ SecurityHeadersConfig: {} })), /CSP/);
+  assert.throws(() => cspFromTemplate({ Resources: {} }), /ResponseHeadersPolicy/);
+});
+
+test('reads either CSP header from raw response headers, case-insensitively', () => {
+  assert.equal(
+    cspFromHeaders('HTTP/2 200\r\ncontent-type: text/html\r\nContent-Security-Policy: a b\r\n\r\n'),
+    'a b',
+  );
+  assert.equal(cspFromHeaders('HTTP/2 200\ncontent-security-policy-report-only:  c d \n'), 'c d');
+  assert.throws(
+    () => cspFromHeaders('HTTP/2 200\ncontent-type: text/html\n'),
+    /Content-Security-Policy/,
+  );
+});
+
+test('finds the one stack template the manifest names', () => {
+  const assembly = dir({
+    'manifest.json': manifest({
+      PortfolioStack: stack('PortfolioStack.template.json'),
+      Assets: { type: 'cdk:asset-manifest', properties: { file: 'x.assets.json' } },
+    }),
+    'PortfolioStack.template.json': '{}',
+    'PortfolioSecurityValidationStack.template.json': '{}',
+  });
+  assert.equal(stackTemplatePath(assembly), join(assembly, 'PortfolioStack.template.json'));
+  assert.throws(() => stackTemplatePath(dir({ 'manifest.json': manifest({}) })), /exactly one/);
+  assert.throws(
+    () =>
+      stackTemplatePath(
+        dir({ 'manifest.json': manifest({ A: stack('a.json'), B: stack('b.json') }) }),
+      ),
+    /exactly one/,
+  );
+});
+
+test('the CLI exits 0 when covered and 1 with one line per problem', () => {
+  const dist = dir({ 'index.html': page() });
+  const template = {
+    Resources: {
+      Headers: {
+        Type: 'AWS::CloudFront::ResponseHeadersPolicy',
+        Properties: {
+          ResponseHeadersPolicyConfig: {
+            SecurityHeadersConfig: {
+              ContentSecurityPolicy: { ContentSecurityPolicy: policy(), Override: true },
+            },
+          },
+        },
+      },
+    },
+  };
+  const assembly = dir({
+    'manifest.json': JSON.stringify({
+      artifacts: {
+        S: { type: 'aws:cloudformation:stack', properties: { templateFile: 'S.template.json' } },
+      },
+    }),
+    'S.template.json': JSON.stringify(template),
+  });
+  const covered = spawnSync(process.execPath, [CLI, dist, assembly], { encoding: 'utf8' });
+  assert.equal(covered.status, 0, covered.stderr);
+  const printed = spawnSync(process.execPath, [CLI, dist, assembly, '--print'], {
+    encoding: 'utf8',
+  });
+  assert.equal(printed.stdout.trim(), policy());
+  const live = spawnSync(process.execPath, [CLI, dist, '-'], {
+    encoding: 'utf8',
+    input: `HTTP/2 200\ncontent-security-policy-report-only: ${policy({ hashes: [] })}\n`,
+  });
+  assert.equal(live.status, 1);
+  assert.equal(live.stderr.trim().split('\n').length, 1);
+  assert.match(live.stderr, /inline script/);
+});

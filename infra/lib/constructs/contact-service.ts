@@ -7,14 +7,18 @@ import {
   RemovalPolicy,
   Stack,
 } from 'aws-cdk-lib';
+import type { Metric } from 'aws-cdk-lib/aws-cloudwatch';
 import { PolicyStatement } from 'aws-cdk-lib/aws-iam';
 import { Architecture, Code, Function, Runtime } from 'aws-cdk-lib/aws-lambda';
-import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
+import { FilterPattern, LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
 import { BlockPublicAccess, Bucket, BucketEncryption, ObjectOwnership } from 'aws-cdk-lib/aws-s3';
 import {
+  CloudWatchDimensionSource,
   ConfigurationSet,
   ConfigurationSetTlsPolicy,
   EmailIdentity,
+  EmailSendingEvent,
+  EventDestination,
   Identity,
 } from 'aws-cdk-lib/aws-ses';
 import { Construct } from 'constructs';
@@ -34,10 +38,13 @@ export interface ContactServiceProps {
 export class ContactService extends Construct {
   readonly fn: Function;
   readonly messagesBucket: Bucket;
+  readonly ownerEmail: string;
+  readonly mailConfigurationSetName: string;
+  readonly ownerNotificationFailures: Metric;
 
   constructor(scope: Construct, id: string, props: ContactServiceProps) {
     super(scope, id);
-    const { region, account } = Stack.of(this);
+    const { region, account, stackName } = Stack.of(this);
 
     // Private message archive. Only the Lambda (write-only) and your own IAM principals can access it.
     this.messagesBucket = new Bucket(this, 'MessagesBucket', {
@@ -79,13 +86,41 @@ export class ContactService extends Construct {
       (identity.node.defaultChild as CfnResource).cfnOptions.condition = condition;
       return email;
     };
-    const ownerEmail = mailbox('Owner');
+    this.ownerEmail = mailbox('Owner');
     const senderEmail = mailbox('Sender');
 
     // The toolkit's execution policy and workload boundary allow exactly this name.
+    this.mailConfigurationSetName = `${stackName}-contact-mail`;
     const mailConfig = new ConfigurationSet(this, 'MailConfigurationSet', {
-      configurationSetName: `${Stack.of(this).stackName}-contact-mail`,
+      configurationSetName: this.mailConfigurationSetName,
       tlsPolicy: ConfigurationSetTlsPolicy.REQUIRE,
+    });
+    mailConfig.addEventDestination('Metrics', {
+      configurationSetEventDestinationName: `${stackName}-mail-metrics`,
+      destination: EventDestination.cloudWatchDimensions([
+        {
+          name: 'ses:configuration-set',
+          source: CloudWatchDimensionSource.MESSAGE_TAG,
+          defaultValue: this.mailConfigurationSetName,
+        },
+      ]),
+      events: [EmailSendingEvent.SEND, EmailSendingEvent.BOUNCE, EmailSendingEvent.COMPLAINT],
+    });
+
+    const logGroup = new LogGroup(this, 'Logs', {
+      retention: RetentionDays.ONE_MONTH,
+      removalPolicy: RemovalPolicy.DESTROY,
+    });
+    // The contact handler catches SES sending errors and still returns a successful response.
+    const failureFilter = logGroup.addMetricFilter('OwnerNotificationFailures', {
+      filterName: `${stackName}-owner-notification-failures`,
+      filterPattern: FilterPattern.literal('"Owner notification failed"'),
+      metricNamespace: `Portfolio/${stackName}`,
+      metricName: 'OwnerNotificationFailures',
+    });
+    this.ownerNotificationFailures = failureFilter.metric({
+      statistic: 'Sum',
+      period: Duration.minutes(5),
     });
 
     this.fn = new Function(this, 'Function', {
@@ -98,14 +133,11 @@ export class ContactService extends Construct {
       memorySize: 512,
       timeout: Duration.seconds(10),
       reservedConcurrentExecutions: props.reservedConcurrency,
-      logGroup: new LogGroup(this, 'Logs', {
-        retention: RetentionDays.ONE_MONTH,
-        removalPolicy: RemovalPolicy.DESTROY,
-      }),
+      logGroup,
       environment: {
         NODE_ENV: 'production',
         MESSAGES_BUCKET: this.messagesBucket.bucketName,
-        OWNER_EMAIL: ownerEmail,
+        OWNER_EMAIL: this.ownerEmail,
         SENDER_EMAIL: senderEmail,
         SES_CONFIGURATION_SET: mailConfig.configurationSetName,
       },
@@ -123,7 +155,7 @@ export class ContactService extends Construct {
         ],
         conditions: {
           StringEquals: { 'ses:FromAddress': senderEmail },
-          'ForAllValues:StringEquals': { 'ses:Recipients': ownerEmail },
+          'ForAllValues:StringEquals': { 'ses:Recipients': this.ownerEmail },
           Null: { 'ses:Recipients': 'false' },
         },
       }),

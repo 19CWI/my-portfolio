@@ -12,24 +12,25 @@ launch content and post-launch operations.
 
 ### P0 — Finish the security release
 
-1. 🔜 **Deploy the contact Lambda fix and verify delivery.** The first release crashed on startup
-   (Node.js 24 rejects callback-style handlers), so the contact form returns 502 until the update
-   with the fix is executed. Then confirm one synthetic submission yields one owner email.
-2. 🔜 **Delete the leftover old site bucket** `portfoliostack-sitesitebucket7ca177d5-hlj08wnax3vj`
-   (from the deleted stack; holds only the old public pages).
-3. 📋 **Close out the review.** Check each finding against its tests and live evidence (WAF limits
-   and rule priority under load, unsigned origin rejection, lifecycle rules). Record the deployed
-   commit and change-set ARNs, and update the plan checkboxes.
+1. ✅ **Contact Lambda fix deployed and delivery verified.** One synthetic submission produced exactly one owner email.
+2. ✅ **Removed the retained old site bucket** `portfoliostack-sitesitebucket7ca177d5-hlj08wnax3vj`.
+   The account inventory shows zero matches and the public homepage still returns HTTP 200.
+3. 📋 **Close out the review.** The [release evidence](docs/superpowers/plans/2026-12-01-security-audit-remediation.md#close-out-evidence-2026-12-02)
+   records the deployed commit and change sets. WAF behavior under load and unsigned-origin
+   rejection still need observations attributable to the deployment.
 
 ### P1 — Launch
 
-4. 🔜 **Media.** Headshot, résumé PDF and screenshots in `assets/`, listed in `assets/publish.json`.
-   Review `pnpm assets:sync --dry-run` output before the first sync. _The About page and résumé
-   download have no media until then._
+4. ✅ **Media.** Headshot, résumé PDF and share card published from `assets/` through
+   `assets/publish.json`. Released 2026-12-03 (<pre-purge commit>).
 5. 📋 **Manual screen-reader pass and in-browser contrast measurement.**
-6. 📋 **SES production access + domain identity** (DKIM/SPF/DMARC). Owner-only notifications work
-   from the sandbox because both addresses are verified, so this only matters for a future visitor
-   acknowledgement.
+6. ✅ **SES domain identity (DKIM/SPF/DMARC) in the stack; production access deferred.** The
+   console-made domain identity was imported into `PortfolioStack` (DKIM tokens and verification
+   unchanged), and its three DKIM CNAMEs, MAIL FROM MX and SPF TXT and DMARC TXT were recreated in the
+   stack with identical values. Released 2026-12-03 (<pre-purge commit>); the sender was already the domain's
+   `noreply` address. [Plan](docs/superpowers/plans/2026-12-02-ses-domain-identity.md). Production
+   access waits for the Phase 3 visitor acknowledgement: owner-only notifications work from the
+   sandbox.
 
 ### P2 — Before making the repository public
 
@@ -54,38 +55,68 @@ launch content and post-launch operations.
      `environment:prod` and that workflow file (`job_workflow_ref`). This deliberately relaxes H-01's
      "no GitHub principal can deploy" rule, which only made sense without environment protection.
    - **Known coupling:** a new page route still needs an infra deploy, because the CloudFront
-     routing function gets its route list from `frontend/dist` at synth time.
+     routing function gets its route list from `frontend/dist` at synth time. The same goes for the
+     CSP (#14): changing the inline theme script, adding an inline script, or adding or removing the
+     analytics beacon changes the header. Frontend CD must run
+     `curl -sI <site> | node scripts/csp-coverage.mjs frontend/dist -` before uploading and stop if
+     the live header doesn't cover the new build. The frontend pipeline also needs
+     `VITE_CF_ANALYTICS_TOKEN`.
    - **Approaches considered:** one CDK stack per component (everything stays in CloudFormation,
      but slow frontend deploys and another stack recreation), and one change-detecting pipeline that
      deploys the whole stack (simplest, but not split CI/CD).
 
 ### P3 — Post-launch operations and hardening
 
-10. 📋 **Alarms → SNS email:** Lambda errors, CloudFront 5xx rate, WAF block spikes, SES bounces and
-    complaints. _The 502 above went unnoticed until a manual smoke test._
-11. 📋 **Narrow the toolkit's wildcard resource IDs.** `PortfolioToolkit` was created with `*` for the
-    distribution, OAC, origin request policy and certificate IDs because the stack didn't exist yet.
-    Redeploy it with the real IDs so the execution role can't touch other CloudFront resources.
-12. 📋 **Upgrade the custom CDK bootstrap template.** `PortfolioToolkit` publishes bootstrap version 6,
-    the minimum the release needs, so the CDK CLI warns that the bootstrap is outdated (< 21). Compare
-    it with the current standard bootstrap template, adopt the relevant changes without giving up the
-    prepare/execute split or the scoped execution policy, then publish the matching version.
-13. 📋 **Remove the origin migration code.** The `legacy` and `cutover` stages, `ServicesApi`, the
-    `origin-stage` workflow input and the `LegacyHttpApiId` permissions only existed to migrate the
-    deleted stack.
-14. 📋 **Content-Security-Policy** response header tuned for the app (the site has managed security
-    headers only).
+10. ✅ **Alarms → SNS email:** Lambda errors and throttles, owner notification failures, CloudFront
+    5xx rate, WAF block spikes, and SES bounces and complaints. Deployed and verified on 2026-12-03.
+11. ✅ **Narrow the toolkit's wildcard resource IDs.** R1 set and verified all five production
+    IDs. R2 installed the guard against restoring wildcards. [Rollout evidence](docs/superpowers/plans/2026-12-02-toolkit-hardening.md#rollout-evidence-2026-12-03).
+12. ✅ **Upgrade the custom CDK bootstrap template.** Production reports version 34. The prepare
+    and execute roles and the file-publishing trust checks passed.
+13. ✅ **Remove the origin migration code.** Removed the `legacy` and `cutover` stages, the
+    `origin-stage` workflow input, and the `LegacyHttpApiId` parameter and permissions. The
+    production probe found no application stack changes.
+14. 🔜 **Content-Security-Policy** response header tuned for the app
+    ([plan](docs/superpowers/plans/2026-12-02-csp-and-access-logs.md)). A build-derived CSP is live in
+    Report-Only since 2026-12-04 (<pre-purge commit>), with the other security headers kept. The follow-up
+    (<pre-purge commit>, Zod `jitless`) is live and the browser reports no violations. Next: enforce (Part C)
+    on or after 2026-12-11, after a clean 7-day soak.
 15. 📋 **Keep pinned dependencies current.** Dependabot or Renovate for the SHA-pinned actions and npm,
     so the pins don't go stale.
-16. 📋 **Make `pnpm check` work locally without settings.** `synth` fails locally unless
-    `HOSTED_ZONE_ID` is set (CI sets a fixture). Also tidy the conflicting `messageExpiration` comment
-    in `infra/lib/config.ts`.
-17. 📋 **Review and enable recommended CDK feature flags** (82 are unconfigured, per `cdk flags`).
-18. 📋 **CloudFront standard logs** → S3 with lifecycle (no contact bodies); privacy-friendly analytics
-    (Plausible/Umami).
-19. 📋 **Social share image** (`og:image`, `summary_large_image`).
-20. 📋 **Image pipeline:** responsive `srcset`, WebP/AVIF variants generated by `assets:sync`.
+16. ✅ **Make `pnpm check` work locally without settings.** `pnpm check` runs the check-only
+    `synth:check` (fixture zone and account, `infra/cdk.check.out`, a template marker that releases
+    refuse); `pnpm synth` stays strict and the release workflow packages it. The `messageExpiration`
+    comment in `infra/lib/config.ts` is tidied.
+17. ✅ **Review and enable recommended CDK feature flags.** All 86 recommended flags are decided in
+    `infra/test/flag-decisions.ts` (84 adopted, 2 rejected), and a newly recommended flag fails
+    `pnpm check` until it's decided. Released 2026-12-03 (<pre-purge commit>); the partition-literal template is
+    live with no resource updates.
+18. ✅ **CloudFront standard logs** → S3 with lifecycle (no contact bodies); privacy-friendly analytics
+    (Cloudflare Web Analytics, script only: no database, no Cloudflare proxy). Released 2026-12-04
+    (<pre-purge commit>): standard logging v2 with no IP, user agent, cookie, referrer or query fields, 30-day
+    expiry, verified by local screening; the beacon on every page except Contact.
+19. ✅ **Social share image** (`og:image`, `summary_large_image`). Released 2026-12-03 (<pre-purge commit>).
+20. ✅ **Image pipeline:** responsive `srcset`, WebP/AVIF variants generated by `assets:sync`.
+    Released 2026-12-03 (<pre-purge commit>).
 21. 📋 **Lighthouse CI budget** in PR checks.
+22. 📋 **Cloudflare reverse proxy, managed with Terraform.** Put Cloudflare's free firewall and DDoS
+    protection in front of CloudFront, with the Cloudflare configuration in Terraform (Cloudflare
+    provider, reviewed plan before apply). Builds on #18: the script-only analytics keeps working
+    when proxied. To settle in its plan:
+    - **DNS:** the free plan proxies only with Cloudflare as the nameserver, so Route 53 stops being
+      authoritative. The records the stack owns today (site aliases, certificate validation, the
+      SES DKIM/MAIL FROM/DMARC records from #6) move to Terraform, and the stack's copies are
+      retired without deleting the live SES identity.
+    - **Origin:** CloudFront stays the origin with its certificate and custom domain. Only Cloudflare
+      should reach it (for example a secret origin header checked by AWS WAF), and TLS is Full (strict).
+    - **Client IPs:** CloudFront would see Cloudflare's addresses, so the per-IP AWS WAF rate limit
+      must key on `CF-Connecting-IP` (or move to Cloudflare), and the alarms' WAF metrics change.
+    - **Caching and headers:** one cache owner (bypass or respect origin headers), purge on release,
+      and the CSP and security headers still come from CloudFront.
+    - **Analytics:** keep the manual snippet and leave Cloudflare's automatic injection off, so
+      visits aren't counted twice.
+    - **Terraform state and credentials:** remote state, a scoped Cloudflare API token, and where
+      plan/apply run in the release flow.
 
 Phase 3 ideas below stay unranked until they're needed.
 
@@ -133,10 +164,11 @@ The initial scaffold in this repository.
 - ✅ Optional custom domain (Route 53 + DNS-validated ACM + alias records), off by default
 - ✅ Separate AWS operator prepare and execute roles, with CDK assertion tests
 
-## Phase 1 — Content & polish 🔜 (code complete and deployed; awaiting media)
+## Phase 1 — Content & polish 🔜 (code complete and deployed)
 
 - ✅ Real content from the résumé (`frontend/src/content/*`): summary, skills, 5 roles, education, 3 projects, interests
-- 🔜 Add headshot, résumé PDF and screenshots to `assets/` + `assets/publish.json`; run `pnpm assets:sync` (#4); add GitHub link + repo link once public (#8)
+- ✅ Headshot, résumé PDF and share card in `assets/` + `assets/publish.json`, published with `pnpm assets:sync` (#4, released 2026-12-03)
+- 📋 Add GitHub link + repo link once public (#8)
 - ✅ First release through the AWS operator toolkit (see README → AWS releases)
 - ✅ Visual design pass: clean minimal, slate + teal accent tokens, self-hosted Inter variable font
 - ✅ Responsive navigation: mobile menu disclosure (Escape, focus return, closes on navigation)
@@ -147,7 +179,7 @@ The initial scaffold in this repository.
 - ✅ Automated axe checks on every route (light + dark) + focus management on route change
 - 📋 Manual screen-reader pass and in-browser contrast measurement (#5)
 
-## Phase 1.5 — Security audit remediation 🔜 (merged and deployed 2026-12-01; close-out pending)
+## Phase 1.5 — Security audit remediation 🔜 (deployed; live close-out evidence pending)
 
 Findings from the [2026-11-30 differential review](docs/security-audits/PORTFOLIO_DIFFERENTIAL_REVIEW_2026-11-30.md).
 A finding closes after its live evidence is recorded (#3).
@@ -158,8 +190,10 @@ A finding closes after its live evidence is recorded (#3).
 - ✅ M-01 — Visitor auto-reply removed; SES sends restricted to the owner. The old Lambda was
   deleted with its stack.
 - ✅ M-02 — Contact form disabled until hydration, explicit POST, `<noscript>` hint
-- 🔜 M-03 — WAF per-IP (10/min) + aggregate (60/min) limits; IAM-signed Lambda function URL origin;
-  no public HTTP API. Deployed; unsigned origin requests return 403. Contact delivery waits on #1.
+- 🔜 M-03 — Verified live WAF configuration and rule order (per-IP 10/min, aggregate 60/min),
+  an IAM-authenticated Lambda URL with CloudFront signing, and the absence of a stack-managed
+  HTTP API. Contact delivery is verified. WAF behavior under load and unsigned-origin rejection
+  remain unverified for this deployment.
 - ✅ L-01 — IP/user agent no longer stored; messages expire after 180 days (noncurrent after 7)
 - ✅ L-02 — Dev media server contained to its canonical root (symlinks/junctions rejected)
 - ✅ L-03 — Asset publishing from an explicit manifest, no symlink following, prune opt-in
@@ -168,21 +202,22 @@ A finding closes after its live evidence is recorded (#3).
 ## Phase 2 — Production readiness 📋
 
 - ✅ Custom domain `iwamototech.ca` (Route 53 zone, DNS-validated certificate, alias records)
-- 📋 SES production access + domain identity (DKIM/SPF/DMARC) (#6)
+- ✅ SES domain identity (DKIM/SPF/DMARC) in the stack (#6), released 2026-12-03; production access deferred
 - ✅ Per-IP and aggregate AWS WAF rate limits; public HTTP API retired
 - 📋 Bot protection upgrade if spam appears (Cloudflare Turnstile)
-- 📋 CloudFront standard logs → S3 with lifecycle; privacy-friendly analytics (Plausible/Umami) (#18)
-- 📋 Alarms: Lambda errors, 5xx rate, WAF blocks, SES bounces/complaints → SNS email (#10)
+- ✅ CloudFront standard logs → S3 with lifecycle; privacy-friendly analytics (Cloudflare Web Analytics) (#18), released 2026-12-04
+- 📋 Cloudflare reverse proxy (firewall, DDoS protection) with its DNS and settings in Terraform (#22)
+- ✅ Alarms: Lambda errors and throttles, owner notification failures, 5xx rate, WAF blocks, SES bounces/complaints → SNS email (#10)
 - ✅ SEO: per-page meta + Open Graph/Twitter tags, Person JSON-LD, build-time prerendering of every route, CloudFront routing for prerendered pages
 - ✅ `VITE_SITE_URL` repository variable → canonical links, absolute `og:url`, `sitemap.xml`
-- 📋 Social share image (`og:image`) (#19)
-- 📋 Image pipeline: responsive `srcset`, WebP/AVIF variants generated by `assets:sync` (#20)
+- ✅ Social share image (`og:image`) (#19), released 2026-12-03
+- ✅ Image pipeline: responsive `srcset`, WebP/AVIF variants generated by `assets:sync` (#20), released 2026-12-03
 - 📋 Lighthouse CI budget in PR checks (#21)
 - ✅ Dark/light theme: follows system, header toggle, persisted, no flash (inline head script)
-- 📋 Content-Security-Policy response header tuned for the app (#14)
-- 📋 Review and enable recommended CDK feature flags (`cdk flags`) (#17)
+- 🔜 Content-Security-Policy response header tuned for the app (#14), live in Report-Only since 2026-12-04; enforce after Part C
+- ✅ Review and enable recommended CDK feature flags (`cdk flags`) (#17), released 2026-12-03
 - 📋 Dependabot/Renovate for SHA-pinned actions and npm dependencies (#15)
-- 📋 Narrow the toolkit's wildcard resource IDs; upgrade the custom bootstrap template (#11, #12)
+- ✅ Production toolkit IDs narrowed, wildcard guard enabled, and bootstrap upgraded to version 34 (#11, #12)
 - 📋 Pre-publication history review, then secret scanning, push protection and a `main` ruleset (#7, #8)
 - 📋 Per-component CI/CD: path-filtered CI, frontend → S3, backend → Lambda versions and alias, infra → guarded change sets (#9)
 

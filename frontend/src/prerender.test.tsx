@@ -6,7 +6,7 @@ import { createBrowserRouter, type DataRouter } from 'react-router';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { pageSeo } from './content/seo';
 import { site } from './content/site';
-import { prerenderPaths, render, splitHead } from './entry-server';
+import { prerenderPage, prerenderPaths, render, splitHead } from './entry-server';
 import { THEME_STORAGE_KEY } from './lib/theme';
 import { mount } from './mount';
 import { routes } from './router';
@@ -75,8 +75,39 @@ describe('prerendering', () => {
       'content',
       seo.description,
     );
+    expect(document.head.querySelector('meta[name="author"]')).toHaveAttribute(
+      'content',
+      site.name,
+    );
     // Body markup only: no head tags left inside #root.
     expect(container.querySelector('title, meta')).toBeNull();
+  });
+
+  // style-src has no 'unsafe-inline': a prerendered style attribute would be blocked by the CSP.
+  it.each(prerenderPaths)('%s has no inline style attributes', async (path) => {
+    const { container } = await prerenderInto(path);
+    expect(container.querySelectorAll('[style]')).toHaveLength(0);
+  });
+
+  // Page copy is ASCII-only ("resume", not the accented spelling). Accented Latin letters decompose
+  // (NFD) into a base letter plus a combining mark, so this covers text, attributes, head tags and
+  // JSON-LD in one check.
+  it.each([...prerenderPaths, '/does-not-exist'])(
+    '%s has no accented letters in its rendered copy',
+    async (path) => {
+      const { html } = await render(path);
+      expect(html.normalize('NFD')).not.toMatch(/[\u0300-\u036f]/);
+    },
+  );
+
+  it('preloads the headshot as AVIF, not the original', async () => {
+    await prerenderInto('/about');
+    const preloads = Array.from(
+      document.head.querySelectorAll('link[rel="preload"][as="image"]'),
+      (link) => link.getAttribute('imagesrcset') ?? '',
+    );
+    expect(preloads.some((srcset) => srcset.includes('.w480.avif 480w'))).toBe(true);
+    expect(document.querySelector('link[href="/assets/images/headshot.jpg"]')).toBeNull();
   });
 
   it('puts Person JSON-LD on /about only', async () => {
@@ -170,5 +201,74 @@ describe('prerendering', () => {
     const { consoleError } = await hydrate('/does-not-exist', container);
     expect(container.querySelector('h1')?.textContent).toBe('Page not found');
     expect(consoleError).not.toHaveBeenCalled();
+  });
+});
+
+describe('prerendered pages and the analytics beacon', () => {
+  // dist/index.html as `vite build` writes it with a made-up VITE_CF_ANALYTICS_TOKEN.
+  const BEACON =
+    '<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon="{&quot;token&quot;:&quot;0123456789abcdef0123456789abcdef&quot;}"></script>';
+  const shell = [
+    '<!doctype html>',
+    '<html lang="en">',
+    '  <head>',
+    '    <meta charset="UTF-8" />',
+    '    <meta name="description" content="Shell description" />',
+    '    <title>Shell</title>',
+    '    <script type="module" crossorigin src="/static/index-abc.js"></script>',
+    '  </head>',
+    '  <body>',
+    '    <div id="root"></div>',
+    `    ${BEACON}`,
+    '  </body>',
+    '</html>',
+    '',
+  ].join('\n');
+
+  it('writes the contact page without the beacon and every other page with it', async () => {
+    expect(shell).toContain(BEACON);
+    const pages = await Promise.all(
+      prerenderPaths.map(async (path) => [path, await prerenderPage(shell, path)] as const),
+    );
+    // Beacon tags per page: one everywhere but the contact page, which keeps its app script.
+    expect(
+      Object.fromEntries(pages.map(([path, page]) => [path, page.split(BEACON).length - 1])),
+    ).toEqual({
+      '/about': 1,
+      '/experience': 1,
+      '/projects': 1,
+      '/contact': 0,
+    });
+    const contact = pages.find(([path]) => path === '/contact')?.[1] ?? '';
+    expect(contact).not.toContain('cloudflareinsights');
+    expect(contact).toContain('/static/index-abc.js');
+    expect(contact).toContain('<div id="root"><');
+  });
+
+  it('fails the contact page if anything from the analytics vendor is left', async () => {
+    const extra = shell.replace(
+      '</head>',
+      '<link rel="preconnect" href="https://cloudflareinsights.com" />\n  </head>',
+    );
+    await expect(prerenderPage(extra, '/contact')).rejects.toThrow(/cloudflareinsights/);
+    await expect(prerenderPage(extra, '/about')).resolves.toContain(BEACON);
+  });
+
+  it('rejects a template whose beacon could run before the app boots', async () => {
+    const appScript =
+      '    <script type="module" crossorigin src="/static/index-abc.js"></script>\n';
+    const misordered = shell.replace(appScript, '').replace('  </body>', `${appScript}  </body>`);
+    await expect(prerenderPage(misordered, '/about')).rejects.toThrow(/after the beacon/);
+    const asyncBeacon = shell.replace(
+      BEACON,
+      BEACON.replace('type="module" ', 'type="module" async '),
+    );
+    await expect(prerenderPage(asyncBeacon, '/about')).rejects.toThrow(/async/);
+  });
+
+  it('rejects a template without the shell placeholders', async () => {
+    await expect(
+      prerenderPage(shell.replace('<div id="root"></div>', ''), '/about'),
+    ).rejects.toThrow(/root/);
   });
 });

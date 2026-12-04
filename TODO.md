@@ -1,10 +1,6 @@
 What you need to do
 
-1. Finish the contact Lambda fix release: prepare and execute the update, then confirm one test
-   submission produces one owner email. See the [AWS release checklist](README.md#aws-releases).
-2. Delete the leftover site bucket from the old stack,
-   `portfoliostack-sitesitebucket7ca177d5-hlj08wnax3vj`.
-3. Put approved public media in `assets/`, list it in `assets/publish.json`, then preview the update
-   with `pnpm assets:sync --dry-run`.
+1. Finish [security review verification](docs/superpowers/plans/2026-12-01-security-audit-remediation.md#close-out-evidence-2026-12-02)
+   with attributable WAF and signed-origin behavior evidence.
 
 See [ROADMAP.md](ROADMAP.md) for everything after that.
