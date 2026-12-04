@@ -4,7 +4,7 @@
 
 **Goal:** Serve a Content-Security-Policy tuned for the site (roadmap #14), store privacy-minimal CloudFront access logs in S3 with a lifecycle, and add cookie-free analytics (roadmap #18). The CSP rolls out in Report-Only first and is enforced only after a stop/go gate.
 
-**Architecture:** The CSP is derived from the build at synth time, the same way the routing function already reads its route list from `frontend/dist`. `infra/lib/csp.ts` hashes every inline executable `<script>` in `frontend/dist/**/*.html` (today only the theme bootstrap). It then builds a CSP that allows `'self'`, those hashes and an explicit analytics origin allowlist from `cdk.json`. A new `SecurityHeaders` construct replaces the managed `SecurityHeadersPolicy` on all four behaviors with a custom response headers policy. That policy keeps the managed headers and adds the CSP, as `Content-Security-Policy-Report-Only` or `Content-Security-Policy` depending on `portfolio.csp.mode`. A new `SiteAccessLogs` construct enables CloudFront standard logging **v2** (CloudWatch vended log delivery, no ACLs). Logs go to a private, unversioned, expiring S3 bucket, with an explicit field list that leaves out IP addresses, cookies, query strings, user agents and referrers. An independent post-synth check (`scripts/csp-coverage.mjs`) re-hashes the built HTML and fails `pnpm check` if any inline script hash, external script origin or inline style is not allowed by the synthesized header. Analytics is one external `<script defer>` tag injected at build time from repository variables (Umami Cloud recommended).
+**Architecture:** The CSP is derived from the build at synth time, the same way the routing function already reads its route list from `frontend/dist`. `infra/lib/csp.ts` hashes every inline executable `<script>` in `frontend/dist/**/*.html` (today only the theme bootstrap). It then builds a CSP that allows `'self'`, those hashes and, only when the build contains the analytics tag, the explicit script and connect allowlists from `cdk.json` (two lists, because Cloudflare's beacon script and its beacon endpoint use different origins). A new `SecurityHeaders` construct replaces the managed `SecurityHeadersPolicy` on all four behaviors with a custom response headers policy. That policy keeps the managed headers and adds the CSP, as `Content-Security-Policy-Report-Only` or `Content-Security-Policy` depending on `portfolio.csp.mode`. A new `SiteAccessLogs` construct enables CloudFront standard logging **v2** (CloudWatch vended log delivery, no ACLs). Logs go to a private, unversioned, expiring S3 bucket, with an explicit field list that leaves out IP addresses, cookies, query strings, user agents and referrers. An independent post-synth check (`scripts/csp-coverage.mjs`) re-hashes the built HTML and fails `pnpm check` if any inline script hash, external script origin or inline style is not allowed by the synthesized header. Analytics is Cloudflare Web Analytics (Decision 1): one external `<script type="module">` beacon tag injected into production builds from a repository variable holding the public site token. New execution-role grants live in a new managed toolkit policy, and the new response headers policy ID follows toolkit-hardening's R2 narrowing pattern.
 
 **Tech Stack:** AWS CDK `aws-cdk-lib` 2.278 (`aws-cloudfront` `ResponseHeadersPolicy`, `aws-logs` `CfnDeliverySource`/`CfnDeliveryDestination`/`CfnDelivery`, `aws-s3`), Vite 8 (`transformIndexHtml`, `preview.headers`), React 19, Vitest, `node:test`, and hand-written CloudFormation for the toolkit.
 
@@ -12,17 +12,17 @@
 
 ## Open questions (operator decides; recommendation first)
 
-Answer these before Task 2 (Q1, Q7), Task 6 (Q2, Q3) and Part C (Q4, Q5). The plan is written for the recommended answers. Steps that change with another answer are marked **(Q<n>)**.
+All answered on 2026-12-04; see Decisions below. Q1 and Q7 are resolved by Decisions 1 and 2 (the rows keep the original analysis for the record); the others took the recommendation.
 
-| #   | Question                          | Recommendation                                                                                                                                                                                                                                                                                                                                                                                                         | Alternatives                                                                                                                                                                                                                                                                                                                                                     |
-| --- | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Q1  | Analytics provider                | **Umami Cloud, Hobby plan.** $0/month, 100K events/month, 6-month retention, 1 website (umami.is/pricing, checked 2026-12-02). Cookie-free. The tracker is **one** external `<script defer src … data-website-id>` with no inline init, so the CSP needs only its origin. By default it sends to the host it was loaded from (docs.umami.is › Tracker configuration). Supports `data-domains` and `data-do-not-track`. | **Plausible Cloud Starter:** $9/month for 10k pageviews, 30-day trial, EU-hosted, cookie-free. Its current snippet must be read from the dashboard: if it includes an inline init script, that script needs a hash too, and Task 2's attributes change. **Self-hosted Umami:** a server and Postgres to run and patch, which costs more than the site. Rejected. |
-| Q2  | Access log retention              | **30 days**, current objects only (the bucket is unversioned, so expiry is final). That's enough to investigate an incident or a 5xx spike. Trends come from analytics, not logs.                                                                                                                                                                                                                                      | 90 days (a quarter of history), or 7 days (minimum useful).                                                                                                                                                                                                                                                                                                      |
-| Q3  | Log fields: IP addresses          | **No IP fields at all** (`c-ip`, `x-forwarded-for`, `c-port`, `asn` excluded). Also excluded: `cs(Cookie)`, `cs(User-Agent)`, `cs(Referer)`, `cs-uri-query`, `cs(Host)`, `viewer-*-log-data`. This matches L-01's posture (no IP or user agent stored). WAF rate limiting doesn't need logs. Keep `c-country` (coarse, derived at the edge).                                                                           | Keep `c-ip` with 14-day retention for abuse investigation. Since IPs are personal data, that needs a privacy-notice line and a shorter Q2.                                                                                                                                                                                                                       |
-| Q4  | CSP violation reporting endpoint  | **None.** In Report-Only, browsers still log every violation to the console. The site is small and static, and the gate (Part C) uses operator browser checks on every route. A `report-uri`/`report-to` endpoint would mean a new public, unauthenticated write endpoint (Lambda + WAF + storage of visitor-supplied data), which adds the kind of data L-01 removed.                                                 | A `/api/csp-report` Lambda behind the existing WAF limits, or a hosted collector (report-uri.com, Sentry). Either is a separate plan.                                                                                                                                                                                                                            |
-| Q5  | Report-Only soak before enforcing | **7 days** in Report-Only, plus the Part B browser checks with zero violations.                                                                                                                                                                                                                                                                                                                                        | Enforce straight after the browser checks (the site has no third-party content besides analytics).                                                                                                                                                                                                                                                               |
-| Q6  | Privacy notice                    | Add one sentence to the site later (footer or Contact page): "Cookie-free analytics (Umami). Server logs keep no IP addresses and expire after 30 days." Out of scope here; track it with #19-#21 content work.                                                                                                                                                                                                        | None, since nothing identifying is stored.                                                                                                                                                                                                                                                                                                                       |
-| Q7  | Umami Cloud data region           | EU if the signup offers a choice (umami.is: "servers are located in the US and EU"). The region decides the script origin, so paste the exact snippet in Task 0 Step 6.                                                                                                                                                                                                                                                | US.                                                                                                                                                                                                                                                                                                                                                              |
+| #   | Question                          | Recommendation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Alternatives                                                                                                                                                                                                                                                                                                                                                     |
+| --- | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Q1  | Analytics provider                | **Resolved: Cloudflare Web Analytics (Decision 1).** Original recommendation: **Umami Cloud, Hobby plan.** $0/month, 100K events/month, 6-month retention, 1 website (umami.is/pricing, checked 2026-12-02). Cookie-free. The tracker is **one** external `<script defer src … data-website-id>` with no inline init, so the CSP needs only its origin. By default it sends to the host it was loaded from (docs.umami.is › Tracker configuration). Supports `data-domains` and `data-do-not-track`. | **Plausible Cloud Starter:** $9/month for 10k pageviews, 30-day trial, EU-hosted, cookie-free. Its current snippet must be read from the dashboard: if it includes an inline init script, that script needs a hash too, and Task 2's attributes change. **Self-hosted Umami:** a server and Postgres to run and patch, which costs more than the site. Rejected. |
+| Q2  | Access log retention              | **30 days**, current objects only (the bucket is unversioned, so expiry is final). That's enough to investigate an incident or a 5xx spike. Trends come from analytics, not logs.                                                                                                                                                                                                                                                                                                                    | 90 days (a quarter of history), or 7 days (minimum useful).                                                                                                                                                                                                                                                                                                      |
+| Q3  | Log fields: IP addresses          | **No IP fields at all** (`c-ip`, `x-forwarded-for`, `c-port`, `asn` excluded). Also excluded: `cs(Cookie)`, `cs(User-Agent)`, `cs(Referer)`, `cs-uri-query`, `cs(Host)`, `viewer-*-log-data`. This matches L-01's posture (no IP or user agent stored). WAF rate limiting doesn't need logs. Keep `c-country` (coarse, derived at the edge).                                                                                                                                                         | Keep `c-ip` with 14-day retention for abuse investigation. Since IPs are personal data, that needs a privacy-notice line and a shorter Q2.                                                                                                                                                                                                                       |
+| Q4  | CSP violation reporting endpoint  | **None.** In Report-Only, browsers still log every violation to the console. The site is small and static, and the gate (Part C) uses operator browser checks on every route. A `report-uri`/`report-to` endpoint would mean a new public, unauthenticated write endpoint (Lambda + WAF + storage of visitor-supplied data), which adds the kind of data L-01 removed.                                                                                                                               | A `/api/csp-report` Lambda behind the existing WAF limits, or a hosted collector (report-uri.com, Sentry). Either is a separate plan.                                                                                                                                                                                                                            |
+| Q5  | Report-Only soak before enforcing | **7 days** in Report-Only, plus the Part B browser checks with zero violations.                                                                                                                                                                                                                                                                                                                                                                                                                      | Enforce straight after the browser checks (the site has no third-party content besides analytics).                                                                                                                                                                                                                                                               |
+| Q6  | Privacy notice                    | Add one sentence to the site later (footer or Contact page): "Server logs keep no IP addresses and expire after 30 days", plus an analytics line worded no further than the Cloudflare docs go (Decision 4, Q6). Out of scope here; track it with #19-#21 content work.                                                                                                                                                                                                                              | None, since nothing identifying is stored.                                                                                                                                                                                                                                                                                                                       |
+| Q7  | Umami Cloud data region           | **Resolved: moot (Decision 2).** Original: EU if the signup offers a choice (umami.is: "servers are located in the US and EU"). The region decides the script origin, so paste the exact snippet in Task 0 Step 6.                                                                                                                                                                                                                                                                                   | US.                                                                                                                                                                                                                                                                                                                                                              |
 
 ### Decisions (2026-12-04, owner; recorded by the orchestrator)
 
@@ -82,43 +82,49 @@ Answer these before Task 2 (Q1, Q7), Task 6 (Q2, Q3) and Part C (Q4, Q5). The pl
 
 ## Design decisions
 
-| Decision                | Choice                                                                                                                                                                                                                                                                                                                                                              | Why                                                                                                                                                                                                                                                                                                                                                                                   |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Inline theme script     | SHA-256 hash, computed from `frontend/dist` at synth                                                                                                                                                                                                                                                                                                                | Static S3 hosting can't mint per-response nonces. Today's value is `'sha256-Hr/9KBqLZ1OnEiB8VibKTTu0VJ4uDP3kl53QcyXfs3w='` (all five built pages share it; computed 2026-12-02 from a local build). Never hard-code it: it changes whenever `frontend/index.html`'s script changes.                                                                                                   |
-| Hash input              | The script element's text with `\r\n` and `\r` normalized to `\n`, UTF-8                                                                                                                                                                                                                                                                                            | Browsers hash the parsed text, and the HTML parser normalizes newlines. `.gitattributes` forces LF, but a CRLF build would otherwise produce a hash the browser never matches.                                                                                                                                                                                                        |
-| JSON-LD                 | Not hashed and not allowed                                                                                                                                                                                                                                                                                                                                          | `<script type="application/ld+json">` is a data block, never executed, so `script-src` doesn't apply (as `PersonJsonLd.tsx` already notes). Hashing it would only allow it to run if its type were changed.                                                                                                                                                                           |
-| Inline styles           | `style-src 'self'` with **no** `'unsafe-inline'`. `ImageContainer` drops its `style={{ aspectRatio }}`                                                                                                                                                                                                                                                              | The only inline style in the build is `style="aspect-ratio:1"` on `/about` (`ImageContainer.tsx:32`). React sets styles through CSSOM after hydration (which CSP allows), but the prerendered attribute would be blocked, so the headshot would lose its square frame until hydration. Tailwind's `aspect-square`/`aspect-video` classes remove it.                                   |
-| Policy (enforcing form) | `default-src 'none'; script-src 'self' <hashes> <analytics>; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self' <analytics>; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; upgrade-insecure-requests`                                                                                                          | From the built output: one module script and one stylesheet under `/static/`; seven self-hosted Inter `woff2` files referenced from that CSS; images and the favicon from `/`, `/assets/`; same-origin `fetch('/api/contact')`; no `data:` URLs in CSS; no iframes, workers or blob URLs. `form-action 'self'` keeps the `<form method="post">` (no action) working before hydration. |
-| Report-Only form        | Same, minus `upgrade-insecure-requests`, sent as custom header `Content-Security-Policy-Report-Only`                                                                                                                                                                                                                                                                | Browsers ignore `upgrade-insecure-requests` in Report-Only and print a console warning. Dropping it keeps the gate at "zero console messages". CloudFront's security-headers block only emits the enforcing header, so Report-Only goes in `customHeadersBehavior`.                                                                                                                   |
-| Other security headers  | Keep the managed policy's values with `override: true`: `Referrer-Policy: strict-origin-when-cross-origin`, `Strict-Transport-Security: max-age=31536000`, `X-Content-Type-Options: nosniff`. Change two: `X-Frame-Options: DENY` (was `SAMEORIGIN`; matches `frame-ancestors 'none'`) and `X-XSS-Protection: 0` (was `1; mode=block`; current guidance with a CSP) | One behavior takes one response headers policy, so the custom policy must carry everything the managed one did (AWS docs › managed response headers policies). HSTS stays without `includeSubDomains`/`preload`, which would bind other subdomains.                                                                                                                                   |
-| Where the CSP applies   | All four behaviors (`/*`, `/static/*`, `/assets/*`, `/api/*`)                                                                                                                                                                                                                                                                                                       | Same as today's managed policy. Harmless on non-HTML responses.                                                                                                                                                                                                                                                                                                                       |
-| Size limit              | Synth throws if the CSP exceeds **1,783** characters                                                                                                                                                                                                                                                                                                                | CloudFront's limit for the CSP value and for a custom header value (CloudFront quotas › headers).                                                                                                                                                                                                                                                                                     |
-| Mode switch             | `cdk.json` › `context.portfolio.csp.mode`: `"report-only"` \| `"enforce"`, no env override                                                                                                                                                                                                                                                                          | Enforcing is a reviewed one-line PR plus a release (Part C). No workflow input to flip by mistake.                                                                                                                                                                                                                                                                                    |
-| Analytics origin        | `cdk.json` › `context.portfolio.csp.analyticsOrigins` (array of `https://host`). Synth fails if the build contains an external script whose origin isn't listed                                                                                                                                                                                                     | The allowlist is explicit and reviewed. The build can't widen the CSP on its own, and a mismatch fails before any AWS step.                                                                                                                                                                                                                                                           |
-| Analytics injection     | Vite build-only plugin `analyticsScript()` adds `<script defer src data-website-id data-domains data-do-not-track="true">` to `index.html` when `VITE_ANALYTICS_SCRIPT_URL` and `VITE_ANALYTICS_WEBSITE_ID` are set. Production releases only                                                                                                                       | Prerender copies the template head, so every page gets it. The dev server, CI and the validation target stay analytics-free. `data-domains` = the `VITE_SITE_URL` host, so preview or cloudfront.net traffic isn't counted.                                                                                                                                                           |
-| Log delivery            | Standard logging **v2** to S3: `AWS::Logs::DeliverySource` (`ACCESS_LOGS`) → `DeliveryDestination` (bucket, `json`) → `Delivery` (explicit `RecordFields`)                                                                                                                                                                                                          | v1 (legacy) needs bucket ACLs (`awslogsdelivery` grant), so the bucket can't use `BucketOwnerEnforced`, and v1 has no field selection, so it always logs `c-ip`. v2 has no extra CloudFront charge for S3 delivery (CloudFront › standard logging v2 › Pricing). The CloudWatch Logs guide mentions vended-log egress charges, so B8 checks the bill line.                            |
-| Log bucket              | Private, SSE-S3, SSL-only, `BucketOwnerEnforced`, **unversioned**, `RETAIN`, lifecycle: expire after Q2 days, abort incomplete multipart uploads after 1 day                                                                                                                                                                                                        | Expiry must be final, so no noncurrent copies. SSE-KMS would need a customer-managed key (AWS-managed keys make the logs unreadable, per the vended logs S3 guide).                                                                                                                                                                                                                   |
-| Bucket policy           | Stack-owned statements for `delivery.logs.amazonaws.com`: `s3:PutObject` on `AWSLogs/<account>/*` and `s3:GetBucketAcl` + `s3:ListBucket` on the bucket, conditioned on `aws:SourceAccount` and `aws:SourceArn` = the delivery source ARN, with `s3:x-amz-acl = bucket-owner-full-control` on the put                                                               | If the policy lacks the statement, the service appends one itself, which a later stack update would overwrite (drift). B8 compares the live policy with the template.                                                                                                                                                                                                                 |
-| Request bodies          | Never logged                                                                                                                                                                                                                                                                                                                                                        | No standard-log or v2 field holds a request or response body (CloudFront standard logging reference; the v2 field list). `cs-bytes` records only the size. B8 checks a real sample.                                                                                                                                                                                                   |
+| Decision                | Choice                                                                                                                                                                                                                                                                                                                                                                                              | Why                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Inline theme script     | SHA-256 hash, computed from `frontend/dist` at synth                                                                                                                                                                                                                                                                                                                                                | Static S3 hosting can't mint per-response nonces. Today's value is `'sha256-Hr/9KBqLZ1OnEiB8VibKTTu0VJ4uDP3kl53QcyXfs3w='` (all five built pages share it; rechecked 2026-12-04 after merging main). Never hard-code it: it changes whenever `frontend/index.html`'s script changes.                                                                                                                                                                                                   |
+| Hash input              | The script element's text with `\r\n` and `\r` normalized to `\n`, UTF-8                                                                                                                                                                                                                                                                                                                            | Browsers hash the parsed text, and the HTML parser normalizes newlines. `.gitattributes` forces LF, but a CRLF build would otherwise produce a hash the browser never matches.                                                                                                                                                                                                                                                                                                         |
+| JSON-LD                 | Not hashed and not allowed                                                                                                                                                                                                                                                                                                                                                                          | `<script type="application/ld+json">` is a data block, never executed, so `script-src` doesn't apply (as `PersonJsonLd.tsx` already notes). Hashing it would only allow it to run if its type were changed.                                                                                                                                                                                                                                                                            |
+| Inline styles           | `style-src 'self'` with **no** `'unsafe-inline'`. `ImageContainer` drops its `style={{ aspectRatio }}`                                                                                                                                                                                                                                                                                              | The only inline style in the build is `style="aspect-ratio:1"` on `/about` (`ImageContainer.tsx:35`). React sets styles through CSSOM after hydration (which CSP allows, as does the theme script's `root.style.colorScheme`), but the prerendered attribute would be blocked, so the headshot would lose its square frame until hydration. Tailwind's `aspect-square`/`aspect-video` classes remove it.                                                                               |
+| Policy (enforcing form) | `default-src 'none'; script-src 'self' <hashes> <scriptOrigins>; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self' <connectOrigins>; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; upgrade-insecure-requests`                                                                                                                                 | From the built output: one module script and one stylesheet under `/static/`; seven self-hosted Inter `woff2` files referenced from that CSS; images, the AVIF headshot preload and the favicon from `/`, `/assets/`; same-origin `fetch('/api/contact')`; no `data:` URLs in CSS; no iframes, workers or blob URLs. `form-action 'self'` keeps the `<form method="post">` (no action) working before hydration.                                                                       |
+| Report-Only form        | Same, minus `upgrade-insecure-requests`, sent as custom header `Content-Security-Policy-Report-Only`                                                                                                                                                                                                                                                                                                | Browsers ignore `upgrade-insecure-requests` in Report-Only and print a console warning. Dropping it keeps the gate at "zero console messages". CloudFront's security-headers block only emits the enforcing header, so Report-Only goes in `customHeadersBehavior`. Whether CloudFront accepts that custom header name is found at release time (D5).                                                                                                                                  |
+| Other security headers  | Keep the managed policy's values with `override: true`: `Referrer-Policy: strict-origin-when-cross-origin`, `Strict-Transport-Security: max-age=31536000`, `X-Content-Type-Options: nosniff`. Change two: `X-Frame-Options: DENY` (was `SAMEORIGIN`; matches `frame-ancestors 'none'`) and `X-XSS-Protection: 0` (was `1; mode=block`; current guidance with a CSP)                                 | One behavior takes one response headers policy, so the custom policy must carry everything the managed one did (AWS docs › managed response headers policies). HSTS stays without `includeSubDomains`/`preload`, which would bind other subdomains. The referrer policy sends the origin cross-site, which is what the Cloudflare beacon needs (Decision 1).                                                                                                                           |
+| Where the CSP applies   | All four behaviors (`/*`, `/static/*`, `/assets/*`, `/api/*`)                                                                                                                                                                                                                                                                                                                                       | Same as today's managed policy. Harmless on non-HTML responses.                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Size limit              | Synth throws if the CSP exceeds **1,783** characters                                                                                                                                                                                                                                                                                                                                                | CloudFront's limit for the CSP value and for a custom header value (CloudFront quotas › headers, checked 2026-12-04).                                                                                                                                                                                                                                                                                                                                                                  |
+| Mode switch             | `cdk.json` › `context.portfolio.csp.mode`: `"report-only"` \| `"enforce"`, no env override                                                                                                                                                                                                                                                                                                          | Enforcing is a reviewed one-line PR plus a release (Part C). No workflow input to flip by mistake.                                                                                                                                                                                                                                                                                                                                                                                     |
+| Analytics allowlists    | `cdk.json` › `context.portfolio.csp.scriptOrigins` = `["https://static.cloudflareinsights.com"]` and `connectOrigins` = `["https://cloudflareinsights.com"]` (each entry `^https://[a-z0-9.-]+(:\d+)?$`). Both lists are emitted **only when the build contains an external script**; every external script origin must be in `scriptOrigins` or synth fails                                        | Decision 1: the beacon script and the beacon endpoint (`/cdn-cgi/rum`, manual embed) are different origins. Emitting the lists only for an analytics build keeps the CI, validation and check-only CSPs to `'self'` and hashes. The build can't widen the CSP on its own, and a mismatch fails before any AWS step.                                                                                                                                                                    |
+| Analytics injection     | Vite build-only plugin `cloudflareAnalytics()` adds `<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"<token>"}'>` before `</body>` of `index.html` (Cloudflare's placement) when `VITE_CF_ANALYTICS_TOKEN` is set. Production releases only. No `defer` (module scripts are deferred), no `integrity` (Decision 1), no `?token=` URL form | Prerender copies the whole template and replaces only the root and the shell title/description, so every page gets it. The dev server, CI and the validation target stay analytics-free. Cloudflare counts only hostnames under the site (`iwamototech.ca`, `www.`), so preview and `cloudfront.net` traffic isn't counted (Decision 3). The plugin runs in Vite's normal `transformIndexHtml` order, which is applied after bundling, so Vite never tries to bundle the external tag. |
+| Log delivery            | Standard logging **v2** to S3: `AWS::Logs::DeliverySource` (`ACCESS_LOGS`) → `DeliveryDestination` (bucket, `json`) → `Delivery` (explicit `RecordFields`)                                                                                                                                                                                                                                          | v1 (legacy) needs bucket ACLs (`awslogsdelivery` grant), so the bucket can't use `BucketOwnerEnforced`, and v1 has no field selection, so it always logs `c-ip`. v2 has no extra CloudFront charge for S3 delivery (CloudFront › standard logging v2 › Pricing). The CloudWatch Logs guide mentions vended-log egress charges, so B8 checks the bill line.                                                                                                                             |
+| Log bucket              | Private, SSE-S3, SSL-only, `BucketOwnerEnforced`, **unversioned**, `RETAIN`, lifecycle: expire after 30 days (Q2), abort incomplete multipart uploads after 1 day. Construct path `Site/Logs/Bucket` (logical ID `SiteLogsBucket<hash>`, generated name `<stack lowercased>-sitelogsbucket…`)                                                                                                       | Expiry must be final, so no noncurrent copies. SSE-KMS would need a customer-managed key (AWS-managed keys make the logs unreadable, per the vended logs S3 guide). CloudFront requires the bucket name to match `[\w-]`, which generated names do.                                                                                                                                                                                                                                    |
+| Bucket policy           | Stack-owned statements for `delivery.logs.amazonaws.com`: `s3:PutObject` on `AWSLogs/<account>/*` and `s3:GetBucketAcl` + `s3:ListBucket` on the bucket (D4), conditioned on `aws:SourceAccount` and `aws:SourceArn` = the delivery source ARN, with `s3:x-amz-acl = bucket-owner-full-control` on the put                                                                                          | The log service creates or appends its own statement when the caller (the execution role) has `s3:GetBucketPolicy`/`s3:PutBucketPolicy` and the policy lacks one; the next stack update would overwrite it (drift). The CloudWatch Logs guide recommends the `GetBucketAcl`/`ListBucket` grant to avoid AccessDenied entries in CloudTrail. B8 compares the live policy with the template.                                                                                             |
+| Log path                | No destination prefix; `S3SuffixPath: '{DistributionId}/{yyyy}/{MM}/{dd}/{HH}'`                                                                                                                                                                                                                                                                                                                     | Without a prefix CloudFront prepends `AWSLogs/<account>/CloudFront/` (CloudFront › standard logging › Send logs to Amazon S3), which the `PutObject` statement covers.                                                                                                                                                                                                                                                                                                                 |
+| Request bodies          | Never logged                                                                                                                                                                                                                                                                                                                                                                                        | No standard-log or v2 field holds a request or response body (CloudFront standard logging reference; the v2 field list). `cs-bytes` records only the size. B8 checks a real sample.                                                                                                                                                                                                                                                                                                    |
+| Toolkit grants          | New managed policy `infra/bootstrap/portfolio-site-edge-policy.json` (resource `SiteEdgeProvisioningPolicy`, name `portfolio-${Qualifier}-site-edge-${AWS::Region}`) for every new grant, except the log bucket ARN, which joins the inline `ApplicationBuckets` statement (D2)                                                                                                                     | The inline `ApplicationResources` policy resolves to 9,021 of IAM's 10,240 characters (validation-stack values, measured 2026-12-04), and the new grants need about 1,300. Same pattern as `portfolio-alarms-policy.json` and `portfolio-mail-domain-policy.json`.                                                                                                                                                                                                                     |
+| Headers policy ID       | `ResponseHeadersPolicyId` follows R2 (D1): `idPattern`, no default, in `scopedResourceIds`/`NarrowResourceIds`. B2 passes `AllowWildcardIds=true ResponseHeadersPolicyId=*`; B9 narrows it and sets `AllowWildcardIds=false`                                                                                                                                                                        | The policy's ARN carries only its generated ID, so the ID is the only scope. `policy.test.mjs` already requires ID parameters to have no default.                                                                                                                                                                                                                                                                                                                                      |
 
 ## Global Constraints
 
-- New physical names start with `${Stack.of(this).stackName}-`: response headers policy `<stack>-site-headers`, delivery source `<stack>-site-access`, delivery destination `<stack>-site-access-s3`. The log bucket has a generated name matching `<stack lowercased>-sitelogsbucket*` (construct id `LogsBucket` inside `Site`).
+- New physical names start with `${Stack.of(this).stackName}-`: response headers policy `<stack>-site-headers`, delivery source `<stack>-site-access`, delivery destination `<stack>-site-access-s3`. The log bucket is `new SiteAccessLogs(this, 'Logs', …)` inside `Site` with bucket id `Bucket`, so its generated name matches `<stack lowercased>-sitelogsbucket*`.
 - The log field list is exactly `ACCESS_LOG_FIELDS` (Task 6). None of `c-ip`, `x-forwarded-for`, `c-port`, `asn`, `cs(Cookie)`, `cs(User-Agent)`, `cs(Referer)`, `cs-uri-query`, `cs(Host)`, `viewer-request-log-data`, `viewer-response-log-data` ever appears.
-- The CSP never contains `'unsafe-inline'`, `'unsafe-eval'`, `'unsafe-hashes'`, `*`, `data:`, `blob:` or `http:`.
+- The CSP never contains `'unsafe-inline'`, `'unsafe-eval'`, `'unsafe-hashes'`, `'strict-dynamic'`, `*`, `data:`, `blob:` or `http:`.
 - The workload permissions boundary doesn't change. No new resource creates an IAM role.
 - Toolkit: no `*` action. `Resource: "*"` only for create/describe calls that IAM can't scope, each in its own Sid with a test (existing pattern: `CreateCloudFrontResources`, `FindLogGroups`).
-- New toolkit parameters have defaults, so `aws cloudformation deploy` without `--parameter-overrides` keeps working: `ResponseHeadersPolicyId` (default `*`, narrowed with #11) and `LogsBucketPattern` (default `portfoliostack-sitelogsbucket*`).
-- Toolkit redeploy **before** the stack release (Part B). Analytics account and repository variables are set **before** the release build.
-- Gate: `HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ pnpm check` before every commit. Baselines on `main` (2026-12-02): infra 28 tests, tools 35, frontend 64.
+- New toolkit parameters follow the R2 pattern. `ResponseHeadersPolicyId` uses `idPattern`, has no default and joins `scopedResourceIds`, so `NarrowResourceIds` rejects `*` unless `AllowWildcardIds=true`. `LogsBucketPattern` (`[a-z0-9][a-z0-9-]+-sitelogsbucket[a-z0-9*-]+`) has no default, like `SiteBucketPattern`. The first toolkit update (B2) passes `AllowWildcardIds=true ResponseHeadersPolicyId=* LogsBucketPattern=portfoliostack-sitelogsbucket*`. After B8, a narrowing toolkit update (B9) sets the physical ID and returns `AllowWildcardIds` to `false`.
+- New execution-role grants go in `infra/bootstrap/portfolio-site-edge-policy.json`, tested ≤ 6,144 characters resolved. The inline `ApplicationResources` policy gains only the log bucket ARN in `ApplicationBuckets`, and a new test bounds its resolved size at ≤ 10,240.
+- Toolkit updates use the reviewed path only: `write_inline_toolkit`, `fetch_toolkit_template`, `aws cloudformation deploy --no-execute-changeset`, `review_toolkit_change_set`, execute the reviewed ARN ([infra/bootstrap/README › Update the toolkit](../../../infra/bootstrap/README.md#update-the-toolkit); helpers in [toolkit-hardening Step 2](2026-12-02-toolkit-hardening.md#step-2-operator-read-only-infrastructure-preflight-physical-ids-toolkit-state-standard-template)). The toolkit update (B2) lands **before** the stack release. The analytics token repository variable is set **before** the release build.
+- Feature flags in `infra/test/flag-decisions.ts` don't change.
+- Gate: `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check` before every commit (check-only synth into `infra/cdk.check.out`). Baselines after merging `main` (95541db, 2026-12-04): tools 89, infra 82, frontend 107, backend 21.
 
 ## Review Focus
 
-1. **The browser computes a different hash than synth** (CRLF checkout, BOM, a formatter rewriting the inline script, or `vite build` someday minifying it). The theme script is blocked, so a dark-mode visitor gets a light flash. Covered: newline normalization test (Task 3), the independent post-synth check over the real build (Task 5), the local enforcing preview (B4) and the live console check (B8).
-2. **Analytics is configured on one side only**: the script is injected but its origin isn't allowlisted (it's blocked), or events go to a second host. Covered: synth guard (Task 4), coverage check (Task 5), and B8's Network-tab check of where events actually go.
-3. **A delivery source already exists for the distribution** (for example, logging enabled once in the console). v2 allows one per distribution, and create fails with "This ResourceId has already been used in another Delivery Source". Covered: Task 0 Step 4 and the B6 known failure.
+1. **The browser computes a different hash than synth** (CRLF checkout, BOM, a formatter rewriting the inline script, or `vite build` someday minifying it). The theme script is blocked, so a dark-mode visitor gets a light flash. Covered: newline normalization test (Task 3), the independent post-synth check over the real build (Task 5, in `pnpm check` and after the release workflow's strict synth), the local enforcing preview (B4) and the live console check (B8).
+2. **Analytics is configured on one side only**: the beacon tag is injected but its origin isn't in `scriptOrigins` (blocked), or the beacon posts to an origin missing from `connectOrigins`. The script and the beacon endpoint are different origins (Decision 1). Covered: synth guard (Task 4), coverage check (Task 5), and B8's Network-tab check of the `POST https://cloudflareinsights.com/cdn-cgi/rum`.
+3. **A delivery source already exists for the distribution, or the stack's source gets replaced.** v2 allows one source per distribution, and create fails with "This ResourceId has already been used in another Delivery Source". That happens if logging was once enabled in the console (Task 0 Step 4), and also on any replacement of `AWS::Logs::DeliverySource`: CloudFormation creates the replacement before deleting the old one. A rename of the source or a replacement of the distribution therefore needs two releases (remove the logging resources, then add them back). Task 0 Step 1 prints the create-only properties; Task 6 pins the name.
 4. **The log delivery service rewrites the bucket policy, or v2 writes under a different prefix** than `AWSLogs/<account>/`. Logs silently never arrive, or the next release removes the appended statement. Covered: B8 lists objects and diffs the live policy against the template.
 5. **Someone later adds an inline `style=` attribute or a new inline script** (a component, a React feature or an SEO tag). Covered: `prerender.test.tsx` asserts no `style` attributes in any prerendered route (Task 1), and the coverage check fails on inline styles and on unhashed inline scripts (Task 5).
+6. **The new toolkit grants are wider than intended, or the wildcard window stays open.** Covered: Task 7's exact-statement tests, the B2 landing guard (only the new policy, the two parameters, one rule assertion and one bucket ARN may differ), and B9, which narrows `ResponseHeadersPolicyId` and returns `AllowWildcardIds` to `false`.
 
 ---
 
@@ -129,16 +135,17 @@ Answer these before Task 2 (Q1, Q7), Task 6 (Q2, Q3) and Part C (Q4, Q5). The pl
 3. **The agent classifies it** into one of the classes below and runs superpowers:systematic-debugging (reproduce from evidence, state one hypothesis, find the smallest check that confirms it) **before** proposing any fix. Never blindly retry. A retry is valid only once the cause is known not to persist (for example, IAM propagation after a toolkit update).
 4. **Fixes go through code** (test first) and the normal path. Out-of-band console changes are allowed only as the emergency CSP rollback below, and are recorded.
 
-| Class                            | Recognize it by                                                                                                                                                                | Typical cause → fix path                                                                                                                                                                                                                                                                                                                                           |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Toolkit permission               | `cdk-portfolio-cfn-exec-role-… is not authorized to perform: <action> on resource: <arn>`                                                                                      | Task 7 missed an action or scoped the ARN wrongly. Compare `<arn>` with the statement's `Fn::Sub`. Add the action/resource with a test, redeploy the toolkit (B2), prepare a **new** change set. The failed one is spent.                                                                                                                                          |
-| Change-set creation failure      | `release:prepare` exits nonzero, or the change set status is `FAILED` with a `StatusReason`                                                                                    | Read `StatusReason`. Template validation errors (for example an invalid `RecordFields` name) are a code fix. "No updates" means the build has no change.                                                                                                                                                                                                           |
-| Execute failure / rollback       | `wait stack-update-complete` fails; stack `UPDATE_ROLLBACK_COMPLETE`                                                                                                           | The first `FAILED` event that isn't a cancellation is the cause. The site keeps serving the previous configuration. `UPDATE_ROLLBACK_FAILED`: follow infra/bootstrap/README › Prepare, freeze and execute.                                                                                                                                                         |
-| Log bucket ACL / ownership       | `The S3 bucket that you specified for CloudFront logs does not enable ACL access`, `InvalidArgument … ACL`, or `AccessDenied` from `logs:CreateDelivery` mentioning the bucket | Something used **v1** logging (`Distribution.enableLogging`/`logBucket`), which needs ACLs. This plan never sets those. Remove them, don't relax `BucketOwnerEnforced`. For v2: the bucket policy statement or its `aws:SourceArn` doesn't match the delivery source ARN. Compare with the B8 policy dump.                                                         |
-| Delivery source conflict         | `This ResourceId has already been used in another Delivery Source in this account`                                                                                             | A console-created v2 source exists (Task 0 Step 4). The operator deletes it (`aws logs delete-delivery-source --name <name>`) after confirming it isn't needed, then prepares again.                                                                                                                                                                               |
-| Response headers policy rejected | `InvalidArgument`/`TooLongCSPInResponseHeadersPolicy`/custom header rejected while creating `AWS::CloudFront::ResponseHeadersPolicy`                                           | Value too long (synth guard should have caught it), or CloudFront refuses `Content-Security-Policy-Report-Only` as a custom header name. If the latter: there is no Report-Only path through CloudFront policies, so stop and decide between a viewer-response CloudFront Function adding the header, and enforcing directly after the B4 local enforcing preview. |
-| CSP violation (console)          | `Refused to execute inline script …`, `Refused to load the script …`, `Refused to connect to …`, `Refused to apply inline style …` (Report-Only prints `[Report Only]`)        | Map the blocked resource to its directive. Theme script → hash mismatch (Review Focus 1). Analytics → origin missing from `analyticsOrigins` or events going to another host (Review Focus 2). Inline style → a new `style=` (Review Focus 5). Fix in code, never by adding `'unsafe-inline'`.                                                                     |
-| Analytics not recording          | No Umami realtime visitor; no request to the analytics origin in the Network tab                                                                                               | Repository variables unset at build (check `<script … data-website-id>` in the live HTML), `data-domains` doesn't match the hostname, an ad blocker, or DNT on (expected: `data-do-not-track`).                                                                                                                                                                    |
+| Class                            | Recognize it by                                                                                                                                                                | Typical cause → fix path                                                                                                                                                                                                                                                                                                                                                |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Toolkit permission               | `cdk-portfolio-cfn-exec-role-… is not authorized to perform: <action> on resource: <arn>`                                                                                      | Task 7 missed an action or scoped the ARN wrongly. Compare `<arn>` with the statement's `Fn::Sub` in `portfolio-site-edge-policy.json` (or `ApplicationBuckets` for the log bucket). Add the action/resource with a test, repeat B2 on the reviewed path, and prepare a **new** change set. The failed one is spent.                                                    |
+| Toolkit update rejected          | The B2 guard prints `STOP`, the deploy prints no change-set ARN, or a rule fails (`ResponseHeadersPolicyId must be the physical ID …`)                                         | Guard: a difference beyond this plan's toolkit change (drift or another merged change) needs its own reviewed rollout first. Rule failure: `AllowWildcardIds=true` was not passed with `ResponseHeadersPolicyId=*`. Never deploy without the guard passing.                                                                                                             |
+| Change-set creation failure      | `release:prepare` exits nonzero, or the change set status is `FAILED` with a `StatusReason`                                                                                    | Read `StatusReason`. Template validation errors (for example an invalid `RecordFields` name) are a code fix. "No updates" means the build has no change.                                                                                                                                                                                                                |
+| Execute failure / rollback       | `wait stack-update-complete` fails; stack `UPDATE_ROLLBACK_COMPLETE`                                                                                                           | The first `FAILED` event that isn't a cancellation is the cause. The site keeps serving the previous configuration. `UPDATE_ROLLBACK_FAILED`: follow infra/bootstrap/README › Prepare, freeze and execute.                                                                                                                                                              |
+| Log bucket ACL / ownership       | `The S3 bucket that you specified for CloudFront logs does not enable ACL access`, `InvalidArgument … ACL`, or `AccessDenied` from `logs:CreateDelivery` mentioning the bucket | Something used **v1** logging (`Distribution.enableLogging`/`logBucket`), which needs ACLs. This plan never sets those. Remove them, don't relax `BucketOwnerEnforced`. For v2: the bucket policy statement or its `aws:SourceArn` doesn't match the delivery source ARN. Compare with the B8 policy dump.                                                              |
+| Delivery source conflict         | `This ResourceId has already been used in another Delivery Source in this account`                                                                                             | Either a console-created v2 source exists (Task 0 Step 4): the operator deletes it (`aws logs delete-delivery-source --name <name>`) after confirming it isn't needed, then prepares again. Or the change set replaces the stack's own source (Review Focus 3): split the change into a removal release and a re-add release.                                           |
+| Response headers policy rejected | `InvalidArgument`/`TooLongCSPInResponseHeadersPolicy`/custom header rejected while creating `AWS::CloudFront::ResponseHeadersPolicy`                                           | Value too long (synth guard should have caught it), or CloudFront refuses `Content-Security-Policy-Report-Only` as a custom header name (D5). If the latter: there is no Report-Only path through CloudFront policies, so stop and decide between a viewer-response CloudFront Function adding the header, and enforcing directly after the B4 local enforcing preview. |
+| CSP violation (console)          | `Refused to execute inline script …`, `Refused to load the script …`, `Refused to connect to …`, `Refused to apply inline style …` (Report-Only prints `[Report Only]`)        | Map the blocked resource to its directive. Theme script → hash mismatch (Review Focus 1). `static.cloudflareinsights.com` → `scriptOrigins`; `cloudflareinsights.com` → `connectOrigins` (Review Focus 2). Inline style → a new `style=` (Review Focus 5). Fix in code, never by adding `'unsafe-inline'`.                                                              |
+| Analytics not recording          | No visit in the Cloudflare Web Analytics dashboard; no `beacon.min.js` or `/cdn-cgi/rum` request in the Network tab                                                            | Token unset at build (check for `data-cf-beacon` in the live HTML), an ad or tracker blocker, the beacon not yet sent (it reports when the page is first hidden: switch tabs), or a hostname outside `iwamototech.ca` (not counted, Decision 3). Dashboard data can lag a few minutes.                                                                                  |
 
 **CSP rollback.** CSP problems degrade the site rather than take it down: the prerendered HTML still renders, and the theme fixes itself after hydration. So the normal rollback is a revert PR (Report-Only, or the previous policy), then a release. **Emergency only** (the site is unusable and a release would take too long): the operator, with the admin profile, sets the policy's CSP to Report-Only in the CloudFront console. That's stack drift. Record it and release the revert, which writes the template's value back.
 
@@ -148,19 +155,19 @@ Answer these before Task 2 (Q1, Q7), Task 6 (Q2, Q3) and Part C (Q4, Q5). The pl
 
 Region `us-east-1`, profile `admin` for every AWS command. Paste each output back.
 
-- [ ] **Step 1 (operator): CloudFormation handler permissions** for the new resource types:
+- [ ] **Step 1 (operator): CloudFormation handler permissions and create-only properties** for the new resource types, and the distribution (whose update now references a custom policy and enables vended log delivery):
 
 ```sh
 for t in AWS::CloudFront::ResponseHeadersPolicy AWS::Logs::DeliverySource \
-         AWS::Logs::DeliveryDestination AWS::Logs::Delivery; do
+         AWS::Logs::DeliveryDestination AWS::Logs::Delivery AWS::CloudFront::Distribution; do
   echo "== $t"
   aws cloudformation describe-type --type RESOURCE --type-name "$t" --region us-east-1 \
     --profile admin --query Schema --output text \
-    | node -e "const s=JSON.parse(require('fs').readFileSync(0));for(const h of ['create','read','update','delete'])console.log(h, JSON.stringify(s.handlers[h]?.permissions))"
+    | node.exe -e "const s=JSON.parse(require('fs').readFileSync(0));for(const h of ['create','read','update','delete'])console.log(h, JSON.stringify(s.handlers[h]?.permissions));console.log('createOnly', JSON.stringify(s.createOnlyProperties))"
 done
 ```
 
-This is authoritative for Task 7. Leave out `list` handlers, as the SES plan did. Expect `cloudfront:*ResponseHeadersPolicy*` for the first type and `logs:*Delivery*` for the rest. The delivery types may also include `cloudfront:AllowVendedLogDeliveryForResource` and `s3:GetBucketPolicy`/`s3:PutBucketPolicy`.
+This is authoritative for Task 7. Leave out `list` handlers, as the SES plan did. Expect `cloudfront:*ResponseHeadersPolicy*` for the first type and `logs:*Delivery*` plus logs tagging actions (the app tags every resource with `project`) for the delivery types. They may also include `cloudfront:AllowVendedLogDeliveryForResource` and `s3:GetBucketPolicy`/`s3:PutBucketPolicy`. The agent compares the distribution's list with the existing `Distribution` Sid and records the delivery source's create-only properties for Review Focus 3.
 
 - [ ] **Step 2 (operator): Allowed log fields and formats for CloudFront v2:**
 
@@ -171,16 +178,16 @@ aws logs describe-configuration-templates --service cloudfront --delivery-destin
 
 The agent checks that every name in `ACCESS_LOG_FIELDS` (Task 6) is in `allowedFields`, that `json` is in `allowedOutputFormats`, and that `{DistributionId}`, `{yyyy}`, `{MM}`, `{dd}` and `{HH}` are in `allowedSuffixPathFields`. If the CLI rejects a flag, paste the error and the output of `aws logs describe-configuration-templates help`. Don't guess flags.
 
-- [ ] **Step 3 (operator): The managed policy being replaced, and the current toolkit parameters:**
+- [ ] **Step 3 (operator): The managed policy being replaced, and the current toolkit state:**
 
 ```sh
 aws cloudfront get-response-headers-policy --id 67f7725c-6f97-4210-82d7-5512b31e9d03 --profile admin \
   --query 'ResponseHeadersPolicy.ResponseHeadersPolicyConfig.SecurityHeadersConfig'
 aws cloudformation describe-stacks --stack-name PortfolioToolkit --profile admin --region us-east-1 \
-  --query "Stacks[0].Parameters[?ParameterKey!='OwnerEmail' && ParameterKey!='SenderEmail']" --output table
+  --query "Stacks[0].{Status:StackStatus,Version:Outputs[?OutputKey=='BootstrapVersion']|[0].OutputValue,Params:Parameters[?ParameterKey!='OwnerEmail' && ParameterKey!='SenderEmail']}" --output json
 ```
 
-The agent checks the first output against the "Other security headers" decision, and that `FreezeAssets` is `false`.
+The agent checks the first output against the "Other security headers" decision. Toolkit: `UPDATE_COMPLETE`, version `34`, `FreezeAssets=false`, `AllowWildcardIds=false`, none of the five IDs `*`, no `ResponseHeadersPolicyId` or `LogsBucketPattern` yet. Anything else: stop and ask the owner.
 
 - [ ] **Step 4 (operator): Existing logging on the distribution** (Review Focus 3):
 
@@ -191,9 +198,11 @@ echo "$dist"
 aws cloudfront get-distribution-config --id "$dist" --profile admin --query 'DistributionConfig.Logging'
 aws logs describe-delivery-sources --region us-east-1 --profile admin \
   --query "deliverySources[?contains(join(',', resourceArns), '$dist')]"
+aws cloudfront list-response-headers-policies --type custom --profile admin \
+  --query 'ResponseHeadersPolicyList.Items[].ResponseHeadersPolicy.ResponseHeadersPolicyConfig.Name'
 ```
 
-Expected: `Logging.Enabled` is `false`, and the source list is `[]`.
+Expected: `Logging.Enabled` is `false`, the source list is `[]`, and no custom policy is named `PortfolioStack-site-headers`.
 
 - [ ] **Step 5 (agent, no credentials): Live headers today:**
 
@@ -203,15 +212,17 @@ curl -sI https://iwamototech.ca/about | grep -iE '^(content-security-policy|refe
 
 Expected: the five managed headers and no `content-security-policy*` line. Record them for the B8 comparison.
 
-- [ ] **Step 6 (operator, outside AWS): Analytics account (Q1, Q7).** Sign up for Umami Cloud, add the website `iwamototech.ca`, and paste the tracking snippet it shows. The agent records `VITE_ANALYTICS_SCRIPT_URL` (the `src`), `VITE_ANALYTICS_WEBSITE_ID` (`data-website-id`, a UUID) and the analytics origin, plus the `data-host-url` origin if the snippet has one. Those go into `analyticsOrigins` in Task 4. Then set the repository variables (they aren't secret):
+- [ ] **Step 6 (operator, outside AWS): Cloudflare Web Analytics site and token (Decision 1).**
+  1. Sign in to the Cloudflare dashboard (create a free account if there is none). Don't add `iwamototech.ca` as a zone and don't change nameservers: the site stays on Route 53 and CloudFront.
+  2. Go to the account's **Web Analytics** page (Account Home › Analytics & Logs › Web Analytics), select **Add a site**, enter `iwamototech.ca` in **Set up hostname**, select the hostname in the message box that appears, then **Done**. Don't use automatic setup (it needs the Cloudflare proxy). Don't add the snippet anywhere by hand: Task 2 injects it.
+  3. Copy the JS snippet from the site's **Manage site** page and paste it into the session.
+  4. The agent checks the snippet is exactly `<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "<token>"}'></script>` (any other src, attribute or inline code: stop, Task 2 and the allowlists need a review), records the token, and checks it against Task 2's token pattern (`^[0-9a-f]{32}$`; if the real token has another shape, the pattern changes in Task 2 before coding). The token is public: it ships in every page.
+  5. Set the repository variable (not secret) and confirm:
 
 ```sh
-gh variable set VITE_ANALYTICS_SCRIPT_URL --body '<src from the snippet>'
-gh variable set VITE_ANALYTICS_WEBSITE_ID --body '<data-website-id from the snippet>'
+gh variable set VITE_CF_ANALYTICS_TOKEN --body '<token from the snippet>'
 gh variable list
 ```
-
-If Plausible is chosen instead, paste its snippet. If it has an inline script, stop: Task 2 and the hash design need a review.
 
 ---
 
@@ -221,8 +232,8 @@ If Plausible is chosen instead, paste its snippet. If it has an inline script, s
 
 **Files:**
 
-- Modify: `frontend/src/components/ui/ImageContainer.tsx`
-- Modify: `frontend/src/components/ui/Carousel.tsx:12,90,161`
+- Modify: `frontend/src/components/ui/ImageContainer.tsx:10-11,25,35`
+- Modify: `frontend/src/components/ui/Carousel.tsx:16,113,182`
 - Modify: `frontend/src/pages/AboutPage.tsx:25`
 - Test: `frontend/src/prerender.test.tsx`, `frontend/src/components/ui/Carousel.test.tsx`
 
@@ -238,31 +249,30 @@ If Plausible is chosen instead, paste its snippet. If it has an inline script, s
 - [ ] **Step 4: Run them and see them pass.** Run `pnpm --filter @portfolio/frontend test`, then `pnpm --filter @portfolio/frontend build && grep -rc 'style="' frontend/dist --include=*.html`. Expected: all tests pass, and every count is `0`.
 - [ ] **Step 5: Commit** `refactor(frontend): frame images with aspect classes instead of inline styles`.
 
-### Task 2: Build-time analytics tag
+### Task 2: Build-time Cloudflare Web Analytics tag
 
 **Files:**
 
-- Modify: `frontend/vite.config.ts` (export `analyticsScript`; switch to `defineConfig(({ mode }) => …)` with `loadEnv(mode, envDir, 'VITE_')`; add `preview.headers` from `PREVIEW_CSP`)
-- Create: `frontend/src/test/analyticsScript.test.ts` (style of `localMedia.test.ts`)
-- Modify: `frontend/src/vite-env.d.ts` (declare the two variables)
-- Modify: `.github/workflows/deploy.yml:47` (two env lines, production only)
+- Modify: `frontend/vite.config.ts` (export `cloudflareAnalytics`; switch to `defineConfig(({ mode }) => …)` with `loadEnv(mode, envDir, 'VITE_')`; add `preview.headers` from `PREVIEW_CSP`)
+- Create: `frontend/src/test/cloudflareAnalytics.test.ts` (style of `localMedia.test.ts`)
+- Modify: `.github/workflows/deploy.yml:36` (one job env line, production only)
 - Modify: `scripts/deploy-workflow.test.mjs`
 - Modify: `.env.example` (Frontend section)
 
 **Interfaces:**
 
-- Produces: `analyticsScript(options: { scriptUrl?: string; websiteId?: string; siteUrl?: string }): Plugin`, with `apply: 'build'`. Its `transformIndexHtml` returns `[]` when both values are empty. Otherwise it returns one tag: `{ tag: 'script', attrs: { defer: true, src, 'data-website-id', 'data-domains': <siteUrl host>, 'data-do-not-track': 'true' }, injectTo: 'head' }`. Env vars: `VITE_ANALYTICS_SCRIPT_URL`, `VITE_ANALYTICS_WEBSITE_ID`. Task 4 consumes the origin of `src`.
+- Produces: `CLOUDFLARE_BEACON_SRC = 'https://static.cloudflareinsights.com/beacon.min.js'` and `cloudflareAnalytics(options: { token?: string }): Plugin`, with `apply: 'build'` and default (normal) `transformIndexHtml` order. The hook returns `[]` when the token is empty. Otherwise it returns one tag: `{ tag: 'script', attrs: { type: 'module', src: CLOUDFLARE_BEACON_SRC, 'data-cf-beacon': JSON.stringify({ token }) }, injectTo: 'body' }`. Env var: `VITE_CF_ANALYTICS_TOKEN`. Task 4 consumes the origin of the src; `cdk.json` lists it.
 
-- [ ] **Step 1: Write failing tests** in `analyticsScript.test.ts`:
-  - `it('injects nothing without configuration')`: the hook returns `[]`.
-  - `it('injects one deferred Umami tag scoped to the site host')`: `scriptUrl: 'https://cloud.umami.is/script.js'`, `websiteId: '94db1cb1-74f4-4a40-ad6c-962362670409'`, `siteUrl: 'https://iwamototech.ca'`. Expect exactly the tag above, with `data-domains` `iwamototech.ca`.
-  - `it('rejects half or unsafe configuration')`: throws `/VITE_ANALYTICS_WEBSITE_ID/` when only the URL is set. Throws `/https/` for `http://…`. Throws for a non-UUID id, and for a URL with credentials or a query string.
+- [ ] **Step 1: Write failing tests** in `cloudflareAnalytics.test.ts`:
+  - `it('injects nothing without a token')`: the hook returns `[]` for `undefined` and `''`.
+  - `it('injects one module beacon tag carrying only the token')`: token `'0123456789abcdef0123456789abcdef'`. Expect exactly one tag; `attrs.type === 'module'`; `attrs.src === 'https://static.cloudflareinsights.com/beacon.min.js'` (no query string); `JSON.parse(attrs['data-cf-beacon'])` deep-equals `{ token }` (no `spa` or other keys); no `defer`, `async`, `integrity` or `crossorigin` attribute; `injectTo === 'body'`.
+  - `it('rejects malformed tokens')`: throws `/VITE_CF_ANALYTICS_TOKEN/` for a token with quotes, spaces, `<`, uppercase or a length other than 32.
   - `it('runs only for builds')`: `plugin.apply === 'build'`.
-  - `deploy-workflow.test.mjs`: `test('analytics variables reach production builds only')`. The build env has `VITE_ANALYTICS_SCRIPT_URL: ${{ inputs.target == 'production' && vars.VITE_ANALYTICS_SCRIPT_URL || '' }}`, and the same for `…_WEBSITE_ID`.
-- [ ] **Step 2: Run and see them fail.** Run `pnpm --filter @portfolio/frontend test src/test/analyticsScript.test.ts && pnpm test:tools`. Expected: the new tests fail.
-- [ ] **Step 3: Implement** the plugin, register it with the loaded env, add `preview: { headers: process.env.PREVIEW_CSP ? { 'Content-Security-Policy': process.env.PREVIEW_CSP } : {} }` (used only by B4), and add the workflow and `.env.example` lines. Comment in the plugin: the origin must be listed in `cdk.json` › `portfolio.csp.analyticsOrigins`, or synth fails.
-- [ ] **Step 4: Run and see them pass**, then a production-like build: `VITE_SITE_URL=https://iwamototech.ca VITE_ANALYTICS_SCRIPT_URL=https://cloud.umami.is/script.js VITE_ANALYTICS_WEBSITE_ID=94db1cb1-74f4-4a40-ad6c-962362670409 pnpm --filter @portfolio/frontend build && grep -c 'data-website-id' frontend/dist/index.html frontend/dist/about/index.html`. Expected: `1` for each file. Rebuild without the variables afterwards.
-- [ ] **Step 5: Commit** `feat(frontend): inject the cookie-free analytics tag at build time`.
+  - `deploy-workflow.test.mjs`: `test('the analytics token reaches production builds only')`. The build job env has `VITE_CF_ANALYTICS_TOKEN: ${{ inputs.target == 'production' && vars.VITE_CF_ANALYTICS_TOKEN || '' }}`.
+- [ ] **Step 2: Run and see them fail.** Run `pnpm --filter @portfolio/frontend test src/test/cloudflareAnalytics.test.ts && pnpm test:tools`. Expected: the new tests fail.
+- [ ] **Step 3: Implement** the plugin, register it with the loaded env, add `preview: { headers: process.env.PREVIEW_CSP ? { 'Content-Security-Policy': process.env.PREVIEW_CSP } : {} }` (used only by B4), and add the workflow and `.env.example` lines. Comment in the plugin: the script origin must be in `cdk.json` › `portfolio.csp.scriptOrigins` (or synth fails) and the beacon endpoint `https://cloudflareinsights.com` in `connectOrigins`; there's no SRI because Cloudflare doesn't version-pin the beacon (Decision 1).
+- [ ] **Step 4: Run and see them pass**, then a production-like build: `VITE_SITE_URL=https://iwamototech.ca VITE_CF_ANALYTICS_TOKEN=0123456789abcdef0123456789abcdef pnpm --filter @portfolio/frontend build && grep -c 'static.cloudflareinsights.com/beacon.min.js' frontend/dist/index.html frontend/dist/about/index.html && grep -o '<script type="module" src="https://static.cloudflareinsights.com[^>]*>' frontend/dist/about/index.html`. Expected: `1` for each file, the tag sits just before `</body>`, and it reads `<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon="{&quot;token&quot;:&quot;0123456789abcdef0123456789abcdef&quot;}">` (Vite HTML-escapes attribute values; browsers decode it). Rebuild without the variable afterwards.
+- [ ] **Step 5: Commit** `feat(frontend): inject the Cloudflare Web Analytics beacon at build time`.
 
 ### Task 3: `infra/lib/csp.ts` — derive the policy from the build
 
@@ -284,24 +294,26 @@ export function inlineScriptHashes(distPath: string): string[];
 export function externalScriptOrigins(distPath: string): string[];
 export function contentSecurityPolicy(opts: {
   scriptHashes: string[];
-  analyticsOrigins: string[];
+  scriptOrigins: string[];
+  connectOrigins: string[];
   mode: CspMode;
 }): string;
 ```
 
-- [ ] **Step 1: Write failing tests** (temporary dist fixtures, as in `fakeBuilds()`):
+- [ ] **Step 1: Write failing tests** (temporary dist fixtures, as in `fakeBuilds()` in `infra/test/support.ts`):
   - `it('hashes inline scripts exactly as browsers do')`: a fixture with `<script>\r\n  a();\r\n</script>` and the same script with `\n` give one identical hash, equal to `'sha256-' + base64(sha256('\n  a();\n'))`.
-  - `it('ignores external scripts and JSON-LD data blocks')`: `<script type="module" crossorigin src="/static/x.js"></script>` and `<script type="application/ld+json">{…}</script>` produce no hash. An inline `<script type="module">b()</script>` is hashed.
+  - `it('ignores external scripts and JSON-LD data blocks')`: `<script type="module" crossorigin src="/static/x.js"></script>`, the Cloudflare beacon tag (with an HTML-escaped `data-cf-beacon`) and `<script type="application/ld+json">{…}</script>` produce no hash. An inline `<script type="module">b()</script>` is hashed.
   - `it('hashes the real theme bootstrap')`: copy the repo's `frontend/index.html` (read via `join(__dirname, '../../frontend/index.html')`; it's source, so no build is needed) into a fixture. Expect exactly one hash, equal to the hash of the text between its `<script>` and `</script>`, normalized.
   - `it('collects pages recursively and skips static/')`: scripts in `about/index.html` count; `static/nested/index.html` doesn't.
-  - `it('finds external script origins')`: `https://cloud.umami.is/script.js` gives `['https://cloud.umami.is']`, and `/static/x.js` gives `[]`.
-  - `it('builds the enforcing policy')`: `toBe` the exact string from "Design decisions" with hash `'sha256-AAA='` and origin `https://cloud.umami.is`.
+  - `it('finds external script origins')`: `https://static.cloudflareinsights.com/beacon.min.js` gives `['https://static.cloudflareinsights.com']`, and `/static/x.js` gives `[]`.
+  - `it('builds the enforcing policy')`: `toBe` the exact string from "Design decisions" with hash `'sha256-AAA='`, script origin `https://static.cloudflareinsights.com` and connect origin `https://cloudflareinsights.com`.
+  - `it('leaves out empty allowlists')`: with both lists empty, `script-src 'self' 'sha256-AAA='` and `connect-src 'self'` have nothing after them.
   - `it('drops upgrade-insecure-requests in report-only')`.
-  - `it('never allows unsafe sources')`: no `unsafe-`, `*`, `data:`, `blob:` or `http:` in either mode. Throws for an `analyticsOrigins` entry that isn't `^https://[a-z0-9.-]+(:\d+)?$`.
+  - `it('never allows unsafe sources')`: no `unsafe-`, `strict-dynamic`, `*`, `data:`, `blob:` or `http:` in either mode. Throws for any list entry that isn't `^https://[a-z0-9.-]+(:\d+)?$`.
   - `it('refuses a policy CloudFront cannot carry')`: 40 fake hashes make it throw `/1783/`.
-- [ ] **Step 2: Run and see them fail.** Run `pnpm --filter @portfolio/infra test`. Expected: `csp.test.ts` fails (no module); the 28 existing tests pass.
+- [ ] **Step 2: Run and see them fail.** Run `pnpm --filter @portfolio/infra test`. Expected: `csp.test.ts` fails (no module); the 82 existing tests pass.
 - [ ] **Step 3: Implement.** Use `readdirSync` recursion like `findPrerenderedRoutes`, a regex `/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi`, skip tags whose attributes contain `src=`, and skip `type` values `application/ld+json` and `application/json` (case-insensitive). Every other type counts as executable, which is conservative. Hash with `createHash('sha256').update(text.replace(/\r\n?/g, '\n'), 'utf8').digest('base64')`. Comment that `scripts/csp-coverage.mjs` re-implements this on purpose, as an independent cross-check.
-- [ ] **Step 4: Run and see them pass.** Expected: 28 + 9 pass.
+- [ ] **Step 4: Run and see them pass.** Expected: 82 + 10 pass.
 - [ ] **Step 5: Commit** `feat(infra): derive the content security policy from the built pages`.
 
 ### Task 4: `SecurityHeaders` construct, config and wiring
@@ -309,28 +321,31 @@ export function contentSecurityPolicy(opts: {
 **Files:**
 
 - Create: `infra/lib/constructs/security-headers.ts`
-- Modify: `infra/lib/config.ts` (`PortfolioConfig`, `loadConfig`; also fix the duplicated `messageExpiration` doc comment at lines 23-24, per roadmap #16)
-- Modify: `infra/lib/constructs/static-site.ts` (new props; replace both `ResponseHeadersPolicy.SECURITY_HEADERS` uses at lines 191 and 238)
+- Modify: `infra/lib/config.ts` (`PortfolioConfig`, `loadConfig`)
+- Modify: `infra/lib/constructs/static-site.ts` (new props; replace both `ResponseHeadersPolicy.SECURITY_HEADERS` uses at lines 191 and 236; update the class doc comment at line 142, "managed security headers")
 - Modify: `infra/lib/portfolio-stack.ts` (pass config through)
-- Modify: `infra/cdk.json` (`context.portfolio.csp = { "mode": "report-only", "analyticsOrigins": ["<Task 0 Step 6 origin>"] }`)
-- Test: `infra/test/portfolio-stack.test.ts` (or `infra/test/support.ts` plus a new file if the alarms plan's Task 2 landed first)
+- Modify: `infra/cdk.json` (`context.portfolio.csp = { "mode": "report-only", "scriptOrigins": ["https://static.cloudflareinsights.com"], "connectOrigins": ["https://cloudflareinsights.com"] }`)
+- Modify: `infra/test/support.ts` (`config` gains `csp`; `fakeBuilds()` gains the inline script)
+- Test: `infra/test/portfolio-stack.test.ts`, `infra/test/portfolio-app.test.ts` (real `cdk.json` context)
 
 **Interfaces:**
 
 - Consumes: Task 3's functions.
-- Produces: `PortfolioConfig.csp: { mode: CspMode; analyticsOrigins: string[] }` (default `{ mode: 'report-only', analyticsOrigins: [] }`). `new SecurityHeaders(scope, id, { contentSecurityPolicy: string; mode: CspMode })` with `readonly policy: ResponseHeadersPolicy`. `StaticSiteProps.csp: PortfolioConfig['csp']`.
+- Produces: `PortfolioConfig.csp: { mode: CspMode; scriptOrigins: string[]; connectOrigins: string[] }` (default `{ mode: 'report-only', scriptOrigins: [], connectOrigins: [] }`). `new SecurityHeaders(scope, id, { contentSecurityPolicy: string; mode: CspMode })` with `readonly policy: ResponseHeadersPolicy`. `StaticSiteProps.csp: PortfolioConfig['csp']`.
 
 - [ ] **Step 1: Write failing tests**
   - `fakeBuilds()` gains an inline `<script>t()</script>` in `index.html` and `about/index.html`. Existing tests must still pass.
-  - `it('sends the CSP in report-only mode with the managed security headers kept')`: one `AWS::CloudFront::ResponseHeadersPolicy` named `TestStack-site-headers`. `CustomHeadersConfig.Items` = `[{ Header: 'Content-Security-Policy-Report-Only', Value: <contentSecurityPolicy({ scriptHashes: [hash of 't()'], analyticsOrigins: [], mode: 'report-only' })>, Override: true }]`. `SecurityHeadersConfig` has no `ContentSecurityPolicy` and has `ReferrerPolicy` `strict-origin-when-cross-origin`, HSTS `AccessControlMaxAgeSec: 31536000` without subdomains or preload, `ContentTypeOptions`, `FrameOptions: DENY`, `XSSProtection: { Protection: false }`, all `Override: true`.
+  - `it('sends the CSP in report-only mode with the managed security headers kept')`: one `AWS::CloudFront::ResponseHeadersPolicy` named `TestStack-site-headers`. `CustomHeadersConfig.Items` = `[{ Header: 'Content-Security-Policy-Report-Only', Value: <contentSecurityPolicy({ scriptHashes: [hash of 't()'], scriptOrigins: [], connectOrigins: [], mode: 'report-only' })>, Override: true }]`. `SecurityHeadersConfig` has no `ContentSecurityPolicy` and has `ReferrerPolicy` `strict-origin-when-cross-origin`, HSTS `AccessControlMaxAgeSec: 31536000` without subdomains or preload, `ContentTypeOptions`, `FrameOptions: DENY`, `XSSProtection: { Protection: false }`, all `Override: true`.
   - `it('enforces the CSP when configured')`: with `csp.mode: 'enforce'`, `SecurityHeadersConfig.ContentSecurityPolicy.ContentSecurityPolicy` holds the enforcing string and there are no custom headers.
   - `it('attaches the site headers policy to every behavior')`: the default and all three additional behaviors reference the new policy (`Ref`), and none uses `67f7725c-6f97-4210-82d7-5512b31e9d03`.
-  - `it('refuses external scripts that are not allowlisted')`: a fixture with `<script defer src="https://cloud.umami.is/script.js">` and empty `analyticsOrigins` makes synth throw `/https:\/\/cloud\.umami\.is.*analyticsOrigins/`. With the origin listed, it synthesizes, and the origin appears in `script-src` and `connect-src`.
-  - `describe('loadConfig')`, `it('reads the CSP mode and analytics origins from context')`: defaults; reads `{ mode: 'enforce', analyticsOrigins: ['https://cloud.umami.is'] }`; throws on mode `'off'` and on origin `'http://x'`.
+  - `it('refuses external scripts that are not allowlisted')`: a fixture with the Cloudflare beacon tag and empty `scriptOrigins` makes synth throw `/https:\/\/static\.cloudflareinsights\.com.*scriptOrigins/`.
+  - `it('allows the analytics origins only when the build has the beacon')`: with both lists configured, the beacon fixture puts `https://static.cloudflareinsights.com` in `script-src` and `https://cloudflareinsights.com` in `connect-src`; the default fixture (no external script) puts neither in the CSP.
+  - `describe('loadConfig')`, `it('reads the CSP mode and analytics allowlists from context')`: defaults; reads `{ mode: 'enforce', scriptOrigins: ['https://static.cloudflareinsights.com'], connectOrigins: ['https://cloudflareinsights.com'] }`; throws on mode `'off'`, on origin `'http://x'` and on a non-array list.
+  - In `portfolio-app.test.ts`: the real `cdk.json` context yields `mode: 'report-only'` and the two Cloudflare lists (Part C flips the mode).
   - In `'names CloudFront functions and the web ACL within the execution policy pattern'`: `named.hasResourceProperties('AWS::CloudFront::ResponseHeadersPolicy', { ResponseHeadersPolicyConfig: { Name: stackName + '-site-headers' } })`.
 - [ ] **Step 2: Run and see them fail.** Run `pnpm --filter @portfolio/infra test`.
-- [ ] **Step 3: Implement.** In `StaticSite`, compute `inlineScriptHashes(props.siteDistPath)`. Check `externalScriptOrigins` against `props.csp.analyticsOrigins` and throw on any unlisted origin. Build the string and create `SecurityHeaders`. Replace the managed policy in `s3Behavior` and in `/api/*`. Update the class doc comment ("managed security headers" becomes the custom policy). `loadConfig` reads only context, with no env variable (Design decisions › Mode switch).
-- [ ] **Step 4: Run and see them pass**, then `HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ pnpm synth`. Expected: synth succeeds, and `grep -o "sha256-[A-Za-z0-9+/=]*" infra/cdk.out/PortfolioStack.template.json | sort -u` prints today's theme hash.
+- [ ] **Step 3: Implement.** In `StaticSite`, compute `inlineScriptHashes(props.siteDistPath)` and `externalScriptOrigins(…)`. Throw on any origin not in `props.csp.scriptOrigins`. Pass the configured lists to `contentSecurityPolicy` only when the build has an external script, otherwise empty lists. Create `SecurityHeaders`, replace the managed policy in `s3Behavior` and in `/api/*`, and update the class doc comment. `loadConfig` reads only context, with no env variable (Design decisions › Mode switch).
+- [ ] **Step 4: Run and see them pass**, then the gate `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check`. Expected: it passes, and `grep -o "sha256-[A-Za-z0-9+/=]*" infra/cdk.check.out/PortfolioStack.template.json | sort -u` prints today's theme hash, with no `cloudflareinsights` in that template (the gate's build has no token).
 - [ ] **Step 5: Commit** `feat(infra): serve a build-derived CSP in report-only mode with the existing security headers`.
 
 ### Task 5: Independent post-synth CSP coverage check
@@ -339,18 +354,26 @@ export function contentSecurityPolicy(opts: {
 
 - Create: `scripts/csp-coverage.mjs`
 - Create: `scripts/csp-coverage.test.mjs` (runs in `test:tools`)
-- Modify: `package.json` (`check` ends with `&& pnpm test:csp`; new `"test:csp": "node scripts/csp-coverage.mjs frontend/dist infra/cdk.out"`)
+- Modify: `package.json` (`check` ends with `&& pnpm test:csp`; new `"test:csp": "node scripts/csp-coverage.mjs frontend/dist infra/cdk.check.out"`)
+- Modify: `.github/workflows/deploy.yml` (after `- run: pnpm synth`: `- run: node scripts/csp-coverage.mjs frontend/dist infra/cdk.out`), `scripts/deploy-workflow.test.mjs`
 
 **Interfaces:**
 
-- Produces: `export function coverageProblems(distDir: string, csp: string): string[]` (empty means covered), `export function cspFromTemplate(template: object): string`, and `export function cspFromHeaders(text: string): string`. CLI: `node scripts/csp-coverage.mjs <dist-dir> <cdk.out-dir>` reads the single `*.template.json` containing an `AWS::CloudFront::ResponseHeadersPolicy`. `node scripts/csp-coverage.mjs <dist-dir> -` reads raw response headers (`curl -sI`) from stdin. `--print` prints the CSP value. Exit codes: 0 when covered, 1 with one line per problem.
+- Produces: `export function coverageProblems(distDir: string, csp: string): string[]` (empty means covered), `export function cspFromTemplate(template: object): string`, `export function cspFromHeaders(text: string): string`, and `export function stackTemplatePath(assemblyDir: string): string`. CLI: `node scripts/csp-coverage.mjs <dist-dir> <cloud-assembly-dir>` reads `manifest.json`, requires exactly one artifact of type `aws:cloudformation:stack`, and reads its `properties.templateFile` (the directory can hold stale templates from earlier synths, such as a validation stack). `node scripts/csp-coverage.mjs <dist-dir> -` reads raw response headers (`curl -sI`) from stdin. `--print` prints the CSP value. Exit codes: 0 when covered, 1 with one line per problem.
 
-`coverageProblems` reports: an inline executable script whose normalized hash isn't in `script-src`; an external script whose origin isn't in `script-src`; any `style="` attribute or `<style>` element (`style-src` has no `'unsafe-inline'`); `'unsafe-inline'` or `'unsafe-eval'` anywhere; and a missing `connect-src` origin for any external script origin.
+`coverageProblems` reports:
 
-- [ ] **Step 1: Write failing tests:** one covered fixture (exit-0 path); one test per problem kind above; `cspFromTemplate` picks the Report-Only custom header or the enforcing security header from a template fragment; `cspFromHeaders` is case-insensitive and accepts either header name.
+- an inline executable script whose normalized hash isn't in `script-src`;
+- an external script whose origin isn't in `script-src`;
+- an external script present while `connect-src` has no `https://` origin (the beacon endpoint);
+- no external script while `script-src` or `connect-src` lists any `https://` origin (the allowlists must only appear for an analytics build);
+- any `style="` attribute or `<style>` element (`style-src` has no `'unsafe-inline'`);
+- `'unsafe-inline'`, `'unsafe-eval'`, `'unsafe-hashes'` or `'strict-dynamic'` anywhere.
+
+- [ ] **Step 1: Write failing tests:** one covered fixture without analytics and one with the beacon tag and both Cloudflare origins (exit-0 paths); one test per problem kind above; `cspFromTemplate` picks the Report-Only custom header or the enforcing security header from a template fragment; `cspFromHeaders` is case-insensitive and accepts either header name; `stackTemplatePath` ignores a stray `*.template.json` not in the manifest and throws when the manifest has zero or two stacks; `deploy-workflow.test.mjs` asserts the strict-synth coverage step follows `pnpm synth`.
 - [ ] **Step 2: Run and see them fail.** Run `pnpm test:tools`.
 - [ ] **Step 3: Implement.** Re-implement the extraction independently of `infra/lib/csp.ts`. Don't import across packages: two implementations cross-check each other.
-- [ ] **Step 4: Run the full gate.** Run `HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ pnpm check`. Expected: everything passes, ending with the coverage line for `frontend/dist`. Then prove the gate bites: temporarily edit one character inside the `frontend/index.html` theme script, run `pnpm --filter @portfolio/frontend build && node scripts/csp-coverage.mjs frontend/dist infra/cdk.out` **without** re-synthesizing, and expect exit 1 naming the new hash. Revert, rebuild and re-synth.
+- [ ] **Step 4: Run the full gate.** Run `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check`. Expected: everything passes, ending with the coverage line for `frontend/dist`. Then prove the gate bites: temporarily edit one character inside the `frontend/index.html` theme script, run `pnpm --filter @portfolio/frontend build && node scripts/csp-coverage.mjs frontend/dist infra/cdk.check.out` **without** re-synthesizing, and expect exit 1 naming the new hash. Revert, rebuild and re-run the gate.
 - [ ] **Step 5: Commit** `test(tools): fail the check when the built pages need sources the CSP does not allow`.
 
 ### Task 6: `SiteAccessLogs` — standard logging v2 to an expiring bucket
@@ -358,8 +381,8 @@ export function contentSecurityPolicy(opts: {
 **Files:**
 
 - Create: `infra/lib/constructs/access-logs.ts`
-- Modify: `infra/lib/constructs/static-site.ts` (instantiate after the distribution; expose `readonly accessLogs: SiteAccessLogs`)
-- Modify: `infra/lib/config.ts` (`accessLogRetentionDays`), `infra/cdk.json` (`context.portfolio.accessLogs = { "retentionDays": 30 }`) **(Q2)**
+- Modify: `infra/lib/constructs/static-site.ts` (`new SiteAccessLogs(this, 'Logs', …)` after the distribution; expose `readonly accessLogs: SiteAccessLogs`)
+- Modify: `infra/lib/config.ts` (`accessLogs`), `infra/cdk.json` (`context.portfolio.accessLogs = { "retentionDays": 30 }`), `infra/test/support.ts` (`config` gains `accessLogs`)
 - Modify: `infra/lib/portfolio-stack.ts` (output `AccessLogBucketName`)
 - Test: `infra/test/portfolio-stack.test.ts`
 
@@ -396,98 +419,230 @@ export interface SiteAccessLogsProps {
   distribution: Distribution;
   retentionDays: number;
 }
+/** Bucket at `<parent>/Logs/Bucket`, so its logical ID starts `SiteLogsBucket`. */
 export class SiteAccessLogs extends Construct {
   readonly bucket: Bucket;
 }
 ```
 
+`PortfolioConfig.accessLogs: { retentionDays: number }` (default `{ retentionDays: 30 }`).
+
 - [ ] **Step 1: Write failing tests**
   - Change `'keeps every bucket private, encrypted, versioned and SSL-only'` to cover the site and messages buckets by logical-ID prefix. Add `it('keeps access logs private, unversioned and expiring')`: the bucket with logical ID starting `SiteLogsBucket` has the public access block, SSE `AES256`, `OwnershipControls` `BucketOwnerEnforced`, no `VersioningConfiguration`, and lifecycle rules `ExpirationInDays: 30` and `AbortIncompleteMultipartUpload.DaysAfterInitiation: 1`. Its `DeletionPolicy` is `Retain`. The bucket policy contains the SSL deny.
-  - `it('lets only this distribution's log delivery write under AWSLogs/')`: the log bucket policy has an allow for `Service: 'delivery.logs.amazonaws.com'`, `s3:PutObject` on `<bucket arn>/AWSLogs/123456789012/*`, with `StringEquals` `s3:x-amz-acl: bucket-owner-full-control` and `aws:SourceAccount: '123456789012'`, and `ArnLike aws:SourceArn` = the delivery source's `Arn` (`Fn::GetAtt`). Plus `s3:GetBucketAcl` and `s3:ListBucket` on the bucket ARN, with the same source conditions.
-  - `it('delivers standard logs v2 with the privacy-minimal field set')`: `AWS::Logs::DeliverySource` `{ Name: 'TestStack-site-access', LogType: 'ACCESS_LOGS', ResourceArn: <distribution arn> }`. `AWS::Logs::DeliveryDestination` `{ Name: 'TestStack-site-access-s3', OutputFormat: 'json', DestinationResourceArn: <bucket GetAtt Arn> }`. `AWS::Logs::Delivery` with `RecordFields` deep-equal to `ACCESS_LOG_FIELDS`, `S3SuffixPath: '{DistributionId}/{yyyy}/{MM}/{dd}/{HH}'` and `DependsOn` including the source, the destination and the bucket policy. Assert that none of the Global Constraints' excluded fields appears.
+  - `it('lets only this distribution's log delivery write under AWSLogs/')`: the log bucket policy has an allow for `Service: 'delivery.logs.amazonaws.com'`, `s3:PutObject` on `<bucket arn>/AWSLogs/123456789012/*`, with `StringEquals` `s3:x-amz-acl: bucket-owner-full-control` and `aws:SourceAccount: '123456789012'`, and `ArnLike aws:SourceArn` = the delivery source's `Arn` (`Fn::GetAtt`). Plus `s3:GetBucketAcl` and `s3:ListBucket` on the bucket ARN, with the same source conditions (D4). Match ARNs as synthesized (partition literals are on: `arn:aws` joins), never a hard-coded `${AWS::Partition}`.
+  - `it('delivers standard logs v2 with the privacy-minimal field set')`: `AWS::Logs::DeliverySource` `{ Name: 'TestStack-site-access', LogType: 'ACCESS_LOGS', ResourceArn: <the distribution's ARN, built from its Ref> }`. `AWS::Logs::DeliveryDestination` `{ Name: 'TestStack-site-access-s3', OutputFormat: 'json', DestinationResourceArn: <bucket GetAtt Arn> }`. `AWS::Logs::Delivery` with `RecordFields` deep-equal to `ACCESS_LOG_FIELDS`, `S3SuffixPath: '{DistributionId}/{yyyy}/{MM}/{dd}/{HH}'` and `DependsOn` including the source, the destination and the bucket policy. Assert that none of the Global Constraints' excluded fields appears.
   - `it('never uses legacy standard logging')`: the distribution config has no `Logging` key.
-  - `loadConfig`: `retentionDays` defaults to 30; throws outside 1-365 or for non-integers.
-  - Named-resources test: under the validation stack id, the source and destination names start with `PortfolioSecurityValidationStack-` and are ≤ 60 characters.
+  - `loadConfig`: `accessLogs.retentionDays` defaults to 30; throws outside 1-365 or for non-integers.
+  - Named-resources test: under the validation stack id, the source and destination names are exactly `PortfolioSecurityValidationStack-site-access` and `…-site-access-s3` (fixed names, no hash, ≤ 60 characters), since renaming the source forces a replacement (Review Focus 3).
 - [ ] **Step 2: Run and see them fail.** Run `pnpm --filter @portfolio/infra test`.
-- [ ] **Step 3: Implement.** Build the bucket as decided. `addToResourcePolicy` for the two statements. Use `CfnDeliverySource`, `CfnDeliveryDestination` and `CfnDelivery` (`deliverySourceName: source.name`, `deliveryDestinationArn: destination.attrArn`), then `delivery.addDependency(source)`, `delivery.addDependency(destination)` and `destination.node.addDependency(bucket.policy!)`. Throw if the stack region isn't `us-east-1` (v2 for CloudFront is configured there). Comment on the field list: why each excluded field is excluded (L-01), and that no field holds request bodies.
-- [ ] **Step 4: Run and see them pass**, then `HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ pnpm check`.
+- [ ] **Step 3: Implement.** Build the bucket as decided. `addToResourcePolicy` for the two statements. Use `CfnDeliverySource`, `CfnDeliveryDestination` and `CfnDelivery` (`deliverySourceName: source.name`, `deliveryDestinationArn: destination.attrArn`), then `delivery.addDependency(source)`, `delivery.addDependency(destination)` and `destination.node.addDependency(bucket.policy!)`. Throw if the stack region isn't `us-east-1` (v2 for CloudFront is configured there). Comment on the field list: why each excluded field is excluded (L-01), and that no field holds request bodies. Comment on the source: one per distribution, never rename it.
+- [ ] **Step 4: Run and see them pass**, then `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check`.
 - [ ] **Step 5: Commit** `feat(infra): deliver privacy-minimal CloudFront access logs to an expiring bucket`.
 
 ### Task 7: `PortfolioToolkit` allows the new resources
 
 **Files:**
 
-- Modify: `infra/bootstrap/toolkit.mjs` (parameters `ResponseHeadersPolicyId` with `idPattern` and default `'*'`; `LogsBucketPattern` with `[a-z0-9][a-z0-9-]+-sitelogsbucket[a-z0-9*-]+` and default `portfoliostack-sitelogsbucket*`)
-- Modify: `infra/bootstrap/portfolio-execution-policy.json`
-- Modify: `infra/bootstrap/README.md` (parameter table; the "first deployment surfaced" sentence)
+- Create: `infra/bootstrap/portfolio-site-edge-policy.json`
+- Modify: `infra/bootstrap/toolkit.mjs` (parameters `ResponseHeadersPolicyId: stringParameter(idPattern)` and `LogsBucketPattern: stringParameter('[a-z0-9][a-z0-9-]+-sitelogsbucket[a-z0-9*-]+')`, both without defaults; append `ResponseHeadersPolicyId` as the **last** entry of `scopedResourceIds`; load the new policy and add resource `SiteEdgeProvisioningPolicy`)
+- Modify: `infra/bootstrap/portfolio-execution-policy.json` (only `ApplicationBuckets` gains `arn:${AWS::Partition}:s3:::${LogsBucketPattern}`, as its **last** resource; the B2 guard relies on both positions)
+- Modify: `infra/bootstrap/README.md` (parameter table; the managed-policy paragraph)
 - Test: `infra/bootstrap/policy.test.mjs`
 
 **Interfaces:**
 
 - Consumes: Task 0 Step 1 (authoritative actions), and the names from Global Constraints.
+- Produces: `SiteEdgeProvisioningPolicy` (`AWS::IAM::ManagedPolicy`, `ManagedPolicyName: portfolio-${Qualifier}-site-edge-${AWS::Region}`, `Roles: [CloudFormationExecutionRole]`) with these Sids, adjusted to Task 0 Step 1:
+  - `SiteHeadersPolicy`: the get/update/delete actions for `AWS::CloudFront::ResponseHeadersPolicy` on `arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:response-headers-policy/${ResponseHeadersPolicyId}`.
+  - `CreateSiteHeadersPolicy`: exactly `cloudfront:CreateResponseHeadersPolicy` on `*`.
+  - `AllowDistributionLogDelivery`: `cloudfront:AllowVendedLogDeliveryForResource` on `distribution/${DistributionId}` (if Task 0 Step 1 lists it).
+  - `SiteAccessLogDelivery`: the delivery handler actions plus `logs:TagResource`, `logs:UntagResource`, `logs:ListTagsForResource` on `delivery-source:${AppStackName}-site-access`, `delivery-destination:${AppStackName}-site-access-s3` and `delivery:*` (delivery IDs are generated, so `delivery:*` is the narrowest form).
+  - `DescribeLogDeliveries`: any describe action Task 0 shows needs `Resource: "*"`.
 
-- [ ] **Step 1: Write failing tests**, one per change, in the `ContactConfigurationSet` style (exact sorted actions, exact `Fn::Sub` resources, no `*` in actions):
-  - `ApplicationBuckets` resources now also include `arn:${AWS::Partition}:s3:::${LogsBucketPattern}`, and its action list is unchanged.
-  - `SiteHeadersPolicy`: the Task 0 get/update/delete actions for `AWS::CloudFront::ResponseHeadersPolicy` on `arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:response-headers-policy/${ResponseHeadersPolicyId}`.
-  - `CreateCloudFrontResources` adds `cloudfront:CreateResponseHeadersPolicy`, and nothing else changes.
-  - `SiteAccessLogDelivery`: the `logs:*Delivery*` handler actions on `delivery-source:${AppStackName}-site-access`, `delivery-destination:${AppStackName}-site-access-s3` and `delivery:*`. Delivery IDs are generated, so `delivery:*` is the narrowest form. Test that this is the only `delivery:*` resource.
-  - `Distribution` gains `cloudfront:AllowVendedLogDeliveryForResource`, if Task 0 Step 1 lists it.
-  - Any describe action that needs `Resource: "*"` gets its own Sid, `DescribeLogDeliveries`, with a test pinning its exact action list.
-  - The toolkit has the two new parameters with the defaults above. `WorkloadBoundary` deep-equals its current value.
-- [ ] **Step 2: Run and see them fail.** Run `pnpm test:tools`. Expected: the new tests fail; the 35 existing ones (plus Task 2 and Task 5 additions) pass.
-- [ ] **Step 3: Implement.** README table: add `ResponseHeadersPolicyId` to the `*`-until-the-stack-exists row and `LogsBucketPattern` to the bucket row.
-- [ ] **Step 4: Run the gate.** Run `HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ pnpm check`. Then render and inspect: `node infra/bootstrap/toolkit.mjs "$TMPDIR/toolkit.json"`, and confirm the new Sids are present.
+- [ ] **Step 1: Write failing tests**, one per change, in the `ContactConfigurationSet` and mail-domain style (exact sorted actions, exact `Fn::Sub` resources, no `*` in actions):
+  - `the site-edge policy is a separate managed policy on the execution role`: type, name, `Roles`, and the exact Sid list above.
+  - One test per Sid with its exact actions and resources. `delivery:*` is the only `delivery:*` resource anywhere in the toolkit.
+  - In the managed policy, the `*`-resource Sids are exactly `['CreateSiteHeadersPolicy', 'DescribeLogDeliveries']` (or the subset Task 0 justifies). The inline list in `'CloudFront and ACM management is scoped to the ID parameters'` stays `['CreateCloudFrontResources', 'FindLogGroups', 'RequestCertificate']`, and that test gains `SiteHeadersPolicy`'s ARN.
+  - `the resolved site-edge policy stays within the managed policy size limit` (≤ 6,144, with the validation-stack values used by the alarm test).
+  - New: `the resolved inline application policy stays within IAM's aggregate inline limit` (≤ 10,240 resolved, validation-stack values plus realistic IDs and patterns; today 9,021).
+  - `'production resource IDs cannot be wildcards unless explicitly allowed'` covers six IDs, including `ResponseHeadersPolicyId` without a default.
+  - `ApplicationBuckets` resources now also include `arn:${AWS::Partition}:s3:::${LogsBucketPattern}`, and its action list is unchanged. `LogsBucketPattern` has no default and its pattern accepts `portfoliostack-sitelogsbucket*` and `portfoliosecurityvalidationstack-sitelogsbucket*`.
+  - `WorkloadBoundary` deep-equals its current value. The compact toolkit render stays ≤ 51,200 bytes (27,651 today).
+- [ ] **Step 2: Run and see them fail.** Run `pnpm test:tools`. Expected: the new tests fail; the 89 existing ones (plus Task 2 and Task 5 additions) pass.
+- [ ] **Step 3: Implement.** README table: add `ResponseHeadersPolicyId` to the ID row (physical ID; `*` only with `AllowWildcardIds=true` for initial creation) and `LogsBucketPattern` to the bucket row. Add a sentence to the managed-policy paragraph for the site-edge policy.
+- [ ] **Step 4: Run the gate.** Run `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check`. Then render and size-check: `node.exe infra/bootstrap/toolkit.mjs "$TMPDIR/toolkit-review.json"`, `write_inline_toolkit "$TMPDIR/toolkit.json" < "$TMPDIR/toolkit-review.json"`, and confirm the new resource and Sids are present.
 - [ ] **Step 5: Commit** `feat(toolkit): allow the site headers policy, the access log bucket and its log delivery`.
 
 ### Task 8: Docs, review and PR
 
-**Files:** `README.md`, `ROADMAP.md`, `frontend/index.html` (the comment "A future CSP needs its hash" becomes: "the CSP allows it by hash, derived at synth; changing this script changes the hash and needs a stack release"), `frontend/src/components/seo/PersonJsonLd.tsx` (comment tense).
+**Files:** `README.md`, `ROADMAP.md`, `infra/bootstrap/README.md`, `frontend/index.html` (the comment "A future CSP needs its hash" becomes: "the CSP allows it by hash, derived at synth; changing this script changes the hash and needs a stack release"), `frontend/src/components/seo/PersonJsonLd.tsx` (comment tense).
 
-- [ ] **Step 1: README.** Architecture bullets: the custom response headers policy, access logs and analytics. New `### Security headers and CSP` section after `### Contact origin`: the mode, how the hash is derived, the synth guard, `pnpm test:csp`, the B4 local preview recipe, how to enforce and roll back. New `### Access logs and analytics` section after `### Contact retention`: fields kept and excluded and why (L-01), retention, the path `AWSLogs/<account>/CloudFront/<distribution>/<yyyy>/<MM>/<dd>/<HH>/`, the read commands from B8, and the Umami dashboard. Repository variables list: add the two `VITE_ANALYTICS_*`. Environment variables table: the same two, plus `PREVIEW_CSP`. Known coupling (from roadmap #9): changing the inline theme script needs a stack release.
-- [ ] **Step 2: ROADMAP.** #14 and #18 → 🔜 with "Report-Only live; enforce after Part C". Phase 2 lines updated. In #9, add a coupling bullet: frontend CD must run `curl -sI <site> | node scripts/csp-coverage.mjs frontend/dist -` before uploading, and stop if the live header doesn't cover the new build.
-- [ ] **Step 3: Gate and commit.** Run `HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ pnpm check`, then commit `docs: describe the CSP, access logs and analytics`.
-- [ ] **Step 4: Review.** Run superpowers:requesting-code-review on the whole branch and fix the findings. A security-focused diff review (differential-review) is recommended, because the change touches IAM and response headers.
-- [ ] **Step 5: PR.** Push, open a PR to `main` and wait for CI. The owner merges; the agent never merges.
+- [ ] **Step 1: README.** Architecture bullets: the custom response headers policy, access logs and analytics. New `### Security headers and CSP` section after `### Contact origin`: the mode, how the hash is derived, the two analytics allowlists and when they're emitted, the synth guard, `pnpm test:csp` (and the strict-synth check in the release workflow), the B4 local preview recipe, how to enforce and roll back. New `### Access logs and analytics` section after `### Contact retention`: fields kept and excluded and why (L-01), retention, the path `AWSLogs/<account>/CloudFront/<distribution>/<yyyy>/<MM>/<dd>/<HH>/`, the read commands from B8, and Cloudflare Web Analytics (dashboard, token variable, no SRI, what the docs say about data). Repository variables list: add `VITE_CF_ANALYTICS_TOKEN`. Environment variables table: the same, plus `PREVIEW_CSP`. Troubleshooting table: "For the site headers policy and access log delivery, review `portfolio-site-edge-policy.json`". Known coupling (from roadmap #9): changing the inline theme script needs a stack release.
+- [ ] **Step 2: infra/bootstrap/README.** "Prepare, freeze and execute": "any of the five IDs is `*`" becomes six, noting that `ResponseHeadersPolicyId=*` with `AllowWildcardIds=true` is the expected state between B2 and B9 of this plan's first release only.
+- [ ] **Step 3: ROADMAP.** #14 and #18 → 🔜 with "Report-Only live; enforce after Part C". Phase 2 lines updated (Cloudflare Web Analytics instead of "Plausible/Umami"). In #9, add a coupling bullet: frontend CD must run `curl -sI <site> | node scripts/csp-coverage.mjs frontend/dist -` before uploading, and stop if the live header doesn't cover the new build; the frontend pipeline also needs `VITE_CF_ANALYTICS_TOKEN`.
+- [ ] **Step 4: Gate and commit.** Run `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check`, then commit `docs: describe the CSP, access logs and analytics`.
+- [ ] **Step 5: Review.** Run superpowers:requesting-code-review on the whole branch and fix the findings. A security-focused diff review (differential-review) is recommended, because the change touches IAM and response headers.
+- [ ] **Step 6: PR.** Push, open a PR to `main` and wait for CI. The owner merges; the agent never merges.
 
 ---
 
 ## Part B — Rollout in Report-Only (operator runs, agent verifies)
 
-The SES plan's Part B is the template: freeze and verification are **required**. Order: B1 → B2 (toolkit) → B3 (build) → B4 (local preview) → B5 (prepare + gate) → B6 (freeze, verify, execute) → B7 (reopen) → B8 (verify).
+Freeze and verification are **required**, as in every release. Order: B1 → B2 (toolkit) → B3 (build) → B4 (local preview) → B5 (prepare + gate) → B6 (freeze, verify, execute) → B7 (reopen) → B8 (verify) → B9 (narrow the toolkit, record).
+
+Shell setup for B2, B6, B7 and B9 (Git Bash, repo root on up-to-date `main`): define the toolkit helpers (`write_inline_toolkit`, `fetch_toolkit_template`, `review_toolkit_change_set`) from [toolkit-hardening Step 2](2026-12-02-toolkit-hardening.md#step-2-operator-read-only-infrastructure-preflight-physical-ids-toolkit-state-standard-template), then:
+
+```sh
+: "${TMPDIR:=/tmp}"
+WORK="$TMPDIR/csp-release" && mkdir -p "$WORK"
+```
 
 ### B1: Preconditions
 
-- [ ] Task 0 is complete, the PR is merged, and the repository variables are set (`gh variable list` shows both `VITE_ANALYTICS_*`).
-- [ ] No other plan's release is half-done: toolkit `FreezeAssets=false` (Task 0 Step 3). If the alarms plan (#10) merged too, its toolkit changes ship in the same B2 and its Part B checks run in B8.
+- [ ] Task 0 is complete, the PR is merged, and `gh variable list` shows `VITE_CF_ANALYTICS_TOKEN`.
+- [ ] No other release is half-done: toolkit `FreezeAssets=false`, `AllowWildcardIds=false`, no `*` IDs (Task 0 Step 3, repeated now if days have passed).
 
-### B2: Redeploy `PortfolioToolkit` (admin)
+### B2: Redeploy `PortfolioToolkit` (admin), with the landing guard
 
-- [ ] On up-to-date `main`, render and diff (the command from SES plan B1):
+- [ ] **[agent]** Write `$WORK/toolkit-guard.mjs`:
 
-```sh
-node infra/bootstrap/toolkit.mjs "$TMPDIR/toolkit.json"
-aws cloudformation get-template --stack-name PortfolioToolkit --profile admin --region us-east-1 \
-  --query TemplateBody --output json > "$TMPDIR/toolkit-live.json"
-diff <(node -e "console.log(JSON.stringify(JSON.parse(require('fs').readFileSync(process.argv[1])),null,2))" "$TMPDIR/toolkit-live.json") "$TMPDIR/toolkit.json"
+```js
+// node.exe toolkit-guard.mjs <live-template> <release-template> <toolkit-parameters>
+import { readFileSync } from 'node:fs';
+const [livePath, releasePath, paramsPath] = process.argv.slice(2);
+const read = (path) => JSON.parse(readFileSync(path, 'utf8'));
+const live = read(livePath);
+const release = read(releasePath);
+const params = Object.fromEntries(read(paramsPath).map((p) => [p.ParameterKey, p.ParameterValue]));
+const POLICY = 'SiteEdgeProvisioningPolicy';
+const NEW_PARAMETERS = ['LogsBucketPattern', 'ResponseHeadersPolicyId'];
+const IDS = [
+  'DistributionId',
+  'OriginRequestPolicyId',
+  'SiteOacId',
+  'ContactOacId',
+  'CertificateId',
+];
+const LOGS_BUCKET = { 'Fn::Sub': 'arn:${AWS::Partition}:s3:::${LogsBucketPattern}' };
+const canonical = (value) =>
+  Array.isArray(value)
+    ? value.map(canonical)
+    : value && typeof value === 'object'
+      ? Object.fromEntries(
+          Object.keys(value)
+            .toSorted()
+            .map((k) => [k, canonical(value[k])]),
+        )
+      : value;
+const same = (a, b) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+const buckets = (template) =>
+  template.Resources.CloudFormationExecutionRole.Properties.Policies.flatMap(
+    (policy) => policy.PolicyDocument.Statement,
+  ).find((statement) => statement.Sid === 'ApplicationBuckets');
+const added = (section) =>
+  Object.keys(release[section] ?? {})
+    .filter((k) => !Object.hasOwn(live[section] ?? {}, k))
+    .toSorted();
+const removed = (section) =>
+  Object.keys(live[section] ?? {}).filter((k) => !Object.hasOwn(release[section] ?? {}, k));
+// The live template with exactly this plan's toolkit change applied must equal the release render.
+const expected = structuredClone(live);
+expected.Resources[POLICY] = release.Resources[POLICY];
+for (const name of NEW_PARAMETERS) expected.Parameters[name] = release.Parameters[name];
+expected.Rules.NarrowResourceIds.Assertions.push(
+  release.Rules.NarrowResourceIds.Assertions.find(
+    ({ Assert }) => Assert['Fn::Not']?.[0]?.['Fn::Equals']?.[0]?.Ref === 'ResponseHeadersPolicyId',
+  ),
+);
+buckets(expected).Resource = [...[buckets(live).Resource].flat(), LOGS_BUCKET];
+const report = {
+  r2Live:
+    live.Resources.BootstrapVersion?.Properties?.Value === '34' &&
+    Object.hasOwn(live.Parameters, 'AllowWildcardIds') &&
+    Boolean(live.Rules?.NarrowResourceIds),
+  allowWildcardIds: params.AllowWildcardIds ?? null,
+  wildcardIds: IDS.filter((id) => params[id] === '*'),
+  freezeAssets: params.FreezeAssets ?? null,
+  addedResources: added('Resources'),
+  removedResources: removed('Resources'),
+  addedParameters: added('Parameters'),
+  removedParameters: removed('Parameters'),
+  identicalApartFromThisPlan: same(expected, release),
+};
+console.log(JSON.stringify(report, null, 2));
+const stop = (why) => {
+  console.error(`STOP: ${why}`);
+  process.exit(1);
+};
+if (!report.r2Live)
+  stop('the live toolkit is not R2 (version 34 with AllowWildcardIds and NarrowResourceIds).');
+if (report.allowWildcardIds !== 'false' || report.wildcardIds.length > 0) {
+  stop('AllowWildcardIds must be false and the five IDs narrowed before this update.');
+}
+if (report.freezeAssets !== 'false') stop('FreezeAssets must be false.');
+if (
+  report.addedResources.join() !== POLICY ||
+  report.removedResources.length > 0 ||
+  report.addedParameters.join() !== NEW_PARAMETERS.join() ||
+  report.removedParameters.length > 0
+) {
+  stop(`the release toolkit must add only ${POLICY} and ${NEW_PARAMETERS.join(', ')}.`);
+}
+if (!report.identicalApartFromThisPlan) {
+  stop(
+    'the live toolkit differs from the release render beyond this plan. Diff the files; that change needs its own reviewed rollout.',
+  );
+}
+console.log(
+  'PASS: the release adds only the site-edge policy, its two parameters, one rule assertion and the log bucket ARN.',
+);
 ```
 
-**Gate G1 (agent):** the diff contains only the two parameters, the `ApplicationBuckets` resource, `SiteHeadersPolicy`, `SiteAccessLogDelivery`, `CreateCloudFrontResources`, any `DescribeLogDeliveries`/`Distribution` additions, and any merged #10 changes. Anything else: stop.
-
-- [ ] Deploy, then verify:
+- [ ] **[operator]** From the release commit, render the compact release template, save the compact live template (also the rollback copy) and the live parameters, and run the guard:
 
 ```sh
-aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$TMPDIR/toolkit.json" \
-  --capabilities CAPABILITY_NAMED_IAM --profile admin --region us-east-1
-aws iam get-role-policy --role-name "cdk-portfolio-cfn-exec-role-$(aws sts get-caller-identity --profile admin --query Account --output text)-us-east-1" \
-  --policy-name ApplicationResources --profile admin --query "PolicyDocument.Statement[].Sid"
+node.exe infra/bootstrap/toolkit.mjs "$WORK/toolkit-review.json"
+write_inline_toolkit "$WORK/toolkit.json" < "$WORK/toolkit-review.json"
+fetch_toolkit_template "$WORK/toolkit-live.json"
+aws cloudformation describe-stacks --stack-name PortfolioToolkit --profile admin --region us-east-1 \
+  --query "Stacks[0].Parameters[?ParameterKey!='OwnerEmail' && ParameterKey!='SenderEmail']" --output json > "$WORK/toolkit-params.json"
+node.exe "$WORK/toolkit-guard.mjs" "$WORK/toolkit-live.json" "$WORK/toolkit.json" "$WORK/toolkit-params.json"; echo "exit=$?"
 ```
 
-Expected: `Successfully created/updated stack - PortfolioToolkit`, and the Sid list contains `SiteHeadersPolicy` and `SiteAccessLogDelivery`. Known failure: `Parameters: [LogsBucketPattern] must have values`. That means the template has no default; fix it in Task 7, don't pass overrides.
+**Gate G1 (agent):** pass only on `PASS` with `exit=0`. On `STOP`, don't deploy (error protocol › Toolkit update rejected).
+
+- [ ] **[operator]** Create the toolkit change set without executing it, then review it:
+
+```sh
+aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$WORK/toolkit.json" \
+  --parameter-overrides AllowWildcardIds=true 'ResponseHeadersPolicyId=*' 'LogsBucketPattern=portfoliostack-sitelogsbucket*' \
+  --capabilities CAPABILITY_NAMED_IAM --no-execute-changeset --profile admin --region us-east-1
+read -r -p 'Paste the new toolkit change-set ARN: ' toolkit_change_set_arn
+review_toolkit_change_set "$toolkit_change_set_arn"
+```
+
+- [ ] **[agent]** Pass only if:
+  - the deploy printed a new change-set ARN;
+  - `Params` equal `toolkit-params.json` except `AllowWildcardIds=true`, plus `ResponseHeadersPolicyId=*` and `LogsBucketPattern=portfoliostack-sitelogsbucket*` (the five IDs, the DKIM tokens and `FreezeAssets=false` unchanged);
+  - `Changes` is exactly `Add` `SiteEdgeProvisioningPolicy` `AWS::IAM::ManagedPolicy` and `Modify` `CloudFormationExecutionRole` `AWS::IAM::Role` with `Replacement: False` (the `ApplicationBuckets` ARN).
+
+  Otherwise: `aws cloudformation delete-change-set --change-set-name "$toolkit_change_set_arn" --profile admin --region us-east-1`, and stop.
+
+- [ ] **[operator]** Execute only the reviewed ARN, then check:
+
+```sh
+aws cloudformation execute-change-set --change-set-name "$toolkit_change_set_arn" --profile admin --region us-east-1
+aws cloudformation wait stack-update-complete --stack-name PortfolioToolkit --profile admin --region us-east-1
+aws iam list-attached-role-policies --role-name "cdk-portfolio-cfn-exec-role-$(aws sts get-caller-identity --profile admin --query Account --output text)-us-east-1" \
+  --profile admin --query 'AttachedPolicies[].PolicyName'
+```
+
+Expected: the attached list contains `portfolio-portfolio-site-edge-us-east-1` beside the alarms and mail-domain policies. Rollback: deploy `"$WORK/toolkit-live.json"` on the same reviewed path with `AllowWildcardIds=false`.
 
 ### B3: Build the release
 
-- [ ] README › Releasing step 1 (`gh workflow run deploy.yml --ref main -f target=production -f origin-stage=signed -f expire-messages=true` and the following lines). Record `run_id`, `commit`, `assembly_sha256` and `release_dir`.
-- [ ] **Agent:** in the downloaded assembly, `grep -o 'Content-Security-Policy-Report-Only' "$release_dir"/*.template.json | head -1` prints a match, and the template's CSP lists the analytics origin.
+- [ ] README › Releasing step 1 (`gh workflow run deploy.yml --ref main -f target=production -f expire-messages=true` and the following lines). Record `run_id`, `commit`, `assembly_sha256` and `release_dir`. The workflow's strict-synth coverage step must have passed.
+- [ ] **Agent:** in the downloaded assembly, `grep -o 'Content-Security-Policy-Report-Only' "$release_dir"/*.template.json | head -1` prints a match, and the template's CSP lists `https://static.cloudflareinsights.com` in `script-src` and `https://cloudflareinsights.com` in `connect-src`.
 
 ### B4: Local enforcing preview (operator browser, no AWS)
 
@@ -496,13 +651,15 @@ This catches violations before any AWS change, under the **stricter** enforcing 
 - [ ] Agent builds as production and prints the policy:
 
 ```sh
-VITE_SITE_URL=https://iwamototech.ca VITE_ANALYTICS_SCRIPT_URL='<value>' VITE_ANALYTICS_WEBSITE_ID='<value>' \
-  HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ pnpm check
-node scripts/csp-coverage.mjs frontend/dist infra/cdk.out --print
+VITE_SITE_URL=https://iwamototech.ca VITE_CF_ANALYTICS_TOKEN='<token>' \
+  env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check
+node scripts/csp-coverage.mjs frontend/dist infra/cdk.check.out --print
 ```
 
-- [ ] Operator: `PREVIEW_CSP="<printed value>" pnpm --filter @portfolio/frontend preview`. Open each URL in a fresh profile with DevTools › Console open: `/about/`, `/experience/`, `/projects/`, `/contact/` and an unknown path. If preview serves the shell for a clean URL, use `/about/index.html`. On each page, toggle the theme, reload with dark stored, and open a carousel lightbox. On `/contact/`, submit the form once (expected: an error state, since there's no backend in preview; the request itself must not be blocked). Paste the full console text.
-- [ ] **Agent:** zero `Refused to …` lines. `data-domains` keeps the analytics script from sending from `localhost`, which is expected. A blocked `script.js` load is not expected.
+The printed value is the Report-Only form (no `upgrade-insecure-requests`), which suits the plain-HTTP preview; sent as `Content-Security-Policy` it is enforced.
+
+- [ ] Operator: `PREVIEW_CSP="<printed value>" pnpm --filter @portfolio/frontend preview`. Open each URL in a fresh profile with no extensions and DevTools › Console and Network open: `/about/`, `/experience/`, `/projects/`, `/contact/` and an unknown path. If preview serves the shell for a clean URL, use `/about/index.html`. On each page, toggle the theme, reload with dark stored, and open a carousel lightbox. On `/contact/`, submit the form once (expected: an error state, since there's no backend in preview; the request itself must not be blocked). Switch to another tab and back once per page (the beacon reports when the page is first hidden). Paste the full console text and the Network rows for `beacon.min.js` and `/cdn-cgi/rum`.
+- [ ] **Agent:** zero `Refused to …` lines. `beacon.min.js` loads (200) from `static.cloudflareinsights.com`. A `POST https://cloudflareinsights.com/cdn-cgi/rum` from `localhost` may be rejected or ignored by Cloudflare (hostname not under the site, Decision 3); a non-2xx status is acceptable here, a `Refused to connect` line isn't.
 
 ### B5: Prepare and review (prepare/execute profiles)
 
@@ -518,24 +675,24 @@ aws cloudformation describe-change-set --change-set-name "$change_set_arn" --pro
 
 - `Add`: `AWS::CloudFront::ResponseHeadersPolicy`, `AWS::S3::Bucket` (`SiteLogsBucket…`), `AWS::S3::BucketPolicy` (`SiteLogsBucketPolicy…`), `AWS::Logs::DeliverySource`, `AWS::Logs::DeliveryDestination`, `AWS::Logs::Delivery`.
 - `Modify` with `Replacement: False`: `AWS::CloudFront::Distribution`, the `Custom::CDKBucketDeployment` resources (site files changed), and their Lambda/layer if the CDK asset hashes changed.
-- No `Remove`, no `Replacement: True`, no `AWS::SES::*` change, and `release:prepare` didn't exit 2.
+- No `Remove`, no `Replacement: True`, no `AWS::IAM::*` or `AWS::SES::*` change, and `release:prepare` didn't exit 2.
 
 Extra or unexplained rows: stop and run the error protocol.
 
 ### B6: Freeze, verify and execute
 
-- [ ] SES plan B3b: set `FreezeAssets=true`, then `AWS_PROFILE=admin pnpm release:verify "$release_dir" "$commit" "$run_id" "$assembly_sha256" "$change_set_arn"`. Expected: `Verified …`, exit 0. Anything else: don't execute.
+- [ ] README › Releasing step 3 with [infra/bootstrap/README › Prepare, freeze and execute](../../../infra/bootstrap/README.md#prepare-freeze-and-execute): `fetch_toolkit_template "$WORK/toolkit-freeze.json"`, deploy it with `FreezeAssets=true` as the sole override and `--no-execute-changeset`, `review_toolkit_change_set` (only `FreezeAssets` changes; `AllowWildcardIds=true` and `ResponseHeadersPolicyId=*` stay from B2, which is expected for this first release only), execute, wait. Then `AWS_PROFILE=admin pnpm release:verify "$release_dir" "$commit" "$run_id" "$assembly_sha256" "$change_set_arn"`. Expected: `Verified …`, exit 0. Anything else: don't execute.
 - [ ] README › Releasing step 3: describe (it must match B5), execute the recorded ARN only, and wait.
 - [ ] Step-specific known failures (classify with the protocol):
-  - `… not authorized to perform: logs:CreateDelivery` / `logs:PutDeliverySource` / `cloudfront:AllowVendedLogDeliveryForResource`: Task 7 gap. Add with a test, repeat B2, then prepare a new change set (B5).
+  - `… not authorized to perform: logs:CreateDelivery` / `logs:PutDeliverySource` / `logs:TagResource` / `cloudfront:AllowVendedLogDeliveryForResource`: Task 7 gap. Add with a test, repeat B2 (the guard then also allows the corrected policy), then prepare a new change set (B5).
   - `This ResourceId has already been used in another Delivery Source`: Review Focus 3.
   - S3 ACL errors: the v1 path was used by mistake (protocol table).
-  - Response headers policy rejected: see the protocol table (the Report-Only custom header case has a decision point).
+  - Response headers policy rejected: see the protocol table (the Report-Only custom header case is D5's decision point).
   - `AlreadyExists` for `<stack>-site-headers`: a policy with that name exists in the account (names are account-wide). Find it with `aws cloudfront list-response-headers-policies --type custom --profile admin`, and stop for a decision.
 
 ### B7: Reopen publication
 
-- [ ] After B8's header and site checks pass, use the SES plan B5 command (`FreezeAssets=false`).
+- [ ] After B8's header and site checks pass: `fetch_toolkit_template "$WORK/toolkit-reopen.json"`, deploy with `FreezeAssets=false` as the sole override on the reviewed path, review (only `FreezeAssets` changes), execute.
 
 ### B8: Verify
 
@@ -546,13 +703,14 @@ for p in /about /experience /projects /contact /static/does-not-exist.js; do
   echo "== $p"; curl -sI "https://iwamototech.ca$p" | grep -iE '^(content-security-policy|x-frame-options|x-xss-protection|strict-transport-security|referrer-policy|x-content-type-options)'
 done
 curl -sI https://iwamototech.ca/about | node scripts/csp-coverage.mjs frontend/dist -
+curl -s https://iwamototech.ca/about/ | grep -o '<script type="module" src="https://static.cloudflareinsights.com[^>]*>'
 ```
 
-Expected: `content-security-policy-report-only` with the B3 template value on every path; `x-frame-options: DENY`; `x-xss-protection: 0`; the other three unchanged from Task 0 Step 5; and the coverage check exits 0 against a `frontend/dist` built from the released commit with the production variables. CloudFront applies response headers at the edge, so no invalidation is needed. Stale HTML is covered by the shell deployment's `/*` invalidation.
+Expected: `content-security-policy-report-only` with the B3 template value on every path; `x-frame-options: DENY`; `x-xss-protection: 0`; the other three unchanged from Task 0 Step 5; the coverage check exits 0 against a `frontend/dist` built from the released commit with the production token; and the live page carries the beacon tag with the recorded token. CloudFront applies response headers at the edge, so no invalidation is needed. Stale HTML is covered by the shell deployment's `/*` invalidation.
 
-- [ ] **Operator: live browser checks.** Repeat B4's routine on `https://iwamototech.ca` (all routes, both themes, theme reload, lightbox), with one real contact submission. Paste the console text from each page, and the Network-tab row(s) for the analytics script and its event request (URL and status).
-- [ ] **Agent:** zero `[Report Only] Refused …` lines. The analytics script loads from the allowlisted origin. Events go to an origin in `connect-src`. If they go elsewhere, add that origin to `analyticsOrigins` and release again; the Report-Only phase is for exactly this.
-- [ ] **Operator: Umami** shows the visit in its realtime view (with DNT off in that browser).
+- [ ] **Operator: live browser checks.** Repeat B4's routine on `https://iwamototech.ca` and once on `https://www.iwamototech.ca/about` (all routes, both themes, theme reload, lightbox, a tab switch per page), with one real contact submission. Use a profile without ad or tracker blockers. Paste the console text from each page, and the Network rows for `beacon.min.js` and `POST https://cloudflareinsights.com/cdn-cgi/rum` (URL and status).
+- [ ] **Agent:** zero `[Report Only] Refused …` lines. `beacon.min.js` loads from `static.cloudflareinsights.com` (200), and at least one `POST https://cloudflareinsights.com/cdn-cgi/rum` succeeds (2xx). If the beacon posts anywhere else, add that origin to `connectOrigins` and release again; the Report-Only phase is for exactly this.
+- [ ] **Operator: Cloudflare dashboard.** Web Analytics › `iwamototech.ca` shows the visits (apex and `www`) within a few minutes. Paste a screenshot or the visit count.
 - [ ] **Operator: logs** (delivery can take several minutes; retry after 15 and after 60 minutes before calling it a failure):
 
 ```sh
@@ -568,21 +726,41 @@ aws s3api get-bucket-policy --bucket "$log_bucket" --profile admin --query Polic
 
 - [ ] **Agent: parse the pasted sample.** Each line is a JSON object whose key set equals `ACCESS_LOG_FIELDS` exactly. None of the excluded fields is present. No value looks like an IPv4/IPv6 address or an email (`/\b\d{1,3}(\.\d{1,3}){3}\b/`, `/[0-9a-f]{0,4}(:[0-9a-f]{0,4}){2,7}/i`, `/@/`). The `POST /api/contact` line shows only `cs-bytes` (a size), with no body text. Keys start `AWSLogs/<account>/CloudFront/<distribution id>/`. The live bucket policy matches the template's two statements plus the SSL deny, with **no** extra service-appended statement (Review Focus 4). If there is one, copy its exact shape into Task 6's statements in a follow-up so the next release doesn't remove it.
 - [ ] **Operator, about a day later: cost.** In Cost Explorer, filter service CloudWatch and look for usage type `*-S3-Egress-Bytes`. Paste it. Expected: $0.00 or cents. This settles the CloudFront vs CloudWatch docs wording (Design decisions › Log delivery).
-- [ ] **B9:** record the deployed commit and change-set ARN in this plan, and update ROADMAP #14 (Report-Only live) and #18 (✅ after B8).
+
+### B9: Narrow the toolkit and record
+
+- [ ] **[operator]** Narrow `ResponseHeadersPolicyId` (D1), after B7:
+
+```sh
+rhp=$(aws cloudformation describe-stack-resources --stack-name PortfolioStack --profile admin --region us-east-1 --output text \
+  --query "StackResources[?ResourceType=='AWS::CloudFront::ResponseHeadersPolicy'].PhysicalResourceId | [0]")
+aws cloudfront get-response-headers-policy --id "$rhp" --profile admin \
+  --query 'ResponseHeadersPolicy.ResponseHeadersPolicyConfig.Name' --output text   # PortfolioStack-site-headers
+fetch_toolkit_template "$WORK/toolkit-narrow.json"
+aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$WORK/toolkit-narrow.json" \
+  --parameter-overrides "ResponseHeadersPolicyId=$rhp" AllowWildcardIds=false \
+  --capabilities CAPABILITY_NAMED_IAM --no-execute-changeset --profile admin --region us-east-1
+read -r -p 'Paste the new toolkit change-set ARN: ' toolkit_change_set_arn
+review_toolkit_change_set "$toolkit_change_set_arn"
+```
+
+- [ ] **[agent]** Pass only if `Params` change only `ResponseHeadersPolicyId` (to the printed ID) and `AllowWildcardIds` (to `false`), and `Changes` is exactly `Modify` `SiteEdgeProvisioningPolicy`. Then the operator executes the reviewed ARN and waits, as in B2.
+- [ ] Record the deployed commit, the change-set ARNs (application and toolkit) and the headers policy ID in this plan, and update ROADMAP #14 (Report-Only live) and #18 (✅ after B8).
 
 ---
 
 ## Part C — Enforce the CSP
 
 - [ ] **Gate G3 (stop/go before enforcing).** Go only if all of these hold:
-  1. Report-Only has been live for the Q5 soak (7 days).
+  1. Report-Only has been live for 7 days (Q5).
   2. B8's browser checks passed with zero violations, and were repeated after any release in the soak.
-  3. Every release since B8 passed `pnpm test:csp`.
+  3. Every release since B8 passed `pnpm test:csp` and the release workflow's strict-synth coverage step.
   4. No new inline script, external origin or inline style has landed since B8 (`git log -p <B8 commit>..main -- frontend/index.html frontend/vite.config.ts frontend/src`).
-  5. The operator states "go" in the session.
-- [ ] **C1 (agent, TDD):** a PR changing `infra/cdk.json` `portfolio.csp.mode` to `"enforce"`. The Task 4 tests already cover both modes. Add `it('production context enforces the CSP')`, which loads the real `cdk.json` context and expects `mode: 'enforce'`. Run `HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ pnpm check` and commit `feat(infra): enforce the content security policy`. Owner merges.
-- [ ] **C2 (operator):** release as in B3 and B5-B7. No toolkit change is needed. Gate G2 now expects only `Modify AWS::CloudFront::ResponseHeadersPolicy` (`Replacement: False`) plus the BucketDeployment rows.
-- [ ] **C3 (verify):** the agent's `curl -sI` loop shows `content-security-policy:` (enforcing) containing `upgrade-insecure-requests`, and no Report-Only header. The operator repeats the B8 browser checks: zero `Refused …` lines, the theme correct on reload in dark mode, the contact form delivers one email, and Umami records the visit.
+  5. B9 is done: `ResponseHeadersPolicyId` is the physical ID and `AllowWildcardIds=false`.
+  6. The operator states "go" in the session.
+- [ ] **C1 (agent, TDD):** a PR changing `infra/cdk.json` `portfolio.csp.mode` to `"enforce"`. The Task 4 tests already cover both modes; update the `portfolio-app.test.ts` expectation for the real `cdk.json` to `mode: 'enforce'` first and see it fail. Run `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check` and commit `feat(infra): enforce the content security policy`. Owner merges.
+- [ ] **C2 (operator):** release as in B3 and B5-B7. No toolkit change is needed beyond the freeze and reopen. Gate G2 now expects only `Modify AWS::CloudFront::ResponseHeadersPolicy` (`Replacement: False`) plus BucketDeployment rows if site files changed.
+- [ ] **C3 (verify):** the agent's `curl -sI` loop shows `content-security-policy:` (enforcing) containing `upgrade-insecure-requests`, and no Report-Only header. The operator repeats the B8 browser checks: zero `Refused …` lines, the theme correct on reload in dark mode, the contact form delivers one email, `beacon.min.js` loads, `POST https://cloudflareinsights.com/cdn-cgi/rum` succeeds, and the Cloudflare dashboard records the visit.
 - [ ] **C4 (rollback if C3 fails):** revert C1 (back to Report-Only) and release. Emergency path: protocol › CSP rollback. Then run the protocol on the pasted console output before trying again.
 - [ ] **C5:** ROADMAP #14 → ✅, recording the enforced commit and change-set ARN.
 
@@ -590,9 +768,6 @@ aws s3api get-bucket-policy --bucket "$log_bucket" --profile admin --query Polic
 
 ## Interactions with other plans
 
-- **#10 Operational alarms** (`.claude/worktrees/operational-alarms/docs/superpowers/plans/2026-12-01-operational-alarms.md`): both plans add statements to `portfolio-execution-policy.json` and tests to `policy.test.mjs`. Both edit the bootstrap README "first deployment surfaced" sentence and `infra/lib/constructs/static-site.ts` (#10 adds `contactWebAclMetricName` and `webAcl`). #10 also moves `config`/`fakeBuilds()` into `infra/test/support.ts`. Whichever merges second rebases, and its tests use `support.ts` if it exists (`fakeBuilds()` then gains this plan's inline script fixture). Its `PortfolioConfig` test fixture needs the new `csp` and `accessLogRetentionDays` fields. If both are merged before a release, one toolkit redeploy (B2) carries both, and Gate G1 allows both sets of Sids. Baseline counts in each plan shift accordingly.
-- **#9 Per-component CI/CD:** the CSP hashes are computed from `frontend/dist` at synth, just like the routing function's route list. Once frontend CD uploads without a stack release, changing the inline theme script, adding an inline script, or changing the analytics origin needs an infra release first (Report-Only) or together with it. Otherwise enforcing browsers block the new script. The frontend pipeline should run `curl -sI <site> | node scripts/csp-coverage.mjs frontend/dist -` and refuse to upload when it fails (Task 8 adds this to #9). Moving `BucketDeployment` out of the stack doesn't affect `SecurityHeaders` or `SiteAccessLogs`.
-- **#11 Narrow toolkit wildcards:** add `ResponseHeadersPolicyId` (the physical ID of `<stack>-site-headers`) to the IDs to narrow.
-- **#13 Remove migration code:** independent. The `/api/*` behavior keeps the new headers policy.
-- **#16:** this plan fixes the duplicated `messageExpiration` doc comment (Task 4). It doesn't change `HOSTED_ZONE_ID` handling.
-- **#19 Social share image:** `og:image` is a `<meta>`, not a fetch, so no CSP change is needed. **#20 Image pipeline:** `srcset` variants stay same-origin under `/assets/`. **#21 Lighthouse CI:** Lighthouse reports CSP issues, so it should run against the B4 preview with `PREVIEW_CSP` set.
+- **Done since this plan was written** (no coordination left): #10 operational alarms (its `support.ts` test helpers are used here), #11/#12 toolkit hardening (this plan follows R2 for `ResponseHeadersPolicyId`; replacing the headers policy later uses [infra/bootstrap/README › Replacing a CloudFront or ACM resource](../../../infra/bootstrap/README.md#replacing-a-cloudfront-or-acm-resource)), #13 origin migration removal (the `/api/*` behavior keeps the new headers policy), #16 settings-free `pnpm check` (this plan's gate), #17 feature flags (unchanged here), #19 share image (`og:image` is a `<meta>`, no CSP change) and #20 image pipeline (`srcset` variants and the AVIF preload stay same-origin under `/assets/`).
+- **#9 Per-component CI/CD:** the CSP hashes and the analytics allowlist emission are computed from `frontend/dist` at synth, just like the routing function's route list. Once frontend CD uploads without a stack release, changing the inline theme script, adding an inline script, or adding or removing the beacon tag needs an infra release first (Report-Only) or together with it. Otherwise enforcing browsers block the new script. The frontend pipeline should run `curl -sI <site> | node scripts/csp-coverage.mjs frontend/dist -` and refuse to upload when it fails, and it needs `VITE_CF_ANALYTICS_TOKEN` (Task 8 adds both to #9). Moving `BucketDeployment` out of the stack doesn't affect `SecurityHeaders` or `SiteAccessLogs`.
+- **#21 Lighthouse CI:** Lighthouse reports CSP issues, so it should run against the B4 preview with `PREVIEW_CSP` set.
