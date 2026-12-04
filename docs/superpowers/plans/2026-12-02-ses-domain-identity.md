@@ -766,6 +766,8 @@ aws sesv2 get-email-identity --email-identity iwamototech.ca --profile admin --r
 
 ### Fallback: if CloudFormation won't import the records (Decision 8)
 
+_Taken on 2026-12-03: see Part B evidence._
+
 B4 fails or shows anything other than seven `Import` rows because of the records. Then delete the change set and import the identity alone:
 
 - Re-run B3 with `--identity-only` as the last argument (the script still compares all six records with the live ones). In B4, expect exactly one `Import` row (`MailIdentity4EC7C521`).
@@ -780,6 +782,17 @@ B4 fails or shows anything other than seven `Import` rows because of the records
 ---
 
 **Deploy order if the identity is ever recreated** (this Fallback's recreate path, or later): a new identity has new DKIM tokens. Update `cdk.json` `dkimTokens`, then redeploy the toolkit with `dkim-token-overrides.mjs` output (B1's review steps, expecting only `Params` changes on `DkimToken1`–`DkimToken3`), and only then release the stack. In the other order CloudFormation is denied the DNS changes and rolls the release back: a safe failure that blocks the release.
+
+### Part B evidence (2026-12-03, recorded by the orchestrator)
+
+- **B0:** identity and the six records unchanged since Task 0; `PortfolioStack` owned only the four alias records; toolkit `UPDATE_COMPLETE` at version 34, `FreezeAssets` and `AllowWildcardIds` `false`, no wildcard IDs, no `LegacyHttpApiId`. A leftover `FAILED`/`UNAVAILABLE` change set from the toolkit-hardening release (`portfolio-<pre-purge commit>-47239934053-727fc394`) was deleted.
+- **B1:** the guard printed `PASS` (R2 live; the release added only `MailDomainProvisioningPolicy`, `DkimToken1`–`3` and `MailDomainDkimTokens`; `cdk.json` tokens equal the live SES tokens). Toolkit change set `awscli-cloudformation-package-deploy-1796358633`: `Params` unchanged plus the three tokens, one row `Add MailDomainProvisioningPolicy`. After execute, the execution role has `portfolio-portfolio-alarms-us-east-1` and `portfolio-portfolio-mail-domain-us-east-1`. Compact toolkit 27,651 bytes.
+- **B2:** run `47267575938`, commit `<pre-purge commit>`, assembly SHA-256 `ad03a7f1c3e268dc8787b1c9c5174ce5d4654fb870b6e50a47dd1191a006ed06`.
+- **B3/B4 (records not importable; Fallback taken):** the seven-resource import template built cleanly (36,119 bytes). `create-change-set` rejected it: `Invalid resource identifier for resource type AWS::Route53::RecordSet. Expected [Name, HostedZoneId, Type, SetIdentifier]`. With `"SetIdentifier": ""` the API refused it client-side (`ResourceIdentifier.SetIdentifier` minimum length 1), although the registry schema allows length 0. So a simple record (no `SetIdentifier`) can't be imported; only weighted, latency and similar records can. `get-template-summary` listing the type under `ResourceIdentifierSummaries` doesn't prove a simple record is importable. Nothing was created.
+- **Identity import:** `--identity-only` template 33,859 bytes; change set `portfolio-import-mail-identity-202612032343` `CREATE_COMPLETE`/`AVAILABLE` with exactly one row, `Import AWS::SES::EmailIdentity MailIdentity4EC7C521 iwamototech.ca` (the `StatusReason` is CloudFormation's standard import reminder). Executed: `IMPORT_COMPLETE`, stack tags unchanged.
+- **B6 (one deviation, fixed):** drift was `MODIFIED` on `/Tags` only: expected `project=portfolio`, actual none. **Stack tags aren't applied to a resource on import**; only the `aws:cloudformation:*` tags were added, and a normal release wouldn't apply it because the template doesn't change. The owner approved adding the tag to the live identity (`sesv2 tag-resource`, metadata only); drift then `IN_SYNC`. Tokens, verification, DKIM and MAIL FROM `SUCCESS`, no default configuration set.
+- **Records release (Fallback, Decision 2):** fresh 0.4 equal to Task 0; delete and restore batches written from it. Prepared change set `portfolio-<pre-purge commit>-47267575938-222799ce` (`prepare_exit=0`): six `Add AWS::Route53::RecordSet` for the six mail IDs and `Modify AWS::CDK::Metadata` (construct analytics; the import had kept the previous release's metadata). Freeze change set: one row `Modify StagingBucketPolicy`; `release:verify` printed "Verified 6 frozen objects … and 6 change-set asset references". The console delete (`/change/C10033602I51GIZ6O7Z81`) reached `INSYNC`, then the change set executed: `UPDATE_COMPLETE`. The restore batch wasn't needed.
+- **B8:** the authoritative name server (`ns-1864.awsdns-41.co.uk`) returns all six records with the Task 0 values. The stack owns the identity and the six records; SES verified, DKIM and MAIL FROM `SUCCESS`; identity drift `IN_SYNC` after the release; `/` → `200 https://iwamototech.ca/about`; one contact message → one owner email from the `noreply` sender. Publication reopened (one row `Modify StagingBucketPolicy`, `FreezeAssets=false`). Remaining: SES status re-checks at +1 h and +24 h.
 
 ## Part C — Sender switch: skipped (Decision 10)
 
@@ -804,4 +817,4 @@ Production access doesn't widen what the Lambda can send. The role and the bound
 
 - [ ] **E1** Keep the **owner** email identity while `ProductionAccessEnabled` is `false`: the sandbox needs it as a verified recipient. Task 0.1 found no other email identity to retire.
 - [ ] **E2 [agent]** Update ROADMAP #6 (✅ for the domain identity and records in the stack; production access deferred) and this plan's checkboxes with the change-set ARNs and dates. Then PR it.
-- Follow-ups, not in this plan: DMARC reporting and a stricter `p=` in a reviewed change; apex `v=spf1 -all` if the apex never sends.
+- Follow-ups, not in this plan: DMARC reporting and a stricter `p=` in a reviewed change; apex `v=spf1 -all` if the apex never sends; narrow the inline `DnsValidationAndAliases` CNAME pattern (`_*.${DomainName}` also matches `_x._domainkey.<domain>`, a selector RFC 6376 disallows but a lenient verifier might accept).
