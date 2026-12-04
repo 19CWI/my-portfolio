@@ -239,7 +239,8 @@ gh variable list
 - **Step 3:** the managed policy sends `X-XSS-Protection: 1; mode=block`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Content-Type-Options: nosniff` and HSTS `max-age=31536000`, with no CSP. That matches the "Other security headers" decision. Toolkit: `UPDATE_COMPLETE`, version `34`, `FreezeAssets=false`, `AllowWildcardIds=false`, none of the five IDs is `*`, no `ResponseHeadersPolicyId` or `LogsBucketPattern`.
 - **Step 4:** `Logging.Enabled` is `false` (no bucket), no delivery source for the distribution, and no custom response headers policies in the account (`null`).
 - **Step 5:** pending (the agent's `curl` was blocked; the operator runs it).
-- **Step 6:** pending.
+- **Step 6:** site `iwamototech.ca` added without the proxy. The snippet is `<script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "…"}'></script>`, wrapped in two HTML comments (`Cloudflare Web Analytics` / `End Cloudflare Web Analytics`). It differs from the documented form only in quote style on `type`/`src` and the comments: same element, attributes, src and JSON shape, no inline code. Task 2 keeps its own canonical tag (no comments). Token `fffcdfb91cf1414ea7cbed829884bb90` (public; it ships in every page) matches `^[0-9a-f]{32}$`, so the pattern stays. The repository variable is set by the owner (`gh variable set VITE_CF_ANALYTICS_TOKEN`) before Part B.
+- **Proxy (owner, 2026-12-04):** analytics ships script-only now; the Cloudflare reverse proxy with Terraform is roadmap #22 and out of scope here. Nothing in this plan may assume the proxy.
 
 ---
 
