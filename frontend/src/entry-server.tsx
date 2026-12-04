@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { renderToString } from 'react-dom/server';
 import { createStaticHandler, createStaticRouter, StaticRouterProvider } from 'react-router';
 import { pages } from './content/pages';
+import { isUntracked, withoutAnalyticsBeacon } from './lib/analyticsIsolation';
 import { routes } from './router';
 
 /**
@@ -45,4 +46,35 @@ export function splitHead(html: string): { head: string; body: string } {
   const match = /^(?:<title\b[^>]*>[^<]*<\/title>|<(?:meta|link)\b[^>]*\/?>)*/.exec(html);
   const head = match?.[0] ?? '';
   return { head, body: html.slice(head.length) };
+}
+
+const SHELL_TITLE = /<title>[^<]*<\/title>\s*/;
+const SHELL_DESCRIPTION = /<meta name="description"[^>]*>\s*/;
+const EMPTY_ROOT = '<div id="root"></div>';
+
+/**
+ * The prerendered document for `path`, built from the SPA shell `template` (dist/index.html): page
+ * head tags replace the shell's generic title and description, keeping the inline theme script and
+ * Vite's stylesheet/module tags exactly as built, and the rendered markup fills #root. Untracked
+ * pages (the contact form) are written without the analytics beacon; anything else from the vendor
+ * left on them throws, failing the build (lib/analyticsIsolation.ts).
+ */
+export async function prerenderPage(template: string, path: string): Promise<string> {
+  for (const [what, pattern] of [
+    ['<title>', SHELL_TITLE],
+    ['meta description', SHELL_DESCRIPTION],
+    [EMPTY_ROOT, EMPTY_ROOT],
+  ] as const) {
+    if (!template.match(pattern)) throw new Error(`prerender: the template has no ${what}`);
+  }
+  const { html, status } = await render(path);
+  if (status !== 200) throw new Error(`prerender: ${path} rendered with status ${status}`);
+  const { head, body } = splitHead(html);
+  if (!head.includes('<title>')) throw new Error(`prerender: ${path} rendered no <title>`);
+
+  const page = template
+    .replace(SHELL_DESCRIPTION, '')
+    .replace(SHELL_TITLE, () => `${head}\n    `)
+    .replace(EMPTY_ROOT, () => `<div id="root">${body}</div>`);
+  return isUntracked(path) ? withoutAnalyticsBeacon(page) : page;
 }

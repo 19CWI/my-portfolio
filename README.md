@@ -44,8 +44,9 @@ See [ROADMAP.md](ROADMAP.md) for what is built and what's next.
 - CloudFront access logs (standard logging v2) go to a private bucket that expires them after 30
   days. They keep no IP address, user agent, cookie, referrer or query string
   ([Access logs and analytics](#access-logs-and-analytics)).
-- Production builds embed Cloudflare Web Analytics' beacon script. There's no analytics database or
-  server on our side, and the site isn't proxied through Cloudflare.
+- Production builds embed Cloudflare Web Analytics' beacon script on every page except Contact.
+  There's no analytics database or server on our side, and the site isn't proxied through
+  Cloudflare.
 
 ## Prerequisites
 
@@ -421,6 +422,14 @@ default without a destination prefix; the first release confirms it, plan step B
   doesn't version-pin the beacon script: the CSP pins its origin instead. Cloudflare's docs say it
   "does not collect or use your visitors' personal data" and are silent on cookies, storage and IP
   handling, so any privacy notice says no more than that.
+- **The contact page isn't tracked.** The beacon is third-party script with no version pin, so it
+  is kept out of every document that hosts the contact form and what visitors type there:
+  `/contact/index.html` is prerendered without the tag (the build fails if anything from
+  `cloudflareinsights` is left on it), in-app links to Contact are full page loads
+  (`reloadDocument`) rather than client-side navigation, and the contact route reloads itself as
+  its own document if it ever renders in one that loaded the beacon (`src/lib/analyticsIsolation.ts`).
+  The cost: Contact visits, and pages visited after it in the same tab without a reload, aren't
+  counted, and opening Contact is a full page load.
 
 ### Alarms
 
