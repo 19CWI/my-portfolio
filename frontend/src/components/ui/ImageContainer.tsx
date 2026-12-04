@@ -1,27 +1,31 @@
 import { useState } from 'react';
-import { assetUrl } from '../../lib/assetUrl';
 import { cn } from '../../lib/cn';
+import { Picture } from './Picture';
 
 interface ImageContainerProps {
   /** Path relative to `/assets/` (or an absolute URL). */
   src: string;
   alt: string;
   caption?: string;
-  /** CSS aspect-ratio, e.g. "16 / 9" or "1". */
-  aspectRatio?: string;
+  /** Frame shape: `square` (1:1) or `video` (16:9). Classes, not an inline style, because the CSP's
+   *  `style-src` has no `'unsafe-inline'`. */
+  aspect?: 'square' | 'video';
   fit?: 'cover' | 'contain';
-  /** Load eagerly for above-the-fold images. */
+  /** `sizes` for the responsive srcsets: the image's rendered width per breakpoint. */
+  sizes?: string;
+  /** Load eagerly (and preload) for above-the-fold images. */
   priority?: boolean;
   className?: string;
 }
 
-/** Fixed-aspect image frame with lazy loading and a graceful placeholder when the file is missing. */
+/** Fixed-aspect responsive image frame with lazy loading and a graceful placeholder when the file is missing. */
 export function ImageContainer({
   src,
   alt,
   caption,
-  aspectRatio = '16 / 9',
+  aspect = 'video',
   fit = 'cover',
+  sizes = '100vw',
   priority = false,
   className,
 }: ImageContainerProps) {
@@ -29,18 +33,20 @@ export function ImageContainer({
 
   return (
     <figure className={cn('overflow-hidden rounded-xl bg-surface-muted', className)}>
-      <div style={{ aspectRatio }} className="relative w-full">
+      <div
+        className={cn('relative w-full', aspect === 'square' ? 'aspect-square' : 'aspect-video')}
+      >
         {failed ? (
           // Missing file: show the alt text itself (read by screen readers as plain text).
           <div className="absolute inset-0 flex items-center justify-center p-4 text-center text-sm text-fg-muted">
             {alt}
           </div>
         ) : (
-          <img
-            src={assetUrl(src)}
+          <Picture
+            src={src}
             alt={alt}
-            loading={priority ? 'eager' : 'lazy'}
-            decoding="async"
+            sizes={sizes}
+            priority={priority}
             onError={() => setFailed(true)}
             className={cn(
               'absolute inset-0 h-full w-full',

@@ -13,19 +13,23 @@
     "test": "turbo run test",
     "typecheck": "turbo run typecheck",
     "synth": "turbo run synth",
-    "check": "pnpm lint && pnpm format:check && pnpm test:tools && turbo run typecheck test build synth",
+    "synth:check": "turbo run synth:check",
+    "check": "pnpm lint && pnpm format:check && pnpm test:tools && turbo run typecheck test build synth:check && pnpm test:csp",
     "test:tools": "node --test scripts/*.test.mjs infra/bootstrap/policy.test.mjs",
+    "test:csp": "node scripts/csp-coverage.mjs frontend/dist infra/cdk.check.out",
     "lint": "oxlint --deny-warnings",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "release:prepare": "node scripts/prepare-release.mjs",
     "release:verify": "node scripts/verify-release-assets.mjs",
-    "assets:sync": "node scripts/assets-sync.mjs"
+    "assets:sync": "node scripts/assets-sync.mjs",
+    "assets:prepare": "node scripts/assets-prepare.mjs"
   },
   "devDependencies": {
     "@typescript/native": "npm:typescript@^7.0.2",
     "oxlint": "^1.95.0",
     "prettier": "^3.10.1",
+    "sharp": "^0.35.6",
     "turbo": "^2.11.13",
     "typescript": "npm:@typescript/typescript6@^6.0.2"
   }

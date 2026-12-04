@@ -196,6 +196,13 @@ The order matters. The toolkit changes only add permissions, so they're safe wit
 
 The asset freeze in B3b is **required**, not optional (security review M-01). The contact Lambda references its code zip by bucket and key, with no version ID. Until the freeze, the prepare and file-publishing roles can still overwrite that key, so the reviewed change-set ARN alone doesn't prove which bytes the Lambda gets. Keep the freeze in place from verification through execution and the B5 checks.
 
+The [release close-out](2026-12-01-security-audit-remediation.md#close-out-evidence-2026-12-02)
+tied the live deployment to the successful main release and matched the live Lambda digest to
+the reviewed ZIP. The current toolkit template and workload boundary match, and publication
+is open. CloudTrail and the live stack establish execution and completion. The original
+prepare output, change-set inspection and freeze verification were unavailable for this release.
+The remaining timing and startup-log steps reflect those evidence gaps.
+
 ### B0: Pre-flight
 
 - [ ] Confirm the toolkit's current parameters, especially `FreezeAssets` (it must be `false` to prepare):
@@ -205,7 +212,7 @@ aws cloudformation describe-stacks --stack-name PortfolioToolkit --profile admin
   --query "Stacks[0].Parameters[?ParameterKey!='OwnerEmail' && ParameterKey!='SenderEmail']" --output table
 ```
 
-- [ ] Record where the stray default comes from. This is informational only: this rollout doesn't change identity defaults (see B6):
+- [x] Record where the stray default comes from. This is informational only: this rollout doesn't change identity defaults (see B6):
 
 ```sh
 aws sesv2 get-email-identity --email-identity "$SENDER_EMAIL" --profile admin --region us-east-1 \
@@ -236,7 +243,7 @@ aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$TMPDIR
 
 Expected: `Successfully created/updated stack - PortfolioToolkit`.
 
-- [ ] Verify the live boundary:
+- [x] Verify the live boundary:
 
 ```sh
 arn=$(aws iam list-policies --scope Local --profile admin \
@@ -249,7 +256,7 @@ Expected: both `identity/*` and `configuration-set/PortfolioStack-contact-mail`.
 
 ### B2: Build the release
 
-- [ ] Run the release workflow from `main` exactly as in [README › Releasing step 1](../../../README.md#releasing). Record `run_id`, `commit`, `assembly_sha256` and `release_dir`.
+- [x] Run the release workflow from `main` exactly as in [README › Releasing step 1](../../../README.md#releasing). Record `run_id`, `commit`, `assembly_sha256` and `release_dir`. The linked close-out record identifies the run, commit and fingerprint of the retrieved assembly.
 
 ### B3: Prepare the change set (prepare profile)
 
@@ -309,26 +316,30 @@ CloudFormation updates a function's configuration and its code in separate calls
 
 ### B5: Verify
 
-- [ ] The set exists with TLS required:
+- [x] The set exists with TLS required:
 
 ```sh
 aws sesv2 get-configuration-set --configuration-set-name PortfolioStack-contact-mail --profile admin --region us-east-1 \
   --query '{Name:ConfigurationSetName,Tls:DeliveryOptions.TlsPolicy}'
 ```
 
-- [ ] The Lambda has the variable (`$fn` from B4):
+- [x] The Lambda has the variable (`$fn` from B4):
 
 ```sh
 aws lambda get-function-configuration --function-name "$fn" --profile admin --region us-east-1 \
   --query Environment.Variables.SES_CONFIGURATION_SET
 ```
 
-- [ ] README step 4 smoke checks, then send one message from the live contact form. The owner receives exactly one email, and the log has `Stored message …` with no `Owner notification failed`:
+- [x] Verify normal submission through the live contact form. The operator observed one owner
+      email and one `Stored message …` log entry with no `Owner notification failed` for that submission.
 
 ```sh
 aws logs tail "$log_group" --since 10m --profile admin --region us-east-1 \
   | grep -E 'Stored message|notification failed|Missing required environment variable'
 ```
+
+- [ ] Record an existing unsigned-origin rejection observation attributable to this deployment
+      for the origin verification in README step 4. This remains an open evidence item.
 
 - [ ] Reopen publication for the next release (admin profile), only after the checks above pass:
 

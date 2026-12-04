@@ -37,7 +37,16 @@
         "CDK_DEFAULT_ACCOUNT",
         "PORTFOLIO_BOOTSTRAP_QUALIFIER",
         "PORTFOLIO_VALIDATION",
-        "PORTFOLIO_ORIGIN_STAGE",
+        "PORTFOLIO_MESSAGE_EXPIRATION",
+        "HOSTED_ZONE_ID"
+      ]
+    },
+    "@portfolio/infra#synth:check": {
+      "dependsOn": ["transit", "@portfolio/frontend#build", "@portfolio/backend#build"],
+      "outputs": ["cdk.check.out/**"],
+      "env": [
+        "PORTFOLIO_BOOTSTRAP_QUALIFIER",
+        "PORTFOLIO_VALIDATION",
         "PORTFOLIO_MESSAGE_EXPIRATION",
         "HOSTED_ZONE_ID"
       ]

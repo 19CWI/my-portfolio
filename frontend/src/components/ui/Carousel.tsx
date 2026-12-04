@@ -1,20 +1,43 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { preload } from 'react-dom';
 import type { ImageAsset } from '../../content/types';
 import { assetUrl } from '../../lib/assetUrl';
 import { cn } from '../../lib/cn';
+import { FALLBACK_WIDTH, variantPath } from '../../lib/imageVariants';
+import { responsiveImage } from '../../lib/responsiveImage';
 import { useSwipe } from '../../lib/useSwipe';
 import { ImageContainer } from './ImageContainer';
+import { Picture } from './Picture';
 
 interface CarouselProps {
   images: ImageAsset[];
   /** Accessible name, e.g. "Company A screenshots". */
   label: string;
-  aspectRatio?: string;
+  aspect?: 'square' | 'video';
   /** Show image thumbnails instead of dot indicators. */
   thumbnails?: boolean;
   /** Offer a fullscreen viewer (native `<dialog>`). */
   lightbox?: boolean;
   className?: string;
+}
+
+/** Rendered slide width: full width on small screens, the content column (~36rem) from `lg`. */
+const CAROUSEL_SIZES = '(min-width: 1024px) 36rem, 100vw';
+
+/** Hint the browser to fetch an image ahead of display, as responsive AVIF when variants exist. */
+function preloadImage(src: string, sizes: string) {
+  const responsive = responsiveImage(src);
+  if (!responsive) {
+    preload(assetUrl(src), { as: 'image' });
+    return;
+  }
+  const avif = responsive.sources[0];
+  preload(assetUrl(variantPath(src, FALLBACK_WIDTH, 'avif')), {
+    as: 'image',
+    imageSrcSet: avif.srcSet,
+    imageSizes: sizes,
+    type: avif.type,
+  });
 }
 
 const iconProps = {
@@ -87,7 +110,7 @@ function IconButton({
 export function Carousel({
   images,
   label,
-  aspectRatio = '16 / 9',
+  aspect = 'video',
   thumbnails = false,
   lightbox = true,
   className,
@@ -108,9 +131,7 @@ export function Carousel({
   useEffect(() => {
     if (count < 2) return;
     for (const offset of [1, -1]) {
-      const img = new Image();
-      img.decoding = 'async';
-      img.src = assetUrl(images[(current + offset + count) % count].src);
+      preloadImage(images[(current + offset + count) % count].src, CAROUSEL_SIZES);
     }
   }, [images, current, count]);
 
@@ -158,7 +179,8 @@ export function Carousel({
             src={image.src}
             alt={image.alt}
             caption={image.caption}
-            aspectRatio={aspectRatio}
+            aspect={aspect}
+            sizes={CAROUSEL_SIZES}
           />
         </div>
         {lightbox && (
@@ -210,13 +232,7 @@ export function Carousel({
                 }
               >
                 {thumbnails && (
-                  <img
-                    src={assetUrl(img.src)}
-                    alt=""
-                    loading="lazy"
-                    decoding="async"
-                    className="size-full object-cover"
-                  />
+                  <Picture src={img.src} alt="" sizes="4rem" className="size-full object-cover" />
                 )}
               </button>
             ))}
@@ -259,9 +275,10 @@ export function Carousel({
                 onDragStart={(e) => e.preventDefault()}
                 {...(multiple ? swipe : {})}
               >
-                <img
-                  src={assetUrl(image.src)}
+                <Picture
+                  src={image.src}
                   alt={image.alt}
+                  sizes="100vw"
                   className="max-h-full max-w-full rounded-md object-contain"
                 />
                 {multiple && (

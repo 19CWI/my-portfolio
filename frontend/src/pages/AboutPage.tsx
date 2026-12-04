@@ -22,7 +22,8 @@ export function AboutPage() {
           <ImageContainer
             src={profile.headshot.src}
             alt={profile.headshot.alt}
-            aspectRatio="1"
+            aspect="square"
+            sizes="(min-width: 768px) 220px, 12rem"
             priority
             className="mx-auto w-48 rounded-full md:w-full"
           />
