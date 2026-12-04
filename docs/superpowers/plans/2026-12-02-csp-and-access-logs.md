@@ -242,7 +242,6 @@ gh variable list
 - **Step 6:** site `iwamototech.ca` added without the proxy. The snippet is `<script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "…"}'></script>`, wrapped in two HTML comments (`Cloudflare Web Analytics` / `End Cloudflare Web Analytics`). It differs from the documented form only in quote style on `type`/`src` and the comments: same element, attributes, src and JSON shape, no inline code. Task 2 keeps its own canonical tag (no comments). Token `fffcdfb91cf1414ea7cbed829884bb90` (public; it ships in every page) matches `^[0-9a-f]{32}$`, so the pattern stays. The owner set the repository variable `VITE_CF_ANALYTICS_TOKEN` on 2026-12-04.
 - **Proxy (owner, 2026-12-04):** analytics ships script-only now; the Cloudflare reverse proxy with Terraform is roadmap #22 and out of scope here. Nothing in this plan may assume the proxy.
 
-
 ### Implementation notes (2026-12-04, recorded by the orchestrator)
 
 Tasks 1–8 are `623e196`…`e5441fb`. The orchestrator re-ran the gate: tools 117, infra 107, frontend 116, backend 21, csp-coverage green. Sizes: inline `ApplicationResources` 9,126 of 10,240 resolved; `SiteEdgeProvisioningPolicy` 1,620 of 6,144; compact toolkit render 30,117 of 51,200 bytes.
