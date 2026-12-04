@@ -10,3 +10,6 @@ prompt.md
 /docs/security-audits/
 # Local git worktrees (each has its own checks)
 /.worktrees/
+
+# Agent worktrees: each checkout runs its own format check.
+.claude/
