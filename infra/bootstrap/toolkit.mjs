@@ -134,7 +134,9 @@ const scopedResourceIds = [
 ];
 // The domain identity's three Easy DKIM tokens, equal to cdk.json portfolio.domain.dkimTokens. They pin
 // the DKIM CNAME names the execution role may change; 'unused' is the inert default.
-const dkimTokenParameters = ['DkimToken1', 'DkimToken2', 'DkimToken3'];
+// dkim-token-overrides.mjs derives the deploy-time values from cdk.json.
+export const DKIM_TOKEN_PARAMETERS = ['DkimToken1', 'DkimToken2', 'DkimToken3'];
+const dkimTokenParameters = DKIM_TOKEN_PARAMETERS;
 const dkimToken = stringParameter('[a-z0-9]{32}|unused', 'unused');
 const operator = stringParameter('arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+');
 const email = { ...stringParameter('[^@\\s*?]+@[^@\\s*?]+'), NoEcho: true };
