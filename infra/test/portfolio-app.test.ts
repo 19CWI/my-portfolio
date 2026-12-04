@@ -55,6 +55,15 @@ describe('definePortfolioApp', () => {
     expect(artifact.template.Metadata?.PortfolioSynthFixture).toBeUndefined();
   });
 
+  it('reads report-only mode and the two Cloudflare allowlists from cdk.json', () => {
+    // Part C of the CSP plan flips the mode to enforce in a reviewed PR.
+    expect(loadConfig(newApp()).csp).toEqual({
+      mode: 'report-only',
+      scriptOrigins: ['https://static.cloudflareinsights.com'],
+      connectOrigins: ['https://cloudflareinsights.com'],
+    });
+  });
+
   it('ignores a stale PORTFOLIO_ORIGIN_STAGE and always builds the signed origin', () => {
     stubEnv({ HOSTED_ZONE_ID: 'ZREALZONE0000000000', CDK_DEFAULT_ACCOUNT: '123456789012' });
     vi.stubEnv('PORTFOLIO_ORIGIN_STAGE', 'legacy');

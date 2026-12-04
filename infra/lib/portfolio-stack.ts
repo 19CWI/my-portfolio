@@ -85,6 +85,7 @@ export class PortfolioStack extends Stack {
       certificate,
       // Mirrors the client router's index redirect (frontend/src/router.tsx).
       homePath: '/about',
+      csp: config.csp,
     });
 
     if (zone && domainNames) {

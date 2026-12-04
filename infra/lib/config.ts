@@ -1,4 +1,5 @@
 import type { App } from 'aws-cdk-lib';
+import type { CspMode } from './csp';
 
 // The SYNTH_FIXTURE_* values are for check-only synth (`pnpm check`); never in a release, see
 // verifyRelease in scripts/release-assembly.mjs. The release guards repeat the zone and account;
@@ -32,6 +33,37 @@ export interface DomainConfig {
   dkimTokens?: string[];
 }
 
+export interface CspConfig {
+  /** `report-only` until the stop/go gate, then `enforce` in a reviewed PR. No env override. */
+  mode: CspMode;
+  /** External script origins the build may load (the Cloudflare beacon). Emitted only when the build has one. */
+  scriptOrigins: string[];
+  /** Origins scripts may connect to (the Cloudflare beacon endpoint). Emitted with `scriptOrigins`. */
+  connectOrigins: string[];
+}
+
+const CSP_ORIGIN = /^https:\/\/[a-z0-9.-]+(:\d+)?$/;
+
+function cspConfig(raw: unknown): CspConfig {
+  const ctx = (raw ?? {}) as Record<string, unknown>;
+  const mode = ctx.mode ?? 'report-only';
+  if (mode !== 'report-only' && mode !== 'enforce') {
+    throw new Error('portfolio.csp.mode must be "report-only" or "enforce"');
+  }
+  const origins = (key: 'scriptOrigins' | 'connectOrigins') => {
+    const list = ctx[key] ?? [];
+    if (!Array.isArray(list) || !list.every((o) => typeof o === 'string' && CSP_ORIGIN.test(o))) {
+      throw new Error(`portfolio.csp.${key} must be a list of https://host[:port] origins`);
+    }
+    return list as string[];
+  };
+  return {
+    mode,
+    scriptOrigins: origins('scriptOrigins'),
+    connectOrigins: origins('connectOrigins'),
+  };
+}
+
 export interface PortfolioConfig {
   account?: string;
   region: string;
@@ -43,10 +75,16 @@ export interface PortfolioConfig {
   contactReservedConcurrency?: number;
   /** Check-only synth: fixture account and hosted zone, and a template marker. */
   synthFixture?: boolean;
+  /** Content-Security-Policy mode and analytics allowlists (cdk.json › portfolio.csp only). */
+  csp: CspConfig;
 }
 
 export function loadConfig(app: App): PortfolioConfig {
-  const ctx = (app.node.tryGetContext('portfolio') ?? {}) as Partial<PortfolioConfig>;
+  const ctx = (app.node.tryGetContext('portfolio') ?? {}) as Partial<
+    Omit<PortfolioConfig, 'csp'>
+  > & {
+    csp?: unknown;
+  };
   const env = process.env;
   const synthFixture = [true, 'true'].includes(app.node.tryGetContext(SYNTH_FIXTURE_CONTEXT));
 
@@ -70,5 +108,6 @@ export function loadConfig(app: App): PortfolioConfig {
       : null,
     contactReservedConcurrency: ctx.contactReservedConcurrency,
     synthFixture,
+    csp: cspConfig(ctx.csp),
   };
 }

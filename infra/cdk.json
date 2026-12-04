@@ -16,6 +16,11 @@
           "onbjsy2ipyzjkcvvqv4l3nw3n7aqyet3",
           "2kyhtfs3lgjq6yl4baio2ksxpe7xs23q"
         ]
+      },
+      "csp": {
+        "mode": "report-only",
+        "scriptOrigins": ["https://static.cloudflareinsights.com"],
+        "connectOrigins": ["https://cloudflareinsights.com"]
       }
     },
     "@aws-cdk/core:checkSecretUsage": true,
