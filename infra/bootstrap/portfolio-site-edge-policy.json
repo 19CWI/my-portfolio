@@ -1,0 +1,76 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "SiteHeadersPolicy",
+      "Effect": "Allow",
+      "Action": [
+        "cloudfront:GetResponseHeadersPolicy",
+        "cloudfront:UpdateResponseHeadersPolicy",
+        "cloudfront:DeleteResponseHeadersPolicy"
+      ],
+      "Resource": {
+        "Fn::Sub": "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:response-headers-policy/${ResponseHeadersPolicyId}"
+      }
+    },
+    {
+      "Sid": "CreateSiteHeadersPolicy",
+      "Effect": "Allow",
+      "Action": ["cloudfront:CreateResponseHeadersPolicy"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "AllowDistributionLogDelivery",
+      "Effect": "Allow",
+      "Action": ["cloudfront:AllowVendedLogDeliveryForResource"],
+      "Resource": {
+        "Fn::Sub": "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${DistributionId}"
+      }
+    },
+    {
+      "Sid": "SiteAccessLogDelivery",
+      "Effect": "Allow",
+      "Action": [
+        "logs:PutDeliverySource",
+        "logs:GetDeliverySource",
+        "logs:DeleteDeliverySource",
+        "logs:PutDeliveryDestination",
+        "logs:GetDeliveryDestination",
+        "logs:DeleteDeliveryDestination",
+        "logs:PutDeliveryDestinationPolicy",
+        "logs:GetDeliveryDestinationPolicy",
+        "logs:DeleteDeliveryDestinationPolicy",
+        "logs:CreateDelivery",
+        "logs:GetDelivery",
+        "logs:UpdateDeliveryConfiguration",
+        "logs:DeleteDelivery",
+        "logs:TagResource",
+        "logs:UntagResource",
+        "logs:ListTagsForResource"
+      ],
+      "Resource": [
+        {
+          "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:delivery-source:${AppStackName}-site-access"
+        },
+        {
+          "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:delivery-destination:${AppStackName}-site-access-s3"
+        },
+        {
+          "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:delivery:*"
+        }
+      ]
+    },
+    {
+      "Sid": "AllowVendedLogDelivery",
+      "Effect": "Allow",
+      "Action": ["logs:AllowVendedLogDeliveryForResource"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DescribeLogDeliveries",
+      "Effect": "Allow",
+      "Action": ["logs:DescribeDeliveries"],
+      "Resource": "*"
+    }
+  ]
+}
