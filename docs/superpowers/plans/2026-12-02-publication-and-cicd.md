@@ -89,6 +89,18 @@ An independent agent reviewed the plan before merge. Every finding was addressed
 | M2  | I4's no-op and freeze checks were mixed in one run                                                              | A `has-changes` output skips `execute` on a no-op. The freeze is tested on a separate, reversible change                                                                                      |
 | M3  | Terraform guard allowed creates and updates, `allow-destroy` bypassed the type check, and no-op rows counted    | Actionable-only rows, an exact import-only mode for K6, and a destroy override applied inside the guard rather than skipping it                                                               |
 
+### Re-review of `2f44fd8` (2026-12-05)
+
+The re-review confirmed findings 3 and 5, M1 and M2 fixed, and raised five more, all addressed:
+
+| #   | Finding                                                                                                      | Resolution                                                                                                                                                                                  |
+| --- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R1  | `--mirror` ignores `--force-with-lease`, so the push could still overwrite a newer `main`                    | Reproduced in a disposable repo. A4 Step 3 now pushes explicit `refs/heads/*` and `refs/tags/*` refspecs with a lease per ref, `--atomic`, and stale-branch deletions in the same push      |
+| R2  | A cleanup commit fixes only the latest files; earlier versions still cite old IDs, and J2 would publish SHAs | A3 Step 2b replaces every pointer in every version during the rewrite, and Step 5 scans every published ref. A5 restores new IDs in current files only. J2 keeps SHA-level evidence private |
+| R3  | Skipping a superseded chained backend can leave `live` on old function settings                              | `execute` refuses and asks for a re-plan from `main` when a later commit touched a component it would chain. I4 case 2 now covers backend as well as frontend                               |
+| R4  | The writer checks had a check-then-write race                                                                | One `prod-write` concurrency group with `queue: max` on every production-writing job, released before the chained jobs. The freshness check stays                                           |
+| RM  | K6's post-import run would trip `--import-only`, and `list-object-versions` shows historical locks           | The import block and flag are removed before the no-op run. The lock check is `head-object` on the current `.tflock` (expect 404)                                                           |
+
 ## History findings (read-only scan, 2026-12-02; rerun at A1)
 
 Values are deliberately not reproduced. The commands in A1 print locations only.
@@ -316,13 +328,13 @@ When a command fails or its output differs from **Expected**:
 Each gate needs the operator to type the gate line (for example `APPROVE G1`) in the session. The
 agent never runs gated commands itself.
 
-| Gate | Action                                                                                                                                                                                                                                             | Precondition                                                                                                                                                |
-| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| G1   | Force-push the purged mirror (`git push --mirror` with a lease on `main`), with protection lifted and restored, delete the runs and artifacts A1 found with addresses, delete stale remote branches, and retire every pre-purge clone and worktree | A3 Steps 5 and 6 clean on a mirror built after A3 Step 0; A4 Step 1 shows the remote unchanged; the owner's go                                              |
-| G2   | Make the repo public                                                                                                                                                                                                                               | A4b report written and Decision 12's residual-exposure choice recorded; A5 Step 3 finds no old ID; if Support was chosen, every sampled old SHA returns 404 |
-| G3   | Delete anything not covered by G1: stale local tracking refs (`git fetch --prune` is safe and not gated), local branches, the `<checkout>.pre-purge` copy                                                                                          | Each deletion listed by name                                                                                                                                |
-| G4   | Relax H-01: redeploy `PortfolioToolkit` with `GitHubSubjectPrefix` set and `TerraformState=true` (F3). The asset freeze is not relaxed (Decision 14)                                                                                               | F1/F2/K3 tests pass; operator read the generated trust policies                                                                                             |
-| G5   | Terraform state writes: the first `apply` (K6, import only), any `apply` dispatched with `allow-destroy`, and any `terraform force-unlock`                                                                                                         | K6 Steps 1–4 as expected; the plan's change list read by the operator                                                                                       |
+| Gate | Action                                                                                                                                                                                                                                                               | Precondition                                                                                                                                                |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| G1   | Force-push the purged refs (`git push --atomic` with explicit refspecs and a lease per ref), with protection lifted and restored, delete the runs and artifacts A1 found with addresses, delete stale remote branches, and retire every pre-purge clone and worktree | A3 Steps 5 and 6 clean on a mirror built after A3 Step 0; A4 Step 1 shows the remote unchanged; the owner's go                                              |
+| G2   | Make the repo public                                                                                                                                                                                                                                                 | A4b report written and Decision 12's residual-exposure choice recorded; A5 Step 3 finds no old ID; if Support was chosen, every sampled old SHA returns 404 |
+| G3   | Delete anything not covered by G1: stale local tracking refs (`git fetch --prune` is safe and not gated), local branches, the `<checkout>.pre-purge` copy                                                                                                            | Each deletion listed by name                                                                                                                                |
+| G4   | Relax H-01: redeploy `PortfolioToolkit` with `GitHubSubjectPrefix` set and `TerraformState=true` (F3). The asset freeze is not relaxed (Decision 14)                                                                                                                 | F1/F2/K3 tests pass; operator read the generated trust policies                                                                                             |
+| G5   | Terraform state writes: the first `apply` (K6, import only), any `apply` dispatched with `allow-destroy`, and any `terraform force-unlock`                                                                                                                           | K6 Steps 1–4 as expected; the plan's change list read by the operator                                                                                       |
 
 ## Agent validation (no credentials unless marked)
 
@@ -408,13 +420,32 @@ owner decides on it before G2.
       `git filter-repo --version`. `--sensitive-data-removal` needs 2.47 or later.
 - [ ] **Step 2:** `git clone --mirror https://github.com/19CWI/my-portfolio.git <scratch>/purge/repo.git`.
       The mirror includes `refs/pull/*`, so `changed-refs` can count affected PRs. GitHub's guide
-      shows a normal clone; the mirror is deliberate here, for the count and for `--mirror` push.
+      shows a normal clone; the mirror is deliberate here, for the count. (It is **not** pushed
+      with `--mirror`; see A4 Step 3.)
       The operator writes `<scratch>/purge/replacements.txt` (outside the repo) with three lines of
       the form `<real address>==><placeholder from Q2>`. The agent never reads or prints this file's
       values.
+- [ ] **Step 2b (agent): pointer replacements for every version of every file** (re-review
+      finding 2). A cleanup commit after the rewrite would fix only the latest files; earlier
+      versions on `main` would still cite commits that hold the addresses. So the rewrite removes
+      the pointers too.
+  1. Rehearse Step 3 (addresses only) on a throwaway copy of the mirror. Its `filter-repo/commit-map`
+     rows whose IDs differ are the **changed commits**.
+  2. Collect the pointer IDs: the 13 orphaned-chain SHAs and the PR-head SHAs from A1, plus every
+     changed commit's old ID that appears, abbreviated or full, in any blob of
+     `refs/heads/*` or `refs/tags/*` (`git grep -I -o -E '\b[0-9a-f]{7,40}\b' $(git rev-list --branches --tags)`,
+     matched against the changed commits by prefix).
+  3. Write `<scratch>/purge/pointers.txt`, one `regex:` line per ID, matching the shortest cited
+     prefix at a word boundary (`regex:\b<prefix>[0-9a-f]{0,<40 − prefix length>}\b==><marker>`),
+     with markers `<orphaned commit>`, `<PR head>` or `<pre-purge commit>`. These IDs aren't
+     personal data, so the agent writes and checks this file. Keep the old→marker list in the
+     private operator folder: A5 needs it.
+  4. The operator appends it (`cat pointers.txt >> replacements.txt`). The agent still never opens
+     `replacements.txt`.
 - [ ] **Step 3:** In the mirror run
       `git filter-repo --sensitive-data-removal --replace-text ../replacements.txt --invert-paths --path .pnpm-store/`.
-      Save the full output to `<scratch>/purge/filter-repo.log`.
+      Save the full output to `<scratch>/purge/filter-repo.log`. `filter-repo` also rewrites
+      abbreviated commit IDs in commit messages on its own.
 - [ ] **Step 4: Record the Support inputs** (needed only if the owner later chooses Support): - the `NOTE: First Changed Commit(s)` line from `filter-repo.log`; - `grep -c '^refs/pull/.*/head$' filter-repo/changed-refs` (inside the mirror's git dir), and
       the list without `-c`; - any `NOTE: There were LFS Objects Orphaned` line (none expected).
       If the PR count is higher than A1 Step 6's PR refs, discard the mirror and stop.
@@ -422,14 +453,17 @@ owner decides on it before G2.
       (`gitleaks git --log-opts="--all" --redact --no-banner -f json -r <scratch>/purge/gitleaks.json <scratch>/purge/repo.git`).
       Expected: no finding other than the beacon-token fingerprint. Then the masked greps:
       zero `@gmail.com` and zero `@iwamototech.ca` hits on `git grep -I -e … $(git rev-list --all)`,
-      and no `.pnpm-store` path in `git log --all --name-only`.
-- [ ] **Step 6: Prove only Q2's strings changed.** For every old → new pair in
+      and no `.pnpm-store` path in `git log --all --name-only`. Then the pointer scan over every
+      ref to be published (`git rev-list --branches --tags`, which also covers commit messages via
+      `git log --branches --tags --format=%B`): zero hits for every ID in Step 2b's list.
+- [ ] **Step 6: Prove only the intended strings changed.** For every old → new pair in
       `filter-repo/commit-map` where the IDs differ, compare the trees:
       `git diff --name-status <old> <new>` in a scratch clone that has both (fetch the old mirror
       into it as a second remote). Expected: every changed path is either under `.pnpm-store/`
       (deleted) or a file whose diff (`git diff -U0 <old> <new> -- <path>`) changes only lines that
-      held one of the three addresses, now the Q2 placeholder. Print `path:changed-line-count` only,
-      never line content. Any other difference means stop.
+      held one of the three addresses (now the Q2 placeholder) or a Step 2b pointer (now its
+      marker). Print `path:changed-line-count` only, never line content. Any other difference means
+      stop.
 - [ ] **Step 7: Record the commit map.** Confirm that `acac00a` through `329b1c9` (the 14 commits
       before `bf4f868`) map to themselves. Write the old→new table, abbreviated to 7 hex, for every
       SHA cited in `docs/` (find them with the backtick-delimited 7–40-hex pattern) to
@@ -447,24 +481,38 @@ typed as `APPROVE G1`.
       `gh pr list -R 19CWI/my-portfolio --state open` must be empty, and
       `git ls-remote origin 'refs/heads/*' 'refs/tags/*' | diff <scratch>/purge/remote-before.txt -`
       must print nothing. Any difference (a merge, a push, a new tag) means **stop**: discard the
-      mirror and repeat A3 from Step 0. The push in Step 3 also carries a lease on `main`, so a
-      change in the seconds between this check and the push is rejected rather than overwritten.
+      mirror and repeat A3 from Step 0. The push in Step 3 also carries a lease on every ref it
+      touches, so a change in the seconds between this check and the push is rejected rather than
+      overwritten.
 - [ ] **Step 2: Lift protection, if any.** `gh api repos/19CWI/my-portfolio/rulesets` and
       `gh api repos/19CWI/my-portfolio/branches/main/protection`. Before publication there are none
       (rulesets return 403 on a private free repo). If any exist, record their JSON in the scratchpad
       and disable them.
-- [ ] **Step 3: Push:** with `<main-before>` the `refs/heads/main` SHA from `remote-before.txt`,
-      `git -C <scratch>/purge/repo.git push --mirror --force-with-lease=refs/heads/main:<main-before> origin`.
-      Expected: only `refs/pull/*` rejections (read-only on GitHub). A `stale info` rejection on
-      `main` means the remote moved: stop and go back to A3 Step 0. Any other rejected ref means a
-      protection is still active: lift it and push again until only `refs/pull/` fails.
+- [ ] **Step 3: Push with explicit refspecs, a lease per ref, atomically** (re-review finding 1).
+      `--mirror` ignores `--force-with-lease`: in a disposable repo on 2026-12-05,
+      `push --mirror --force-with-lease=refs/heads/main:<snapshot>` exited 0 and overwrote a commit
+      that landed after the snapshot. The same push with an explicit refspec and `--atomic` was
+      rejected with `stale info`, and succeeded with the correct lease.
+  - The agent generates `<scratch>/purge/push-args.txt` from `remote-before.txt`, and the operator
+    reads it before pushing. For every `<old-sha> <ref>` line (`refs/heads/*` and `refs/tags/*`
+    only; `refs/pull/*` is never in it):
+    - a kept ref gets `--force-with-lease=<ref>:<old-sha>` and the refspec `<ref>:<ref>`;
+    - a stale branch confirmed in A1 Step 7 gets `--force-with-lease=<ref>:<old-sha>` and the
+      refspec `:<ref>` (deleted in the same atomic push; this replaces the old separate
+      deletion step).
+
+    A branch or tag in the mirror that isn't in `remote-before.txt` means stop.
+
+  - `git -C <scratch>/purge/repo.git push --atomic --porcelain origin $(cat <scratch>/purge/push-args.txt)`.
+  - Expected: every line is `+` (forced), `-` (deleted) or `=` (unchanged), and the command ends in
+    `Done`. Any `stale info` means the remote moved; the atomic push changed nothing. Stop and go
+    back to A3 Step 0. `protected branch hook declined` means a protection is still active: lift
+    it (Step 2) and push again.
 - [ ] **Step 4: Restore** any protection recorded in Step 2.
 - [ ] **Step 5: Delete exposed runs and artifacts** that A1 Step 5 found:
       `gh run delete <id> -R 19CWI/my-portfolio` for each listed run, and
       `gh api -X DELETE repos/19CWI/my-portfolio/actions/artifacts/<id>` for each listed artifact.
-- [ ] **Step 6: Delete stale remote branches** confirmed in A1 Step 7:
-      `git push origin --delete <branch>` for each. The mirror push already rewrote every branch it
-      kept.
+- [ ] **Step 6:** Removed. Stale branches are deleted inside Step 3's atomic push.
 - [ ] **Step 7: Retire every old clone.** Every existing clone and worktree holds the old history
       and must never push again: a single merge or push can reintroduce it. - In the root checkout, list `git worktree list`. For **each** worktree, and for the root
       checkout itself, back up everything that isn't on the remote, into
@@ -485,7 +533,7 @@ branches, and the unchanged `refs/pull/*`. `refs/heads/main` equals the mirror's
 clone scanned with gitleaks: `no leaks found` (or only the beacon-token fingerprint).
 
 **Known failure modes:** `remote rejected … (protected branch hook declined)` means Step 2 missed a
-protection. `refusing to update … refs/pull/…` is expected. A later `git push` from any pre-purge
+protection. `stale info` means the remote moved after the snapshot. A later `git push` from any pre-purge
 clone reintroduces the history: Step 7 exists to make that impossible.
 
 ### Task A4b (agent, read-only): verify the live state and record residual exposure
@@ -521,20 +569,22 @@ clone reintroduces the history: Step 7 exists to make that impossible.
 **Files:** `docs/**/*.md` and `README.md`, wherever a cited SHA is at or after the first changed
 commit. The repo name and `PORTFOLIO_REPOSITORY` don't change (Decision 13).
 
-- [ ] **Step 1:** From A3 Step 7's map, list every cited old SHA whose new ID differs.
-- [ ] **Step 2: No old ID is published, whatever Decision 12 says** (review finding 2). An old ID
-      of a changed commit points at a commit that still holds the addresses, so no old→new map is
-      committed (the map stays in the private operator folder). Replace each old SHA with its new
-      ID in place everywhere, including audit reports. Each touched report gets one line under its
-      title: "Commit IDs updated after the 2026-12 history purge; the findings are unchanged." Add a
-      sentence to `README.md › Security reviews` saying the same.
-- [ ] **Step 2b: Remove the orphaned and PR-head pointers.** Replace the 13 orphaned-chain SHAs and
-      the PR-head SHAs in "History findings" (and the `82828e3` mention in Global Constraints, and
-      `b52ce5f…` in `2026-12-01-security-audit-remediation.md`) with descriptions ("the 13-commit
-      pre-rewrite chain", "PR #1's head"). The values stay in the private report.
-- [ ] **Step 3:** `grep` for every old ID from the map, the 13 orphaned SHAs and the PR-head SHAs
-      afterwards, both abbreviated and full: no file in the repo may still hold one. Commit
-      messages need no work: `filter-repo` rewrites the abbreviated IDs in them.
+A3 Step 2b already replaced every pointer, in every version, with a marker. This task restores
+useful IDs in the **current** files only, pointing at the new commits.
+
+- [ ] **Step 1:** List the current files that hold a `<pre-purge commit>`, `<orphaned commit>` or
+      `<PR head>` marker.
+- [ ] **Step 2: No old ID is published, whatever Decision 12 says** (review finding 2). For each
+      `<pre-purge commit>` marker, look up the old ID at the same place in the pre-purge version of
+      the file (old mirror), then write its **new** ID from the final commit map. Neither the old ID
+      nor any old→new map is committed: the map stays in the private operator folder. This applies
+      to audit reports too. Each touched report gets one line under its title: "Commit IDs updated
+      after the 2026-12 history purge; the findings are unchanged." Add a sentence to
+      `README.md › Security reviews` saying the same.
+- [ ] **Step 2b: Orphaned and PR-head markers become prose.** For example, "the 13-commit
+      pre-rewrite chain" and "PR #1's head". The values stay in the private report.
+- [ ] **Step 3:** `grep` the working tree for every ID in A3 Step 2b's list, both abbreviated and
+      full. Expected: none. A3 Step 5 already proved the same for every published ref.
 - [ ] **Step 4:** Run `pnpm exec prettier --check` on the changed files, run the full gate, and
       commit `docs: re-point commit IDs after the history purge`.
 
@@ -1144,10 +1194,13 @@ executed. Task G4 removes them.
   `$GITHUB_OUTPUT` and, when superseded, writes "Superseded by `<sha>`: its own cd-<component> run
   deploys it; re-run that run if it was cancelled or failed" to `$GITHUB_STEP_SUMMARY`. If git
   fails, it exits 1 (it never deploys on an unknown answer).
+- CLI `node scripts/cd-freshness.mjs --refuse <sha> <component>` (I4's re-plan check) exits 1 when
+  superseded, with "Superseded by `<sha>`: re-plan from main (`gh workflow run cd-infra.yml --ref main`)".
 
 - [ ] **Step 1: Failing tests:** a later commit under the component's paths supersedes, and a later
       commit elsewhere (`docs/`, `infra/`) doesn't. The same commit doesn't. A shared-package change
-      supersedes both components. A git failure exits 1.
+      supersedes both components. A git failure exits 1. `--refuse` exits 1 when superseded and 0
+      otherwise.
 - [ ] **Steps 2–4:** Fail, implement, pass. Commit `feat(cd): skip deploys that a later commit supersedes`.
 
 ### Task G3: `cd-frontend.yml`
@@ -1167,8 +1220,12 @@ executed. Task G4 removes them.
     `cd-infra`'s plan job) and contains no `pnpm install`.
   - The build job has no `id-token` and no `environment:`.
   - `configure-aws-credentials` uses `role-to-assume` ending `role/portfolio-portfolio-gh-<component>`.
-  - `concurrency.group` is `cd-<component>` with `cancel-in-progress: false`, set on the deploy
-    **job** (so it also applies when `cd-infra` calls the workflow).
+  - The deploy **job** (so it also applies when `cd-infra` calls the workflow) has
+    `concurrency: { group: prod-write, cancel-in-progress: false, queue: max }`. That is the one
+    group shared by every job that writes to production: this deploy job, the other component's
+    deploy job, and `cd-infra`'s `execute` (re-review finding 4). With `queue: max` (GitHub,
+    May 2026), pending jobs queue, up to 100, instead of replacing each other. The build jobs
+    stay outside the group.
   - The deploy job checks out with `fetch-depth: 0` and runs `node scripts/cd-freshness.mjs "$GITHUB_SHA" <component>`
     as its first step after checkout. Every later step has `if: steps.fresh.outputs.superseded == ''`.
   - When called (`workflow_call`), the workflow's jobs declare their own job-level `permissions`,
@@ -1451,10 +1508,16 @@ never check-only output`, `the analytics token reaches production builds only` a
   - `plan` also outputs `has-changes` (I1: `false` when CDK reports no changes or the change set
     is empty), and `execute` has `if: needs.plan.outputs.has-changes == 'true'`, so a no-op run
     never asks for approval (review, medium 2).
-  - `execute`, before `execute-change-set`, runs the production-writer check (review finding 4):
-    it refuses while any `cd-backend` or `cd-frontend` run is `in_progress`
-    (`gh run list --workflow <file> --status in_progress --json databaseId`, with
-    `GH_TOKEN: ${{ github.token }}` and job-level `actions: read`).
+  - `execute` has `concurrency: { group: prod-write, cancel-in-progress: false, queue: max }` (G3).
+    The group is released when `execute` ends, before the chained jobs start, so they never wait
+    on their own run. (This replaces the earlier `gh run list` check, which had a
+    check-then-write race.)
+  - `execute`, before verify and `execute-change-set`, runs the **re-plan check** (re-review
+    finding 3). It checks out with `fetch-depth: 0`. When `lambda-changed`, it runs
+    `node scripts/cd-freshness.mjs --refuse "$GITHUB_SHA" backend`, and when `site-edge-changed`,
+    the same for `frontend`. If a later commit touched that component, it refuses with
+    "Superseded by `<sha>`: re-plan from main (`gh workflow run cd-infra.yml --ref main`)" and
+    executes nothing.
   - `backend`: `needs: [plan, execute]`, `if: needs.plan.outputs.lambda-changed == 'true'`,
     `uses: ./.github/workflows/cd-backend.yml`, caller `permissions: { contents: read, id-token: write }`.
   - `frontend` (Decision 4): `needs: [plan, execute]`, `if: needs.plan.outputs.site-edge-changed == 'true'`,
@@ -1489,18 +1552,26 @@ unaffected.
 
 - Infra runs execute in push order (`cd-infra` concurrency), each against its own reviewed
   change set.
-- A frontend or backend deploy job, direct or chained, deploys its commit only if no later commit
-  on `main` touches that component's paths (G2b). Otherwise it skips the write and ends
-  successfully with "Superseded by `<sha>`". So infra run A, resumed after direct run B deployed,
-  never puts A's frontend or backend back. B's own run owns the deploy, and if that run was
-  cancelled or failed its coverage check, the summary says to re-run it.
-- The infra `execute` job refuses while a frontend or backend deploy is running. The backend
-  deploy refuses while `PortfolioStack` is `*_IN_PROGRESS` (H2). So CloudFormation and backend CD
-  never update the contact function at the same time.
-- Every production write still needs the owner's `prod` approval, so the owner remains the final
-  serializer. These checks catch the cases an approval click can't see.
-- Shared concurrency groups were rejected for this: GitHub keeps one pending job per group and
-  cancels the older one, which could cancel an approved infra execute.
+- **One production writer at a time.** `execute` and both deploy jobs share the `prod-write` group
+  with `queue: max`, so CloudFormation and backend CD never update the contact function at once.
+  The backend deploy also refuses while `PortfolioStack` is `*_IN_PROGRESS` (H2), which covers
+  operator releases that run outside GitHub. (The earlier objection to a shared group, that GitHub
+  cancels the older pending job, no longer applies with `queue: max`.)
+- **Before execute: an infra change and its component must ship together** (re-review finding 3).
+  Suppose infra run A changes the function's configuration while backend run B publishes. B's
+  version captures the old configuration (a published version is an immutable snapshot of
+  `$LATEST`). A then updates `$LATEST`, and if A's chained backend skipped, `live` would keep the
+  old settings while A reports success. So when A would chain a component and a later commit
+  touched it, `execute` refuses and asks for a re-plan from `main`. The new run builds infra and
+  the component from the same newer commit.
+- **After execute: a skip is safe.** A frontend or backend deploy job, direct or chained, still
+  deploys its commit only if no later commit touched its paths (G2b). Otherwise it ends
+  successfully with "Superseded by `<sha>`". Kept because queue order can differ from push order.
+  A commit that lands after `execute` passed its re-plan check deploys through its own run, after
+  A's stack update. Its backend version is therefore published from the updated `$LATEST`, and
+  its frontend build contains A's changes. If that run was cancelled or failed, the summary says
+  to re-run it.
+- Every production write still needs the owner's `prod` approval.
 
 **Accepted window (Decision 4):** under `enforce`, between the execute and the chained frontend
 upload (minutes), pages still carry the previous inline-script hash, so the theme bootstrap is
@@ -1515,17 +1586,21 @@ blocked until hydration. Pages still render. No transitional retained-hash list.
    a new `Comment` on the `SiteHeadersPolicy` response headers policy and a new `Description` on
    the contact function. Expected: `guard=clean`, `has-changes=true`, `site-edge-changed=true`,
    `lambda-changed=true`, and `execute` waits for review.
-   - While A waits, merge B, a frontend-only change (for example a code comment under
-     `frontend/src/`). Approve B's `cd-frontend`, which deploys B.
-   - Approve A **without** freezing. Expected: the job refuses with "The asset freeze is not in
-     effect" and executes nothing.
-   - Freeze, then re-run A's `execute`. Expected: `UPDATE_COMPLETE`. The chained `backend` runs:
-     its smoke test passes, `live` moves, and one form submission yields one email. The chained
-     `frontend` ends with "Superseded by `<B>`" and uploads nothing. The live
-     `/static/` bundle names still match B's build. Then reopen.
-   - Revert A with commit R, and release it through the same sequence (no B this time). The
-     chained `frontend` now deploys R's build, which proves the chain triggers on a real headers
-     change.
+   - While A waits, merge B, which touches both components (a code comment under `frontend/src/`
+     and one under `backend/apps/contact/src/`). Approve B's `cd-frontend` and `cd-backend`
+     deploys as they reach `prod`. Record whether they queued behind A's waiting `execute` in
+     `prod-write`; either order is acceptable.
+   - Approve A (no freeze needed: the re-plan check runs before verification). Expected: it
+     refuses with "Superseded by `<B>`", and `PortfolioStack` is unchanged.
+   - `gh workflow run cd-infra.yml --ref main` (run A′, at B or later). Approve A′ **without**
+     freezing. Expected: "The asset freeze is not in effect", and nothing executed. Then freeze
+     and re-run A′'s `execute`. Expected: `UPDATE_COMPLETE`. The chained `backend` publishes a version whose
+     `Description` is A's (`aws lambda get-function-configuration --qualifier live --query Description`),
+     the smoke test passes, `live` moves, and one form submission yields one email. The chained
+     `frontend` deploys A′'s build, and `csp-coverage` against the live headers passes. Then
+     reopen.
+   - Revert A with commit R, and release it through the same sequence, with no concurrent commit.
+     The chains deploy R's build, and `live`'s `Description` returns to the previous value.
 3. **Guard.** Dispatch a branch with a deliberate removal. Expected: the plan stops with the guard
    message, and nothing executes.
 
@@ -1779,12 +1854,20 @@ environments), F3 with `TerraformState=true`, and F4 proved.
       before `apply` can run.
 - [ ] **Step 5:** Type `APPROVE G5`, then approve `cloudflare`. Expected:
       `Apply complete! Resources: 1 imported, 0 added, 0 changed, 0 destroyed.` Then
-      `aws s3api list-object-versions --bucket <state bucket> --prefix cloudflare/ --profile admin --query 'Versions[].Key'`
-      shows the state key and no leftover `.tflock`.
-- [ ] **Step 6 (agent):** dispatch `terraform.yml` again. Expected: `changes=0`, and `apply`
-      skipped (the already-imported resource is an ordinary no-op row, which `summarizePlan`
-      excludes). A follow-up PR removes the `import` block and the `--import-only` flag together
-      (the K1 and K5 tests flip to "no `import` block" and "no `--import-only`"). The beacon on `/about` is unchanged:
+      `aws s3api list-objects-v2 --bucket <state bucket> --prefix cloudflare/ --profile admin --query 'Contents[].Key'`
+      shows the state key, and
+      `aws s3api head-object --bucket <state bucket> --key cloudflare/terraform.tfstate.tflock --profile admin`
+      returns 404. That checks for a **current** lock object. `list-object-versions` would also list
+      historical lock versions and delete markers, which the versioned bucket keeps after a normal
+      unlock (re-review, medium).
+- [ ] **Step 6 (agent), the post-import no-op** (re-review, medium). After a successful import, the
+      import-only guard is correctly unsatisfiable: the resource is already in state, so the plan
+      has no import row, and `--import-only` would trip on the missing import. So first a
+      follow-up PR removes the `import` block and the `--import-only` flag together (the K1 and K5
+      tests flip to "no `import` block" and "no `--import-only`"). Its push runs `terraform.yml`.
+      Expected: `changes=0` (the imported resource is an ordinary no-op row, which
+      `summarizePlan` excludes), `guard=clean`, and `apply` skipped. The beacon on `/about` is
+      unchanged:
       `curl -s https://iwamototech.ca/about | grep -c cloudflareinsights` prints 1.
 
 **Known failure modes:** `AccessDenied` on `.tflock` from `plan` means `-lock=false` is missing.
@@ -1843,8 +1926,9 @@ that. Read the lock file's `Who`, and never `force-unlock` without G5. Cloudflar
 ### Task J2: record evidence
 
 - [ ] In this plan, record:
-  - the `sub_claim_prefix` after B4, the first changed commits and PR-ref count from A3, and the
-    A4b residual-exposure decision;
+  - the `sub_claim_prefix` after B4, the PR-ref count from A3 and the A4b residual-exposure
+    decision. The first changed commits and every other old ID stay in the private operator folder
+    (re-review finding 2);
   - the ruleset ID;
   - the measured toolkit size after F3;
   - the first successful run IDs of `cd-frontend`, `cd-backend`, `cd-infra` and `terraform`;
