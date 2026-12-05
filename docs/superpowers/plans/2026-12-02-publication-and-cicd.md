@@ -48,6 +48,21 @@ publication checklist and the recorded OIDC subject are in the last section of t
 | Q13 | Turn on `sha_pinning_required` (repo Actions setting)                                                                                                               | Yes, in B1. Every workflow already pins full SHAs (enforced by `scripts/deploy-workflow.test.mjs`).                                                                                                                                                                                                                                                                                                                            | Part B    |
 | Q14 | Do #11 (narrow the toolkit's `*` resource IDs) before Part G                                                                                                        | Yes. `distribution()` in `toolkit.mjs` is `distribution/${DistributionId}`, and that parameter is `*` in production. Until #11 lands, the frontend role could invalidate any distribution in the account. The `toolkit-hardening` worktree owns #11.                                                                                                                                                                           | Part G    |
 
+### Decisions (2026-12-04, owner; recorded by the orchestrator)
+
+From the 2026-12-04 re-evaluation after merging `main` (`<pre-purge commit>`). The owner answered "defaults", so each takes the recommendation. Q1–Q14 above are still open unless a decision below settles them.
+
+1. **Q-A, state bucket:** in `PortfolioToolkit`, behind the parameter `TerraformState` (default `false`) and the condition `TerraformStateEnabled`. It's deployed with Part F's roles in the single G4 toolkit update, and its compact size is measured against the 51,200-byte limit.
+2. **Q-B, where Terraform plans run:** on `main` only. The reviewer reads the `main` plan before approving `apply`. PRs get the credential-free `fmt`/`validate`/`tflint` only. No `StringLike` trust exception.
+3. **Q-C, Terraform version:** pin 1.17.x exactly (`terraform/.terraform-version`). Add the Dependabot `terraform` ecosystem for the provider, and drop it if its first run errors (docs list support up to 1.15.x); then bump by hand.
+4. **Q-D, CSP or route changes after Part G:** `cd-frontend` refuses to upload when the live CSP doesn't cover the build (coverage guard). `cd-infra` calls `cd-frontend` after an execute that changed the headers policy or the SPA rewrite function. Accepted: a minutes-long, theme-only degradation under `enforce`. No transitional retained-hash list.
+5. **Q-E, infra CD guard:** rows whose details are all `ResourceAttribute` / `Dynamic`, with no `Static` detail (including `Lambda::Permission` and `Conditional` rows), are reported but don't trip. Tested against the recorded 11-row contact-code shape (run `47429787494`, CSP plan › Follow-up release).
+6. **Q-F, infra CI scope:** the infra CI job (`synth:check` with no env, then `test:csp`) runs on frontend, backend, `packages/shared`, `scripts/csp-coverage.mjs` and `infra/cdk.json` changes as well as `infra/**`, since synth reads both builds.
+7. **Q-G, artifact retention:** 7 days for operator `deploy.yml`/release-build runs (a freeze-verify-execute window can span hours); 1 day for CD artifacts. This amends Q5.
+8. **Q-H, Cloudflare identifiers:** the account ID and the Web Analytics site tag are GitHub environment variables, never committed.
+9. **Ordering (orchestrator, from the re-evaluation):** Part G (frontend CD) starts only after the CSP plan's Part C (enforce, on or after 2026-12-11), so its coverage guard runs against the enforcing header. Part K's first apply (K6) confirms against the real API that the read-only Cloudflare token can import the Web Analytics site; if it can't, stop and decide the token scope.
+10. **Owner standing constraints:** the frontend CI job keeps the "Test the frontend with a site URL" step (`VITE_SITE_URL`), and the infra CI job uses `synth:check` with no env.
+
 ## History findings (read-only scan, 2026-12-02)
 
 Values are deliberately not reproduced. The commands in A1 print locations only.
