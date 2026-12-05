@@ -133,6 +133,15 @@ The unchanged-SHA scan and the shared build inputs were confirmed. Two findings 
 | V3  | `ChangeSetId` is optional, so the stack's provenance could stay unknown                            | No stack commit at all. The reference is the run's own commit, trusted only after a successful execute or an empty change set. The frontend edge is checked against the live CSP and routes. Both jobs fetch full history                   |
 | V4  | `complete` could pass after a required execute failed                                              | `complete` first fails when the plan had changes and `execute` didn't succeed                                                                                                                                                               |
 
+### Sixth review, of `acfbcec` (2026-12-05)
+
+The reviewer confirmed the configuration-free state, the dropped `ChangeSetId` and the execute requirement, and asked for one fix plus one rollout case:
+
+| #   | Finding                                                                                                                           | Resolution                                                                                                                                                                                              |
+| --- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S1  | A build-variable change after a docs-only commit could pass: the digest was compared only when the live commit equalled the run's | The digest is compared whenever the live record is at or behind the run's commit, which replaces the Git path rule. Fixture tests, plus a live I4 case that rejects the changed build and then restores |
+| S2  | A backend retry can find its version already published while `live` never moved                                                   | `publish-version` after the code update, with the returned version (new or reused) verified by `CodeSha256` before the smoke test. Tests for reuse and mismatch, and an H3 retry after a rollback       |
+
 ## History findings (read-only scan, 2026-12-02; rerun at A1)
 
 Values are deliberately not reproduced. The commands in A1 print locations only.
@@ -1444,25 +1453,44 @@ fixture.
 - `smokeEvent(): object`: the `invoke-local.cjs` event shape with `body: '{}'` and an
   `x-amz-content-sha256` header of the SHA-256 of `{}`.
 - `assertSmoke(payload: { statusCode: number }): void` throws unless `statusCode === 400`.
-- `deployFunction({ zipPath, stack, aws }): { functionName, previous, version }` runs
-  describe-stacks (`ContactFunctionName`; it throws "PortfolioStack is updating; re-run after the
-  infra release" while `StackStatus` ends in `_IN_PROGRESS`, review finding 4), `get-alias live`, `update-function-code --zip-file fileb://… --publish`,
-  `wait function-updated`, `invoke --qualifier <version> --cli-binary-format raw-in-base64-out`,
-  `assertSmoke`, and `update-alias --function-version <version> --description "commit <sha> published <iso-time>"`
-  (`<sha>` from `GITHUB_SHA`, and `<iso-time>` taken just before `update-function-code --publish`).
+- `deployFunction({ zipPath, stack, aws }): { functionName, previous, version, reused }` runs, in order:
+  1. `describe-stacks` (`ContactFunctionName`). It throws "PortfolioStack is updating; re-run
+     after the infra release" while `StackStatus` ends in `_IN_PROGRESS` (review finding 4).
+  2. `get-alias live`.
+  3. `update-function-code --zip-file fileb://…` (no `--publish`), then `wait function-updated-v2`.
+  4. `publish-version`. Lambda publishes a new version only when the code or configuration
+     changed since the last version, and otherwise returns the latest existing one (sixth review).
+     So a retry after a run that published but never moved `live` gets back the version it
+     already published, and `reused` is true when the returned version existed before this call.
+  5. **Verify the version, new or reused:** its `CodeSha256` must equal the base64 SHA-256 of the
+     zip. Otherwise it throws "Published version <n> doesn't hold this build", and `live` is
+     untouched.
+  6. `invoke --qualifier <version> --cli-binary-format raw-in-base64-out`, then `assertSmoke`.
+  7. `update-alias --function-version <version> --description "commit <sha> verified <iso-time>"`
+     (`<sha>` from `GITHUB_SHA`, `<iso-time>` taken after step 4). A reused version whose
+     configuration matches `$LATEST` reflects every earlier update, so "verified" is the time I1b
+     compares with the function's `LastUpdatedTimestamp`.
+
   The alias description is the backend's release record (fourth review, finding 1). I1b reads it
   with `GetAlias`, which returns no configuration. It prints
   `Rollback: node scripts/backend-deploy.mjs rollback <previous>`.
+
 - `rollback({ version, stack, aws })` runs `update-alias` to that version.
 - CLI: `node scripts/backend-deploy.mjs deploy <zip>` and `node scripts/backend-deploy.mjs rollback <version>`.
 
 - [ ] **Step 1: Failing tests:**
-  - `it('records the commit on the alias')`: `update-alias` carries `--description commit <sha> published <time>`,
-    with a time no later than the `update-function-code` call,
+  - `it('records the commit on the alias')`: `update-alias` carries `--description commit <sha> verified <time>`,
+    with a time no earlier than the `publish-version` call,
+  - `it('reuses a verified version when nothing changed')`: `publish-version` returns version 8,
+    which already exists, while `live` is on 7. The call verifies 8's `CodeSha256`, smoke-tests 8,
+    and moves `live` to 8, with `reused: true`.
+  - `it('refuses a returned version that holds another build')`: a `CodeSha256` mismatch throws
+    before `invoke`, with no `update-alias`.
     and `rollback` sets `--description "rollback to <version>"`. That has no commit, so I1b reports
     the backend as pending until a forward deploy. A rollback is a deliberate incomplete state.
-  - `it('never prints a configuration response')`: `update-function-code` and `get-alias` responses
-    are captured and parsed for `Version` and `FunctionVersion` only. A stubbed response whose
+  - `it('never prints a configuration response')`: `update-function-code`, `publish-version` and
+    `get-alias` responses are captured and parsed for `Version`, `CodeSha256` and
+    `FunctionVersion` only. A stubbed response whose
     `Environment` holds a marker value never reaches stdout, stderr or the step summary (spy on
     all three). The same responses carry the owner and sender addresses (fifth review, finding 1).
   - `it('smoke-tests the new version before moving live')`: the order of calls, with `invoke`
@@ -1486,7 +1514,11 @@ fixture.
 
 **Verification (operator):** dispatch, approve, watch. `aws lambda get-alias --function-name <fn> --name live --profile admin`
 shows the new version. One live form submission yields one email. Then dispatch with
-`rollback-to=<previous>` and confirm the alias moved back. Dispatch again without input to restore.
+`rollback-to=<previous>` and confirm the alias moved back. Then **re-run the original deploy run**
+(same commit, same zip). This is the retry case where the desired version already exists but
+`live` isn't on it (sixth review). Expected: the summary says "reused version <n>", no new
+version appears (`aws lambda list-versions-by-function --function-name <fn> --profile admin --query 'Versions[].Version'`,
+which prints only the version numbers), the smoke test passes, and `live` is back on `<n>`.
 
 ---
 
@@ -1574,22 +1606,25 @@ whenever the check matters.
        doesn't cover the record's `inlineScriptHashes` and `scriptOrigins`, or the live rewrite
        function's routes (`cloudfront get-function --stage LIVE`, `deployedRoutes`) don't include
        the record's `routes`;
-    3. **older content:** the recorded commit is an ancestor of `R`, and
-       `git log <recorded>..R -- <G2b frontend paths>` is non-empty;
-    4. **same commit, different build** (fifth review, finding 2): the recorded commit equals
-       `R` and the recorded `digest` differs from `expectedFrontendDigest`. For example,
-       `VITE_CF_ANALYTICS_TOKEN` changed between the two builds;
-    5. the recorded commit isn't on `main`.
+    3. **different build** (fifth review, finding 2; sixth review): the recorded commit is `R`
+       **or an ancestor of `R`**, and the recorded `digest` differs from
+       `expectedFrontendDigest`. This covers newer frontend source, and also a build-variable
+       change with no frontend commit at all. For example: the live build is from A, a docs-only
+       commit B lands, `VITE_SITE_URL` changes, and the build at B has different canonical URLs
+       under the same CSP and routes. A Git path check would see nothing. It replaces the earlier
+       Git path rule and same-commit rule;
+    4. the recorded commit isn't on `main`.
 
-    A recorded commit that is a descendant of `R` is checked by rule 2 only.
+    A recorded commit that is a descendant of `R` is checked by rule 2 only: it's newer than
+    this run, and its own build was right for its own commit.
 
   - **backend** is pending when any of these holds:
-    1. the `live` alias description has no `commit <sha> published <time>`;
+    1. the `live` alias description has no `commit <sha> verified <time>`;
     2. the recorded commit is an ancestor of `R`, and `git log <recorded>..R -- <G2b backend paths>`
        is non-empty;
     3. **configuration or code changed after the live version was published:**
        `describe-stack-resource --logical-resource-id <contact function>` reports a
-       `LastUpdatedTimestamp` later than the recorded publish time. The version is a snapshot of
+       `LastUpdatedTimestamp` later than the recorded verified time. The version is a snapshot of
        `$LATEST` at publish time, so a later CloudFormation update to the function never reached
        `live`. This replaces the configuration comparison, and reads only a timestamp;
     4. the recorded commit isn't on `main`.
@@ -1611,6 +1646,12 @@ whenever the check matters.
   - `it('two builds of one commit with different inputs')`: the record's commit equals `R`, and
     the digests of two fixture dists that differ only in an analytics token attribute differ.
     Frontend is pending, and becomes not pending once the record carries the expected digest.
+  - `it('a build variable changed after a docs-only commit')`: the record's commit is an ancestor
+    of `R` with only `docs/` commits between them. The fixture dists differ only in a canonical
+    URL, under the same CSP and routes. Frontend is pending.
+  - `it('a newer frontend commit with an identical build')`: the record's commit is an ancestor,
+    a frontend commit lies between, and the digests are equal (for example, a comment-only
+    change). Frontend isn't pending.
   - `it('never reads the function configuration')`: the injected `aws` throws on
     `get-function-configuration`, `get-function` and `list-versions-by-function`, and every test
     still passes.
@@ -1823,12 +1864,22 @@ blocked until hydration. Pages still render. No transitional retained-hash list.
      - C's direct `cd-frontend` deploys C once approved.
      - R's `complete` job fails with "Pending: backend": the contact function's
        `LastUpdatedTimestamp` (R's update to `Description`) is later than `live`'s recorded
-       publish time. The frontend isn't pending: C's record is a descendant of R, and its edge
+       verified time. The frontend isn't pending: C's record is a descendant of R, and its edge
        inputs are covered by the live CSP and routes.
      - Reopen, then `gh workflow run cd-infra.yml --ref main`. Expected: `has-changes=false` (C is
        comment-only), so `execute` is skipped. `backend-pending=true`, so the chained `backend`
        still runs. Approve it: `live`'s `Description` returns to the previous value. `frontend` is
        skipped, and `complete` is green. Record the run IDs.
+   - **A build variable changed after a docs-only commit** (sixth review). With no release in
+     flight and `complete` green, merge D, a docs-only commit. Change `VITE_SITE_URL` to
+     `https://www.iwamototech.ca`. `siteUrl.ts` normalizes trailing slashes, so the value has to
+     differ in host to change the build. Then `gh workflow run cd-infra.yml --ref main`.
+     Expected: `has-changes=false` (same CSP and routes), so `execute` is skipped. The plan
+     reports `frontend-pending=true` with reason "different build". The chained `frontend`
+     reaches `prod`: **reject** it, so the wrong URL never ships. `complete` fails with
+     "Pending: frontend". Restore `VITE_SITE_URL` and dispatch again. Expected: the digest matches
+     the live record, nothing is pending, no deploy is requested, and `complete` is green. That
+     proves both directions without publishing the changed build.
    - The case where C can't deploy directly (a new route) is covered by G2's
      `refuses to deploy a route the live viewer function does not know` test and by the re-plan
      path. It isn't staged live, to avoid publishing a test page.
