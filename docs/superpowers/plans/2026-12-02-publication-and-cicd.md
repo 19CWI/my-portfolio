@@ -112,6 +112,16 @@ The shared queue (R4) and the Terraform post-import sequence (RM) were confirmed
 | T3  | An older infra run can reverse a newer infra release; the re-plan check looked at component paths only | The re-plan check always uses the `infra` paths, which include infra, frontend and backend inputs, and it repeats on every re-run                                                  |
 | T4  | Pointers in commit and annotated tag messages that have no new ID survive the rewrite                  | Discovery and verification include both message types, and `--replace-message` replaces unmapped IDs (orphaned, PR-head)                                                           |
 
+### Fourth review, of `<pre-purge commit>` (2026-12-05)
+
+The atomic push and the failing superseded chain were confirmed. Three more findings, all addressed:
+
+| #   | Finding                                                                                           | Resolution                                                                                                                                                                                                                                                                                               |
+| --- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F1  | A re-plan with an empty change set can skip a backend that failed after a successful stack update | Each deploy records its commit (`_release/frontend.json`, the `live` alias description). I1b derives pending components from the live state. Chains also run on `*-pending`, even with `execute` skipped. A `complete` job is the release gate. I4 tests a rejected backend followed by an empty re-plan |
+| F2  | A3's scan rejected the unchanged commit IDs that Step 7 keeps on purpose                          | The scan covers only commit-map rows that changed or were removed, plus the orphaned and PR-head pointers                                                                                                                                                                                                |
+| F3  | The freshness paths left out shared root build inputs                                             | `SHARED_PATHS` (C1's shared inputs, minus the CI-only files) are in both components' freshness paths and CD `push` paths, with an equality test and a root-only test                                                                                                                                     |
+
 ## History findings (read-only scan, 2026-12-02; rerun at A1)
 
 Values are deliberately not reproduced. The commands in A1 print locations only.
@@ -477,7 +487,10 @@ owner decides on it before G2.
       to be published: blobs of `git rev-list --branches --tags`, commit messages
       (`git log --branches --tags --format=%B`) and annotated tag messages
       (`git for-each-ref refs/tags --format='%(contents)'`). Expected: zero hits for every ID in
-      Step 2b's list and for every old ID in the commit map, abbreviated or full.
+      Step 2b's list and for every old ID whose commit-map row changed or was removed (new ID differs,
+      or is all zeros), abbreviated or full. Unchanged rows (the 14 commits Step 7 expects to map
+      to themselves) are excluded: those IDs stay valid and are cited on purpose (fourth review,
+      finding 2).
 - [ ] **Step 6: Prove only the intended strings changed.** For every old → new pair in
       `filter-repo/commit-map` where the IDs differ, compare the trees:
       `git diff --name-status <old> <new>` in a scratch clone that has both (fetch the old mirror
@@ -1010,7 +1023,10 @@ action (`docker://`) isn't updated by Dependabot; don't add one.
     `PublishVersion`, `GetAlias`, `UpdateAlias`, `InvokeFunction` and `ListVersionsByFunction` on
     `function:${AppStackName}-ContactFunction*` and `function:${AppStackName}-ContactFunction*:*`.
     `cloudformation:DescribeStacks` on `stackArn`.
-  - Infra plan: `sts:AssumeRole` on `roleArn(prepareRole)`. Infra execute: `sts:AssumeRole` on
+  - Infra plan: `sts:AssumeRole` on `roleArn(prepareRole)`, plus read-only access for I1b's
+    deployment state: `cloudformation:DescribeStacks` on `stackArn`, `lambda:GetFunctionConfiguration`
+    and `lambda:GetAlias` on the contact function patterns, and `s3:GetObject` on
+    `site('/_release/*')`. Infra execute: `sts:AssumeRole` on
     `roleArn(executeRole)`.
   - `PrepareRole` trust principal `AWS` becomes `[PrepareOperatorArn, Fn::If GitHubDeploy GetAtt GitHubInfraPlanRole.Arn / AWS::NoValue]`,
     and the same for `ExecuteRole` with `GitHubInfraExecuteRole`. The statement keeps
@@ -1200,7 +1216,11 @@ executed. Task G4 removes them.
     and **no** `--delete`, `s3 sync <dist> s3://b/` with `--exclude static/*`, `--exclude assets/*`,
     `--cache-control public, max-age=0, must-revalidate` and no `--delete`,
     `cloudfront create-invalidation --paths /*`, `cloudfront wait invalidation-completed`, and
-    finally `s3 sync <dist>/static s3://b/static/ --delete`.
+    finally `s3 sync <dist>/static s3://b/static/ --delete`, then
+    `s3 cp - s3://b/_release/frontend.json --cache-control no-store` with `{"commit": "<sha>"}`.
+    The release record is written last, so it names a commit only once that build is fully live
+    (fourth review, finding 1). The commit is public anyway once the repo is.
+  - `it('writes no release record when any earlier step fails')`.
   - `it('never deletes at the bucket root or under assets/')`: no call has `--delete` with a
     destination other than `s3://b/static/`, and every root sync excludes `assets/*`.
 - [ ] **Step 2:** `pnpm test:tools` should fail.
@@ -1214,8 +1234,11 @@ executed. Task G4 removes them.
 
 **Interfaces:**
 
-- `COMPONENT_PATHS`: `frontend` = `frontend/`, `packages/shared/`, `pnpm-lock.yaml`;
-  `backend` = `backend/`, `packages/shared/`, `pnpm-lock.yaml` (the CD `push` paths);
+- `SHARED_PATHS` (fourth review, finding 3): `packages/shared/`, `pnpm-lock.yaml`, `package.json`,
+  `pnpm-workspace.yaml`, `turbo.json`, `tsconfig.base.json` and `.nvmrc`. These are C1's shared
+  build inputs, minus the CI-only files.
+- `COMPONENT_PATHS`: `frontend` = `frontend/` plus `SHARED_PATHS`; `backend` = `backend/` plus
+  `SHARED_PATHS`;
   `infra` = `infra/` except `infra/bootstrap/`, plus the frontend and backend paths. The infra
   template embeds the routes, CSP hashes and Lambda code from those builds (Decision 6), so a
   later frontend or backend commit also makes an infra change set stale (third review, finding 3).
@@ -1232,9 +1255,15 @@ executed. Task G4 removes them.
 
 - [ ] **Step 1: Failing tests:** a later commit under the component's paths supersedes, and a later
       commit elsewhere (`docs/`, `infra/`) doesn't. The same commit doesn't. A shared-package change
-      supersedes both components. A later `frontend/` or `backend/` commit supersedes `infra`, and an
+      supersedes both components, and so does a commit touching only `turbo.json` or only
+      `tsconfig.base.json`. A later `frontend/` or `backend/` commit supersedes `infra`, and an
       `infra/bootstrap/` commit doesn't. A git failure exits 1. `--refuse` exits 1 when superseded
       and 0 otherwise.
+  - `the CD push paths match the freshness paths`: `cd-frontend.yml` and `cd-backend.yml` `push.paths`,
+    with `/**` stripped, equal `COMPONENT_PATHS.frontend` and `.backend` exactly. A superseded
+    **direct** deploy skips on the assumption that the newer commit triggered its own run, so the
+    two lists must never drift. `cd-infra` doesn't need the match: a superseded infra run refuses
+    rather than skips.
 - [ ] **Steps 2–4:** Fail, implement, pass. Commit `feat(cd): skip deploys that a later commit supersedes`.
 
 ### Task G3: `cd-frontend.yml`
@@ -1282,7 +1311,7 @@ executed. Task G4 removes them.
     `release-build.yml` (Part I). The existing `deploy.yml` assertion moves with Part I.
 - [ ] **Step 2:** `pnpm test:tools` should fail.
 - [ ] **Step 3: Write the workflow.**
-  - Paths: `frontend/**`, `packages/shared/**`, `pnpm-lock.yaml`.
+  - Paths: `frontend/**` plus G2b's `SHARED_PATHS` (each directory with `/**`).
   - `build`: install, then `pnpm turbo run build --filter=@portfolio/frontend...` with
     `VITE_SITE_URL: ${{ vars.VITE_SITE_URL }}` and
     `VITE_CF_ANALYTICS_TOKEN: ${{ vars.VITE_CF_ANALYTICS_TOKEN }}` (always a production build).
@@ -1394,12 +1423,19 @@ fixture.
   describe-stacks (`ContactFunctionName`; it throws "PortfolioStack is updating; re-run after the
   infra release" while `StackStatus` ends in `_IN_PROGRESS`, review finding 4), `get-alias live`, `update-function-code --zip-file fileb://… --publish`,
   `wait function-updated`, `invoke --qualifier <version> --cli-binary-format raw-in-base64-out`,
-  `assertSmoke`, and `update-alias --function-version <version>`. It prints
+  `assertSmoke`, and `update-alias --function-version <version> --description "commit <sha>"`
+  (`<sha>` from `GITHUB_SHA`). The alias description is the backend's release record (fourth
+  review, finding 1). It goes on the alias, not on the version, because the version's
+  `Description` is inherited from the function configuration and must stay comparable with
+  `$LATEST`. It prints
   `Rollback: node scripts/backend-deploy.mjs rollback <previous>`.
 - `rollback({ version, stack, aws })` runs `update-alias` to that version.
 - CLI: `node scripts/backend-deploy.mjs deploy <zip>` and `node scripts/backend-deploy.mjs rollback <version>`.
 
 - [ ] **Step 1: Failing tests:**
+  - `it('records the commit on the alias')`: `update-alias` carries `--description commit <sha>`,
+    and `rollback` sets `--description "rollback to <version>"`. That has no commit, so I1b reports
+    the backend as pending until a forward deploy. A rollback is a deliberate incomplete state.
   - `it('smoke-tests the new version before moving live')`: the order of calls, with `invoke`
     carrying `--qualifier 7` before `update-alias … 7`.
   - `it('leaves live untouched when the smoke test fails')`: a stubbed invoke returning 502 throws,
@@ -1413,8 +1449,7 @@ fixture.
 
 ### Task H3: `cd-backend.yml`
 
-- [ ] Same structure and tests as G3. Triggers: `push` paths `backend/**`, `packages/shared/**` and
-      `pnpm-lock.yaml`, `workflow_dispatch` (input `rollback-to`, optional version number), and
+- [ ] Same structure and tests as G3. Triggers: `push` paths `backend/**` plus G2b's `SHARED_PATHS`, `workflow_dispatch` (input `rollback-to`, optional version number), and
       `workflow_call`, which Part I uses. `build` runs `pnpm turbo run build --filter=@portfolio/backend...`,
       zips `backend/dist/apps/contact` with `zipDirectory` from `scripts/release-assembly.mjs`
       (`node -e`), and writes `SHA256SUMS`. `deploy` uses `environment: prod` and role `gh-backend`,
@@ -1484,6 +1519,39 @@ template, ARNs and values elided)
 - [ ] **Steps 2–4:** Fail, implement, pass.
 - [ ] **Step 5:** Commit `feat(release): guard change sets and allow prepare from the infra pipeline`.
 
+### Task I1b: deployment state (fourth review, finding 1)
+
+**Files:** `scripts/deploy-state.mjs` (built-ins only) and `scripts/deploy-state.test.mjs`
+(inject `aws` and `git`)
+
+**Interfaces:**
+
+- `stackCommit(describeStacks): string | null` reads the last executed change set's name from
+  `Stacks[0].ChangeSetId` (`portfolio-<sha12>-<run>-…`, as `prepare-release.mjs` names it for
+  operator and pipeline releases alike) and resolves the 12 hex with `git rev-parse`.
+- `pendingDeploys({ aws, git, stack }): { frontend: boolean, backend: boolean, reasons: string[] }`.
+  Here `S` is `stackCommit`.
+  - **backend** is pending when the `live` alias description has no `commit <sha>`; or
+    `git log <live>..<S> -- <G2b backend paths>` is non-empty (the stack holds backend changes that
+    `live` lacks); or `live`'s configuration differs from `$LATEST`'s
+    (`get-function-configuration` with and without `--qualifier live`). The config comparison
+    covers `Environment`, `MemorySize`, `Timeout`, `Role`, `Runtime`, `Handler`,
+    `Architectures`, `Layers`, `LoggingConfig` and `Description`; code fields and IDs are
+    excluded. This catches an infra-only configuration change that `live` never received.
+  - **frontend** is pending when `_release/frontend.json` is missing, or
+    `git log <recorded>..<S> -- <G2b frontend paths>` is non-empty.
+  - An unknown stack commit, or a recorded commit that isn't on `main` (`git merge-base --is-ancestor`
+    fails), makes that component pending with the reason. It never passes on an unknown answer.
+- CLI: `node scripts/deploy-state.mjs [--require-none]` appends `backend-pending` and
+  `frontend-pending` to `$GITHUB_OUTPUT` and the reasons to `$GITHUB_STEP_SUMMARY`. With
+  `--require-none` it exits 1 when either is pending.
+
+- [ ] **Step 1: Failing tests:** each pending reason on its own (missing record, newer component
+      commit in the stack, configuration drift, unknown stack commit, record not on `main`). A
+      live commit newer than the stack commit isn't pending. A stack commit with only `infra/`
+      changes since the live commit, and no configuration drift, isn't pending.
+- [ ] **Steps 2–4:** Fail, implement, pass. Commit `feat(release): derive pending deploys from the live state`.
+
 ### Task I2: removed (Decision 14)
 
 The pipeline keeps the asset freeze, so there is no unfrozen verification mode.
@@ -1532,7 +1600,9 @@ never check-only output`, `the analytics token reaches production builds only` a
     `workflow_dispatch` with input `allow-guarded-changes` (boolean, default false).
   - Jobs are `build` (`uses: ./.github/workflows/release-build.yml` with `target: production`,
     `expire-messages: true`, `retention-days: 1`), `plan`, `execute`, `backend` and `frontend`.
-  - `plan`: `environment: prod-plan`, role `gh-infra-plan`, then a second
+  - `plan`: `environment: prod-plan`, role `gh-infra-plan`. With that role, before chaining, it
+    runs `node scripts/deploy-state.mjs` (I1b), which outputs `backend-pending` and
+    `frontend-pending`. Then a second
     `configure-aws-credentials` step with `role-chaining: true`, `role-skip-session-tagging: true`
     and `role-to-assume …role/portfolio-portfolio-prepare-us-east-1`. It runs
     `node scripts/fetch-cdk-cli.mjs` and `node scripts/prepare-release.mjs` with
@@ -1565,14 +1635,24 @@ never check-only output`, `the analytics token reaches production builds only` a
     main (`gh workflow run cd-infra.yml --ref main`)" and executes nothing. The check is a step of
     `execute`, so a re-run fetches `main` again and repeats it.
 
-  - `backend`: `needs: [plan, execute]`, `if: needs.plan.outputs.lambda-changed == 'true'`,
+  - `backend`: `needs: [plan, execute]`,
+    `if: always() && needs.plan.result == 'success' && (needs.execute.result == 'success' || needs.execute.result == 'skipped') && (needs.plan.outputs.lambda-changed == 'true' || needs.plan.outputs.backend-pending == 'true')`.
+    So a re-plan with an empty change set (`execute` skipped) still deploys a component that an
+    earlier run left behind (fourth review, finding 1), and a refused or failed `execute` never
+    chains.
     `uses: ./.github/workflows/cd-backend.yml` with `chained: true`, caller `permissions: { contents: read, id-token: write }`.
-  - `frontend` (Decision 4): `needs: [plan, execute]`, `if: needs.plan.outputs.site-edge-changed == 'true'`,
+  - `frontend` (Decision 4): `needs: [plan, execute]`, the same `if:` with `site-edge-changed` and
+    `frontend-pending`,
     `uses: ./.github/workflows/cd-frontend.yml` with `chained: true`, the same caller `permissions`.
     (Review finding 3: the `needs` context holds only direct dependencies, so `needs: execute` alone
     would make `needs.plan.outputs` empty and both jobs would always skip. A reusable workflow's
     jobs can't have more permissions than the caller job grants, so the caller grants
     `id-token: write`, and the called workflow's own job-level `permissions` narrow it again.)
+  - `complete`: `needs: [plan, execute, backend, frontend]`, `if: always() && needs.plan.result == 'success'`,
+    `environment: prod-plan`, role `gh-infra-plan`, runs `node scripts/deploy-state.mjs --require-none`.
+    It fails while either component is pending, with "Pending: <components>. Dispatch
+    `gh workflow run cd-infra.yml --ref main`; it deploys pending components even with an empty
+    change set." The run is green only when this job is.
   - A generic test over **every** workflow: each `needs.<job>` referenced in a job's `if:`, `with:`
     or `env:` names a job in that job's own `needs` list.
   - Concurrency group `cd-infra`.
@@ -1590,14 +1670,13 @@ never check-only output`, `the analytics token reaches production builds only` a
    Without the freeze it refuses and executes nothing.
 4. After the job (and any chained `cd-backend`/`cd-frontend`) finishes, the owner reopens
    (`FreezeAssets=false`, toolkit review flow).
-5. **The release is complete only when every component it changed is deployed** (third review,
-   finding 2). The `cd-infra` run is green only if `execute` and every chained job it triggered
-   succeeded. A chained job that a later commit superseded fails rather than skips. If it fails,
-   the owner reopens (a re-plan has to publish assets), dispatches
-   `gh workflow run cd-infra.yml --ref main` and follows steps 1–4 again. If that re-plan reports
-   `has-changes=false`, the release is complete once the newest commit's `cd-frontend` and
-   `cd-backend` runs are green. Until then the site runs in the Decision 4 window (new edge,
-   previous pages or function version).
+5. **The release is complete only when the `complete` job is green** (third review, finding 2;
+   fourth review, finding 1). That job reads the live state (I1b), not run results: a green
+   superseded run may have deployed nothing, and a green earlier run may have published before
+   the stack update. If it's red, the owner reopens (a re-plan has to publish assets), dispatches
+   `gh workflow run cd-infra.yml --ref main` and follows steps 1–4 again. With an empty change
+   set, `execute` is skipped and the pending components still deploy. Until `complete` is green,
+   the site runs in the Decision 4 window (new edge, previous pages or function version).
 
 While frozen, no other prepare (pipeline or operator) can publish assets. `cd-infra`'s concurrency
 group keeps pipeline runs serial. Frontend and backend CD don't use the asset bucket and are
@@ -1660,14 +1739,18 @@ blocked until hydration. Pages still render. No transitional retained-hash list.
      commit R, and start the same sequence. After approving R's `execute` with the freeze on, and
      while CloudFormation is still updating (the distribution update takes minutes), merge C, a
      frontend-only code comment. Expected:
-     - R's chained `backend` deploys, since C didn't touch the backend, and `live`'s
-       `Description` returns to the previous value.
+     - R's chained `backend` reaches `prod`: **reject** it, so the stack update succeeds and the
+       backend fails (fourth review, finding 1).
      - R's chained `frontend` fails with "Superseded by `<C>`: re-plan from main", and the
        `cd-infra` run is **red**, not green.
      - C's direct `cd-frontend` deploys C once approved.
+     - R's `complete` job fails with "Pending: backend", because `live`'s `Description` still
+       differs from `$LATEST`'s. The frontend isn't pending, because C's release record is newer
+       than R.
      - Reopen, then `gh workflow run cd-infra.yml --ref main`. Expected: `has-changes=false` (C is
-       comment-only), so by owner-sequence step 5 the release is complete because C's
-       `cd-frontend` is green. Record both run IDs.
+       comment-only), so `execute` is skipped. `backend-pending=true`, so the chained `backend`
+       still runs. Approve it: `live`'s `Description` returns to the previous value. `frontend` is
+       skipped, and `complete` is green. Record the run IDs.
    - The case where C can't deploy directly (a new route) is covered by G2's
      `refuses to deploy a route the live viewer function does not know` test and by the re-plan
      path. It isn't staged live, to avoid publishing a test page.
