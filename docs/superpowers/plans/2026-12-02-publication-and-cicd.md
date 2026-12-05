@@ -4,7 +4,8 @@
 
 **Goal:** Publish the repository without secrets or personal data (#7), protect it (#8), and replace
 the single credential-free CI job with path-filtered CI plus per-component CD (#9), kept current by
-Dependabot (#15) and guarded by a Lighthouse budget (#21).
+Dependabot (#15) and guarded by a Lighthouse budget (#21). It also lays the Terraform foundation for
+the Cloudflare reverse proxy (#22, Part K) without starting #22 itself.
 
 **Architecture:** Publication uses a **new repository** that receives a filtered copy of `main`. The
 current repository, with its orphaned commits, pull-request refs and run logs, stays private and
@@ -15,16 +16,20 @@ to a deploy job. That job runs in a protected environment and assumes one GitHub
 toolkit creates the role, and the role trusts exactly that environment and workflow file. The
 frontend syncs S3 and invalidates CloudFront. The backend publishes a Lambda version, smoke-tests it
 and moves the `live` alias that CloudFront's origin uses. Infra prepares a change set, runs a guard,
-and executes it after a `prod` reviewer approves.
+and executes it after a `prod` reviewer approves; it then chains the frontend and backend
+pipelines when the change set touched the CSP, the routes or the Lambda function. The frontend
+pipeline refuses to upload a build that the live CSP doesn't cover. A Terraform component manages
+Cloudflare from state in a toolkit-owned S3 bucket: plans run on `main` and apply after review.
 
 **Tech Stack:** GitHub (rulesets, environments, OIDC subject customization, secret scanning,
 Dependabot) via `gh` and `gh api`. GitHub Actions with SHA-pinned actions, including
 `aws-actions/configure-aws-credentials`. `git filter-repo` and `gitleaks`. AWS CDK `aws-cdk-lib`
 ^2.270 (Lambda `Version`/`Alias`/`FunctionUrl`). Hand-written CloudFormation in
 `infra/bootstrap/toolkit.mjs`. `node:test` for scripts and the toolkit, Vitest for infra, and
-`@lhci/cli` for Lighthouse.
+`@lhci/cli` for Lighthouse. Terraform 1.17.x with the Cloudflare provider v5 (`hashicorp/setup-terraform`,
+tflint).
 
-**Spec:** [ROADMAP.md › P2 #7, #8, #9](../../../ROADMAP.md) and P3 #15, #21. The H-01 rationale is
+**Spec:** [ROADMAP.md › P2 #7, #8, #9](../../../ROADMAP.md) and P3 #15, #21, #22 (foundation only). The H-01 rationale is
 in the [differential review](../../security-audits/PORTFOLIO_DIFFERENTIAL_REVIEW_2026-11-30.md). The
 publication checklist and the recorded OIDC subject are in the last section of the
 [remediation plan](2026-12-01-security-audit-remediation.md).
@@ -63,14 +68,25 @@ From the 2026-12-04 re-evaluation after merging `main` (`<pre-purge commit>`). T
 9. **Ordering (orchestrator, from the re-evaluation):** Part G (frontend CD) starts only after the CSP plan's Part C (enforce, on or after 2026-12-11), so its coverage guard runs against the enforcing header. Part K's first apply (K6) confirms against the real API that the read-only Cloudflare token can import the Web Analytics site; if it can't, stop and decide the token scope.
 10. **Owner standing constraints:** the frontend CI job keeps the "Test the frontend with a site URL" step (`VITE_SITE_URL`), and the infra CI job uses `synth:check` with no env.
 
-## History findings (read-only scan, 2026-12-02)
+## History findings (read-only scan, 2026-12-02; rerun at A1)
 
 Values are deliberately not reproduced. The commands in A1 print locations only.
 
-- **Credentials: none found.** `git grep` over all 44 reachable commits finds no `AKIA`/`ASIA` keys,
-  private keys, GitHub tokens or quoted secret assignments. The only 12-digit numbers are the
-  fixtures `000000000000`, `123456789012` and `999999999999`, and the only hosted zone ID is the
-  fixture `Z0123456789ABCDEFGHIJ`. GitHub has 0 repository and 0 `prod` environment secrets.
+**The counts below are from 2026-12-02 and are stale.** `main` has grown since (190 commits
+reachable from this branch on 2026-12-04, including many plan documents with commit, run and
+change-set references). A1 reruns every scan and replaces these counts. A masked scan of the
+2026-12-04 tree found no non-fixture account ID, zone ID or private address.
+
+**Expected public hit:** the Cloudflare Web Analytics site token appears in
+`docs/superpowers/plans/2026-12-02-csp-and-access-logs.md` (Task 1 Step 6). It's public by design:
+every page ships it in the beacon tag, and it's the `VITE_CF_ANALYTICS_TOKEN` repository variable.
+gitleaks may still report it. A1 and A3 record it by fingerprint, not value, as expected.
+
+- **Credentials: none found (2026-12-02).** `git grep` over all 44 commits reachable then found no
+  `AKIA`/`ASIA` keys, private keys, GitHub tokens or quoted secret assignments. The only 12-digit
+  numbers were the fixtures `000000000000`, `123456789012` and `999999999999`, and the only hosted
+  zone ID was the fixture `Z0123456789ABCDEFGHIJ`. GitHub had 0 repository and 0 `prod` environment
+  secrets.
 - **Private email addresses in content.** Two `@gmail.com` addresses are in `.env.example`,
   `README.md` and `infra/test/portfolio-stack.test.ts`, from `<pre-purge commit>` until `<pre-purge commit>` removed them.
   One `@iwamototech.ca` address is in `infra/cdk.json`, from `<pre-purge commit>` until `<pre-purge commit>`. Both are
@@ -82,22 +98,22 @@ Values are deliberately not reproduced. The commands in A1 print locations only.
   personal `@gmail.com` address, and `<orphaned commit>`/`<orphaned commit>` contain the same private addresses.
   GitHub serves them by SHA, and they would become public with the repo.
 - **Pull-request refs.** `refs/pull/1/head` (`<pre-purge commit>`), `refs/pull/2/head` (`<pre-purge commit>`) and
-  `refs/pull/3/head` (`<pre-purge commit>`) exist. Users can't delete them.
-- **Branches and tags.** The remote has only `main`. The local tracking refs
-  `origin/fix/security-audit`, `origin/worktree-ses-configuration-set` and
-  `origin/chore/release-env-and-ses-followups` are stale (deleted on GitHub), and every one is
-  contained in `origin/main`. There are no tags.
-- **Repo settings.** A `prod` environment already exists (created 2026-12-01). It holds stale
-  variables `AUTO_REPLY_ENABLED`, `PORTFOLIO_STACK`, `SENDER_EMAIL` (a private address), `SITE_NAME`
-  and `VITE_SITE_URL`. Its "protected branches only" policy currently admits **every** branch,
-  because no branch is protected. There are 4 unexpired release artifacts (7-day retention). The
-  current OIDC `sub_claim_prefix` is `repo:19CWI@70977642/my-portfolio@1478693279` (immutable
-  format). Rulesets return HTTP 403 "Upgrade to GitHub Pro or make this repository public".
+  `refs/pull/3/head` (`<pre-purge commit>`) existed on 2026-12-02; later PRs (through #17) added more. Users
+  can't delete them. A1 lists the current set.
+- **Branches and tags.** On 2026-12-02 the remote had only `main` and no tags. A1 rechecks
+  (`git ls-remote origin`).
+- **Repo settings (2026-12-02).** A `prod` environment already exists (created 2026-12-01). It holds
+  stale variables `AUTO_REPLY_ENABLED`, `PORTFOLIO_STACK`, `SENDER_EMAIL` (a private address),
+  `SITE_NAME` and `VITE_SITE_URL`. Its "protected branches only" policy currently admits **every**
+  branch, because no branch is protected. The current OIDC `sub_claim_prefix` is
+  `repo:19CWI@70977642/my-portfolio@1478693279` (immutable format). Rulesets return HTTP 403
+  "Upgrade to GitHub Pro or make this repository public". Since then the repository variable
+  `VITE_CF_ANALYTICS_TOKEN` was added (2026-12-04).
 
 ## Repo facts that differ from the ROADMAP
 
-- `frontend/src/content/projects.ts` says the portfolio is "deployed via GitHub Actions with OIDC".
-  That's untrue today, and becomes true again only after Part G.
+- `frontend/src/content/projects.ts:13` says the portfolio is "deployed via GitHub Actions with
+  OIDC". That's untrue today, and becomes true again only after Part G.
 - #9 says one role per pipeline on `environment:prod`. The toolkit's `SeparateOperators` rule makes
   infra need two principals (Q7).
 - #9 doesn't mention that a `live` alias freezes the function configuration as well as the code
@@ -105,16 +121,57 @@ Values are deliberately not reproduced. The commands in A1 print locations only.
 - #9's frontend CD is coupled to more than routes. `release:verify` also reads `BucketDeployment`
   sources, and the execution policy's `InvokeDeploymentProvider`/`DeploymentLayers` statements are
   still needed for the release that removes `BucketDeployment`.
+- The CSP (#14) is computed at synth from `frontend/dist`, like the route list: the inline script
+  hashes (`inlineScriptHashes`) and, only when the build loads the beacon, the analytics allowlists
+  (`externalScriptOrigins`) in `infra/lib/constructs/static-site.ts`. Removing `BucketDeployment`
+  (G1) doesn't change that. Frontend CD therefore needs a live-CSP coverage guard, and `cd-infra`
+  chains `cd-frontend` (Decision 4).
+- Any contact-function code change produces an 11-row change set (CSP plan › Follow-up release,
+  run `47429787494`). Three rows are direct template changes (`ContactFunction` and both
+  `CDKBucketDeployment`s). The other eight are `ResourceAttribute`/`Dynamic` re-evaluations: the
+  function URL, both `Lambda::Permission`s (`Conditional`), the distribution and the four alias
+  records. The infra guard must not trip on that shape (Decision 5).
 - `scripts/prepare-release.mjs` refuses to run when `GITHUB_ACTIONS === 'true'` and requires the
   private `OWNER_EMAIL`/`SENDER_EMAIL`. Infra CD needs a pipeline mode that reuses the previous
   parameter values (CDK `--previous-parameters`, default true) so GitHub never holds them.
-- `PORTFOLIO_REPOSITORY` defaults to `19CWI/my-portfolio` (`scripts/prepare-release.mjs:50`). Q4
-  keeps that name for the new repo; any other name needs this default changed.
+- `PORTFOLIO_REPOSITORY` defaults to `19CWI/my-portfolio` (`scripts/prepare-release.mjs:50`, and
+  the comment at `.env.example:59`). `verifyRelease` checks it. Q4 keeps that name for the new repo;
+  any other name needs this default changed.
+- The release workflow no longer has an `origin-stage` input (#13), and
+  `scripts/deploy-workflow.test.mjs` forbids one.
+- `ci.yml` must not set `HOSTED_ZONE_ID` or `CDK_DEFAULT_ACCOUNT`: `pnpm check` runs the check-only
+  `synth:check` into `infra/cdk.check.out`, and a test enforces that CI needs no synth settings.
+- #22's Terraform foundation (Part K) is prepared here; #22 itself is out of scope.
 
 ## Global Constraints
 
-- Owner `19CWI` (user ID `70977642`), repo `my-portfolio`, AWS profile `admin`, region `us-east-1`,
-  stack `PortfolioStack`, toolkit `PortfolioToolkit`, qualifier `portfolio`.
+- Owner `19CWI` (user ID `70977642`), repo `my-portfolio`, region `us-east-1`, stack
+  `PortfolioStack`, toolkit `PortfolioToolkit`, qualifier `portfolio`.
+- AWS profiles (README › One-time workstation setup): `admin` (toolkit administrator and read-only
+  checks), `portfolio-prepare` and `portfolio-execute` (the toolkit's prepare and execute roles,
+  chained through `portfolio-preparer`/`portfolio-executor`). Prepare runs as
+  `AWS_PROFILE=portfolio-prepare pnpm release:prepare …`.
+- An operator release is: build (`deploy.yml`: `pnpm check` → strict `pnpm synth` →
+  `node scripts/csp-coverage.mjs frontend/dist infra/cdk.out` → package) → prepare → freeze
+  (`FreezeAssets=true`) → verify (`pnpm release:verify`) → execute → reopen
+  (`FreezeAssets=false`) (README › Releasing).
+- Toolkit changes are deployed only through the reviewed flow in
+  `infra/bootstrap/README.md › Update the toolkit`. Render with `node.exe infra/bootstrap/toolkit.mjs`.
+  Compact it with `write_inline_toolkit` (CloudFormation accepts 51,200 bytes inline; the compact
+  render was 31,403 bytes on 2026-12-04). Create the change set with
+  `aws cloudformation deploy … --no-execute-changeset --profile admin`, review it with
+  `review_toolkit_change_set "$toolkit_change_set_arn"`, and execute only that ARN. Parameters
+  omitted from `--parameter-overrides` keep their current values. This plan calls that "the toolkit
+  review flow".
+- Toolkit conventions:
+  - Sentinel defaults are `unused` (`HostedZoneId` uses `UNUSED`, `DomainName` uses
+    `unused.invalid`).
+  - Cross-parameter requirements are `Rules` with a `RuleCondition`, like `MailDomainDkimTokens`.
+  - ID parameters use `idPattern` and the `NarrowResourceIds` rule (R2).
+  - Operator trust keeps `noExternalId`.
+  - New grants to the CloudFormation execution role go in a managed policy attached through `Roles`
+    when the inline application policy (9,126 of 10,240 resolved characters on 2026-12-04) can't
+    keep a 500-character margin.
 - The ruleset's required check is `context: "CI result"`, `integration_id: 15368` (the GitHub
   Actions app, confirmed on the `verify` check run of `<pre-purge commit>`). Until Part C lands it is
   `verify`.
@@ -125,18 +182,43 @@ Values are deliberately not reproduced. The commands in A1 print locations only.
 - OIDC subject (after B4): `<sub_claim_prefix>:environment:<env>:job_workflow_ref:19CWI/my-portfolio/.github/workflows/<file>@refs/heads/main`.
   `<sub_claim_prefix>` is read from `gh api repos/19CWI/my-portfolio/actions/oidc/customization/sub`,
   never typed by hand. A new repo gets a new repo ID.
-- Toolkit role names: `portfolio-${Qualifier}-gh-frontend`, `-gh-backend`, `-gh-infra-plan` and
-  `-gh-infra-execute`. Their trust always uses `StringEquals` on `aud` = `sts.amazonaws.com` and on
-  the full `sub`.
+- Toolkit role names: `portfolio-${Qualifier}-gh-frontend`, `-gh-backend`, `-gh-infra-plan`,
+  `-gh-infra-execute`, `-gh-tf-plan` and `-gh-tf-apply`. Their trust always uses `StringEquals` on
+  `aud` = `sts.amazonaws.com` and on the full `sub`. No `StringLike` exception (Decision 2).
 - Environments: `prod` (reviewer `19CWI`, `prevent_self_review: false` because there's one
-  maintainer, deployment branch `main` only) and `prod-plan` (no reviewers, `main` only).
+  maintainer, deployment branch `main` only), `prod-plan` (no reviewers, `main` only), `cloudflare`
+  (reviewer `19CWI`, `main` only) and `cloudflare-plan` (no reviewers, `main` only).
 - Cache-Control stays as it is today. `static/*` gets `public, max-age=31536000, immutable`.
   Everything else outside `assets/` gets `public, max-age=0, must-revalidate`. `assets/*` is never
   written or deleted by CD.
 - The backend smoke test sends a body-less signed-URL-shaped event (`body: "{}"`) to the new
   **version** and expects HTTP 400 (validation), which stores nothing and sends no email.
-- Full gate before every commit: `HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ pnpm check`. Baselines are 35
-  `test:tools` tests and 28 infra tests.
+- Artifact retention (Q5 as amended by Decision 7): 7 days for operator `deploy.yml` runs (through
+  `release-build.yml`), 1 day for CD artifacts.
+- No email address, AWS account ID or Cloudflare account ID or site tag is ever written into the
+  repo or this plan. Cloudflare identifiers are GitHub environment variables (Decision 8).
+- Full gate before every commit: `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check`. Baselines
+  on 2026-12-04: `test:tools` 124, infra 107, frontend 148, backend 22. The tests occasionally time
+  out under parallel load; rerun once before calling anything a failure.
+- `infra/test/flag-decisions.ts` stays unchanged.
+
+### Ordering
+
+1. **Part A, then B.** Publication (G1, G2) precedes everything that needs environments or rulesets
+   (free only for public repos) and everything whose logs must be safe to publish.
+2. **Part C and K1/K2** need no credentials. They can land before or after publication. C3 needs B2.
+3. **Part D and E** follow C (they report into `CI result`).
+4. **Part F** needs B4 (subject template) and A6. F1 includes K3, so one G4 toolkit update deploys
+   all GitHub and Terraform roles and the state bucket. F4 proves the trust boundary before any CD.
+5. **Part G** needs F4 and starts only after the CSP plan's Part C (enforce, on or after
+   2026-12-11) (Decision 9). G4 (drop the BucketDeployment permissions) precedes H1 where possible,
+   to free inline-policy space.
+6. **Part H** needs F4. Its first backend-bearing release records the post-H1 change-set shape as
+   an I1 fixture.
+7. **Part I** needs G and H (it chains `cd-frontend` and `cd-backend`).
+8. **K3–K6** need F4. K6 (G5) needs G2, B4-style `cloudflare`/`cloudflare-plan` environments and
+   the token-scope check from Decision 9. K is independent of G, H and I.
+9. **Part J** closes out last.
 
 ## Review Focus
 
@@ -152,9 +234,14 @@ Values are deliberately not reproduced. The commands in A1 print locations only.
 4. **CD overwriting media.** A `--delete` sync at the bucket root would remove `assets/*`. G2's tests
    assert that no root-level command carries `--delete` and that every shell sync excludes
    `assets/*`. F1 adds an explicit deny on `assets/*` to the frontend role.
-5. **A route added without an infra deploy.** The new page would serve the SPA shell. G2's route
-   guard fails the frontend deploy when `dist` has a route that the live `<stack>-spa-rewrite`
-   function lacks.
+5. **A route or CSP change without an infra deploy.** A new page would serve the SPA shell, and a
+   changed inline script or beacon would be blocked by the enforcing CSP. G2's guards refuse the
+   upload when `dist` has a route the live `<stack>-spa-rewrite` function lacks, or when the live CSP
+   doesn't cover `dist`. `cd-infra` chains `cd-frontend` after such a change.
+6. **An infra guard that always trips, or never does.** I1's tests use the recorded 11-row
+   contact-code shape (must be clean) and one fixture per tripping rule.
+7. **Terraform output leaking in public logs.** K4/K5 never print plan JSON, never upload plan files,
+   never set `TF_LOG`, and pass the Cloudflare token only at step level.
 
 ## Error-resolution protocol (every operator step)
 
@@ -174,11 +261,15 @@ When a command fails or its output differs from **Expected**:
 | `Not authorized to perform sts:AssumeRoleWithWebIdentity`                                 | `sub`/`aud` mismatch: wrong environment, workflow file, ref, missing customization, or a name-only subject | `gh api repos/19CWI/my-portfolio/actions/oidc/customization/sub`; `aws iam get-role --role-name <role> --profile admin --query Role.AssumeRolePolicyDocument`. If still unclear, F4's claim probe. |
 | `... is not authorized to perform: sts:TagSession`                                        | Chained `configure-aws-credentials` step without `role-skip-session-tagging: true`                         | Inspect the failing step's inputs                                                                                                                                                                  |
 | `cdk-portfolio-cfn-exec-role ... is not authorized to perform ...`                        | Execution policy missing a handler permission                                                              | `aws cloudformation describe-type --type RESOURCE --type-name <type> --profile admin --query Schema` (handler permissions), then add with a test                                                   |
-| `portfolio-portfolio-gh-*` / `-prepare-` / `-execute-` `is not authorized to perform ...` | Toolkit role policy gap                                                                                    | Same, against `toolkit.mjs`; toolkit redeploy (B-style gate) required                                                                                                                              |
-| Plan job: `Change-set guard tripped: ...`                                                 | Removal/replacement/IAM/SES change (expected for some releases)                                            | Read the listed logical IDs in the step summary; compare with the task's "expected change set"                                                                                                     |
+| `portfolio-portfolio-gh-*` / `-prepare-` / `-execute-` `is not authorized to perform ...` | Toolkit role policy gap                                                                                    | Same, against `toolkit.mjs`; then the toolkit review flow                                                                                                                                          |
+| Toolkit render over 51,200 bytes, or `write_inline_toolkit` refuses                       | Toolkit grew past the inline limit                                                                         | `node.exe -e` over the render: byte length per resource; move a policy body to a managed policy or trim before deploying                                                                           |
+| Plan job: `Change-set guard tripped: ...`                                                 | Removal/replacement/IAM/SES change with a `Static` detail (expected for some releases)                     | Read the listed logical IDs in the step summary; compare with the task's "expected change set"                                                                                                     |
+| `cd-frontend`: `The live CSP doesn't cover this build` or `infra deploy` route message    | Inline script, beacon or route changed without an infra release                                            | `curl -sI https://iwamototech.ca/about \| node.exe scripts/csp-coverage.mjs frontend/dist -` locally; dispatch `cd-infra`, which chains `cd-frontend`                                              |
 | PR shows required check "Expected — Waiting for status to be reported"                    | Ruleset context ≠ job `name:`, or workflow didn't run                                                      | `gh api repos/19CWI/my-portfolio/commits/<head-sha>/check-runs --jq '.check_runs[].name'` vs `gh api repos/19CWI/my-portfolio/rulesets/<id> --jq '.rules'`                                         |
 | `Resource not accessible by integration` / `permission denied` in a workflow              | Missing job-level `permissions:` (e.g. `id-token: write`, `actions: read` for artifacts)                   | Workflow file `permissions:` blocks; the run's "Set up job › GITHUB_TOKEN Permissions" log section                                                                                                 |
 | `ResourceConflictException ... update is in progress` (Lambda)                            | Infra stack update and backend CD overlapping                                                              | `aws lambda get-function-configuration --function-name <fn> --query LastUpdateStatus --profile admin`; rerun after `Successful`                                                                    |
+| Terraform `Error acquiring the state lock` / `AccessDenied` on `.tflock`                  | Another run holds the lock, or a plan ran without `-lock=false`                                            | Read the lock file's `Who` with `aws s3 cp s3://<state bucket>/cloudflare/terraform.tfstate.tflock - --profile admin`; never `force-unlock` without G5                                             |
+| Cloudflare `Authentication error (10000)` / `403`                                         | Token scope, expiry or account mismatch                                                                    | The token's permissions and expiry in the Cloudflare dashboard; `gh variable list --env cloudflare` (names only)                                                                                   |
 
 4. **The agent proposes one fix** with its evidence. The operator approves it before anything
    changes.
@@ -190,24 +281,27 @@ When a command fails or its output differs from **Expected**:
 Each gate needs the operator to type the gate line (for example `APPROVE G1`) in the session. The
 agent never runs gated commands itself.
 
-| Gate | Action                                                                                                                                                         | Precondition                                                                                    |
-| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| G1   | Rename and archive the old repo, create the new one, push the rewritten `main`. Rebase in-flight branches onto rewritten history.                              | A3 clean; Q1–Q4 answered; no open PRs; every worktree branch either merged or listed for rebase |
-| G2   | Make the new repo public                                                                                                                                       | A4 verification passed (private new repo scans clean, settings recreated)                       |
-| G3   | Delete anything: stale local tracking refs (`git fetch --prune` is safe and not gated), local worktree branches, the archived repo                             | Each deletion listed by name                                                                    |
-| G4   | Relax H-01 and the asset freeze: redeploy `PortfolioToolkit` with `GitHubSubjectPrefix` set (F3), and enable pipeline verification without the freeze (Part I) | F1/F2 tests pass; operator read the generated trust policies                                    |
+| Gate | Action                                                                                                                                                                                   | Precondition                                                                                    |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| G1   | Rename and archive the old repo, create the new one, push the rewritten `main`. Rebase in-flight branches onto rewritten history.                                                        | A3 clean; Q1–Q4 answered; no open PRs; every worktree branch either merged or listed for rebase |
+| G2   | Make the new repo public                                                                                                                                                                 | A4 verification passed (private new repo scans clean, settings recreated)                       |
+| G3   | Delete anything: stale local tracking refs (`git fetch --prune` is safe and not gated), local worktree branches, the archived repo                                                       | Each deletion listed by name                                                                    |
+| G4   | Relax H-01 and the asset freeze: redeploy `PortfolioToolkit` with `GitHubSubjectPrefix` set and `TerraformState=true` (F3), and enable pipeline verification without the freeze (Part I) | F1/F2/K3 tests pass; operator read the generated trust policies                                 |
+| G5   | Terraform state writes: the first `apply` (K6, import only), any `apply` dispatched with `allow-destroy`, and any `terraform force-unlock`                                               | K6 Steps 1–4 as expected; the plan's change list read by the operator                           |
 
 ## Agent validation (no credentials unless marked)
 
-| Check                                  | Command                                                                                                                                                           | Expected                                 |
-| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
-| Full gate                              | `HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ pnpm check`                                                                                                                 | exit 0                                   |
-| Tool and workflow tests                | `pnpm test:tools`                                                                                                                                                 | all pass (35 + tests added by the plan)  |
-| Infra tests                            | `pnpm --filter @portfolio/infra test`                                                                                                                             | all pass (28 + tests added by the plan)  |
-| Workflow lint                          | `actionlint` (A1 Step 1 fetches the binary into the scratchpad)                                                                                                   | no output, exit 0                        |
-| Secret scan                            | `gitleaks git --log-opts="--all" --redact --no-banner -f json -r <scratch>/gitleaks.json <repo>`                                                                  | `no leaks found`                         |
-| Settings read-back (`gh` auth, no AWS) | the `gh api` GETs listed in each part                                                                                                                             | as stated per step                       |
-| Synth diff (no AWS)                    | `HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ CDK_DEFAULT_ACCOUNT=000000000000 pnpm synth`, then list `Resources` types from `infra/cdk.out/PortfolioStack.template.json` | matches the task's "expected change set" |
+| Check                                  | Command                                                                                                                                                     | Expected                                               |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| Full gate                              | `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check`                                                                                                   | exit 0                                                 |
+| Tool and workflow tests                | `pnpm test:tools`                                                                                                                                           | all pass (124 + tests added by the plan)               |
+| Infra tests                            | `pnpm --filter @portfolio/infra test`                                                                                                                       | all pass (107 + tests added by the plan)               |
+| Workflow lint                          | `actionlint` (A1 Step 1 fetches the binary into the scratchpad)                                                                                             | no output, exit 0                                      |
+| Secret scan                            | `gitleaks git --log-opts="--all" --redact --no-banner -f json -r <scratch>/gitleaks.json <repo>`                                                            | `no leaks found`, or only the beacon-token fingerprint |
+| Settings read-back (`gh` auth, no AWS) | the `gh api` GETs listed in each part                                                                                                                       | as stated per step                                     |
+| Synth diff (no AWS)                    | `pnpm --filter @portfolio/infra synth:check`, then list `Resources` types from `infra/cdk.check.out/PortfolioStack.template.json` and compare with `main`'s | matches the task's "expected change set"               |
+| Toolkit size (no AWS)                  | `node.exe --input-type=module -e "import {toolkit} from './infra/bootstrap/toolkit.mjs'; console.log(Buffer.byteLength(JSON.stringify(toolkit)))"`          | ≤ 51,200; record the number in the PR                  |
+| Terraform (no credentials)             | `terraform -chdir=terraform fmt -check -recursive`, `init -backend=false -lockfile=readonly`, `validate`, `tflint --chdir=terraform`                        | silent, exit 0                                         |
 
 ---
 
@@ -221,11 +315,13 @@ agent never runs gated commands itself.
       `rhysd/actionlint` (`*windows_amd64.zip`, `*checksums.txt`). If Docker Desktop is running, `docker run --rm -v <repo>:/repo zricethezav/gitleaks:<pinned tag> git /repo ...`
       is an equivalent alternative.
 - [ ] **Step 2: Run gitleaks over all local refs:** `gitleaks git --log-opts="--all" --redact --no-banner -f json -r <scratch>/gitleaks.json .`
-      Expected: `no leaks found`. Any finding: record file, commit and rule ID only.
+      Expected: `no leaks found`, or only the beacon site token (see History findings). Any
+      finding: record file, commit, rule ID and fingerprint only.
 - [ ] **Step 3: Rerun the personal-data greps** from the 2026-12-02 findings (emails by domain,
-      12-digit numbers, `Z…` zone IDs, phone/postal patterns, `C:\Users\`). Pipe through `sed` so
-      values are masked, and print `commit:path:line` only. Expected: the three addresses and the
-      paths listed in History findings, nothing new.
+      12-digit numbers, `Z…` zone IDs, phone/postal patterns, `C:\Users\`, 32-hex strings). Pipe
+      through `sed` so values are masked, and print `commit:path:line` only. Expected: the three
+      addresses and the paths listed in History findings, the expected public beacon token, and
+      nothing new. Replace the History findings counts (commits, PR refs, branches) with today's.
 - [ ] **Step 4: Rescan the orphaned chain** through `gh api repos/19CWI/my-portfolio/commits/<sha> --jq '.files[].patch'`
       for each of the 13 SHAs, with the same masked greps. This is evidence for Q1 only, because
       option C never publishes them.
@@ -255,13 +351,14 @@ agent never runs gated commands itself.
       `<real address>==><placeholder from Q2>`. The agent never reads or prints this file's values.
 - [ ] **Step 3:** In the clone run
       `git filter-repo --replace-text ../replacements.txt --invert-paths --path .pnpm-store/`.
-- [ ] **Step 4: Verify.** Rerun A1 Steps 2–3 on the clone. Expected: zero gitleaks findings, zero
-      `@gmail.com` and zero `@iwamototech.ca` hits on `git grep $(git rev-list --all)`, and no
-      `.pnpm-store` path in `git log --all --name-only`.
+- [ ] **Step 4: Verify.** Rerun A1 Steps 2–3 on the clone. Expected: no gitleaks finding other than
+      the beacon-token fingerprint, zero `@gmail.com` and zero `@iwamototech.ca` hits on
+      `git grep $(git rev-list --all)`, and no `.pnpm-store` path in `git log --all --name-only`.
 - [ ] **Step 5: Record the commit map.** From `.git/filter-repo/commit-map`, confirm that `acac00a`
-      through `329b1c9` (the 14 commits before `<pre-purge commit>`) map to themselves. Write the old→new
-      table, abbreviated to 7 hex, for every SHA cited in `docs/` (the 27 references found by
-      `grep -rnoE '\`[0-9a-f]{7,40}\`' docs`) to `<scratch>/publish/sha-map.md`.
+      through `329b1c9` (the 14 commits before `<pre-purge commit>`) map to themselves. Count the SHAs cited in
+      `docs/` with the backtick-delimited 7–40-hex pattern used on 2026-12-02 (that count of 27 is
+      stale; the plan documents added since cite many more). Write the old→new table, abbreviated to
+      7 hex, for every cited SHA to `<scratch>/publish/sha-map.md`.
 - [ ] **Step 6:** In the clone, add a commit that points `README.md › Security reviews` to a new
       `docs/security-audits/COMMIT_IDS.md` table built from Step 5. It says "Reports are kept as
       written; commits after `329b1c9` were renumbered when the history was published", followed by
@@ -272,7 +369,7 @@ agent never runs gated commands itself.
 ### Task A4 (operator, **GATE G1**): cut over to the new repository
 
 Precondition: no open PRs (`gh pr list -R 19CWI/my-portfolio` is empty). Every in-flight worktree
-branch is listed with its old base SHA (`git -C <checkout> for-each-ref --format='%(refname:short) %(objectname:short)' refs/heads`).
+branch is listed with its old base SHA (`git -C <checkout> merge-base <branch> origin/main`).
 
 - [ ] **Step 1: Record variables to recreate:** `gh variable list -R 19CWI/my-portfolio`. Keep the
       values locally; don't paste them.
@@ -285,8 +382,8 @@ branch is listed with its old base SHA (`git -C <checkout> for-each-ref --format
       `git -C <scratch>/publish/repo remote add origin https://github.com/19CWI/my-portfolio.git`, then
       `git -C <scratch>/publish/repo push origin main`.
 - [ ] **Step 5: Recreate the variables** with `gh variable set PORTFOLIO_AWS_ACCOUNT -R 19CWI/my-portfolio`
-      (it prompts for the value), then `HOSTED_ZONE_ID` and `VITE_SITE_URL`. Don't recreate the
-      stale `prod` variables.
+      (it prompts for the value), then `HOSTED_ZONE_ID`, `VITE_SITE_URL` and
+      `VITE_CF_ANALYTICS_TOKEN`. Don't recreate the stale `prod` variables.
 - [ ] **Step 6: Repoint the main checkout** (it must be clean):
       `git remote rename origin private`,
       `git remote set-url private https://github.com/19CWI/my-portfolio-private-archive.git`,
@@ -294,14 +391,14 @@ branch is listed with its old base SHA (`git -C <checkout> for-each-ref --format
       `git switch --detach`, `git branch -f main origin/main`, `git switch main`,
       `git branch -u origin/main`.
 - [ ] **Step 7: Rebase each in-flight branch** onto the new history:
-      `git rebase --onto origin/main <old-main-sha> <branch>`. Use the old `main` SHA the branch was
-      cut from (`<pre-purge commit>` for every worktree branch today, including `worktree-operational-alarms`).
-      Paste any conflict.
+      `git rebase --onto origin/main <old-base-sha> <branch>`, using the merge-base recorded in the
+      precondition. Paste any conflict.
 
 **Agent validation after G1:** `git ls-remote origin` shows only `HEAD` and `refs/heads/main`.
 `gh api repos/19CWI/my-portfolio --jq '{private,created_at,id}'` shows `private: true`. Rerun
-gitleaks on a fresh clone of the new repo: `no leaks found`. `gh api repos/19CWI/my-portfolio/actions/oidc/customization/sub`
-returns the new `sub_claim_prefix`. Record it in this plan.
+gitleaks on a fresh clone of the new repo: `no leaks found` (or only the beacon-token fingerprint).
+`gh api repos/19CWI/my-portfolio/actions/oidc/customization/sub` returns the new `sub_claim_prefix`.
+Record it in this plan.
 
 **Known failure modes:** `gh repo create` returns "name already exists" if Step 2 didn't finish
 (check `gh repo view 19CWI/my-portfolio-private-archive`). A push rejected by an organization policy
@@ -309,9 +406,10 @@ doesn't apply here, because the owner is a user account.
 
 ### Task A5 (agent): repoint repo-name references
 
-**Files:** `scripts/prepare-release.mjs:50`, `.env.example:57`, `README.md` (only if Q4 chose a
+**Files:** `scripts/prepare-release.mjs:50`, `.env.example:59`, `README.md` (only if Q4 chose a
 different name). With the recommended answers, nothing changes. Check with
-`grep -rn 'my-portfolio' --exclude-dir=node_modules .` and expect the same two hits.
+`grep -rn 'my-portfolio' --exclude-dir=node_modules --exclude-dir=.claude --exclude-dir=docs .` and
+expect the same two hits.
 
 ### Task A6 (operator, **GATE G2**): make it public
 
@@ -385,11 +483,13 @@ JSON
 
 **Files:**
 
-- Modify: `frontend/src/content/site.ts` (replace the `TODO(content)` line with
+- Modify: `frontend/src/content/site.ts` (replace the `TODO(content)` line at line 15 with
   `{ label: 'GitHub', href: 'https://github.com/19CWI' }` before LinkedIn)
-- Modify: `frontend/src/content/projects.ts` (portfolio `links: [{ label: 'Source', href: 'https://github.com/19CWI/my-portfolio' }]`;
-  the highlight becomes `'Infrastructure defined in AWS CDK; released through a reviewed change-set workflow.'`
-  until Part J restores the CI/CD wording)
+- Modify: `frontend/src/content/projects.ts` (replace the `TODO(content)` line at line 16 with the
+  portfolio `links: [{ label: 'Source', href: 'https://github.com/19CWI/my-portfolio' }]`; the
+  highlight at line 13 becomes
+  `'Infrastructure defined in AWS CDK; released through a reviewed change-set workflow.'` until
+  Part J restores the CI/CD wording)
 - Test: create `frontend/src/components/layout/Footer.test.tsx` (no layout test exists).
   `frontend/src/components/seo/PageMeta.test.tsx` already derives `sameAs` from `site.socials` and
   needs no change.
@@ -412,8 +512,8 @@ JSON
 gh api -X PUT repos/19CWI/my-portfolio/actions/oidc/customization/sub --input - <<'JSON'
 { "use_default": false, "include_claim_keys": ["repo", "context", "job_workflow_ref"] }
 JSON
-for env in prod prod-plan; do
-  reviewers='[]'; [ "$env" = prod ] && reviewers='[{"type":"User","id":70977642}]'
+for env in prod prod-plan cloudflare cloudflare-plan; do
+  reviewers='[]'; case "$env" in prod|cloudflare) reviewers='[{"type":"User","id":70977642}]';; esac
   gh api -X PUT "repos/19CWI/my-portfolio/environments/$env" --input - <<JSON
 { "prevent_self_review": false, "reviewers": $reviewers, "can_admins_bypass": false,
   "deployment_branch_policy": { "protected_branches": false, "custom_branch_policies": true } }
@@ -423,10 +523,12 @@ done
 ```
 
 - [ ] **Step 2 (agent reads back):** `gh api repos/19CWI/my-portfolio/actions/oidc/customization/sub`
-      should show `use_default: false` and the three keys. `gh api repos/19CWI/my-portfolio/environments/prod --jq '.protection_rules[].type'`
-      should list `required_reviewers` and `branch_policy`. `.../environments/prod/deployment-branch-policies --jq '.branch_policies[].name'`
-      should print `main`. If `can_admins_bypass` returns a 422, drop it from the body and untick
-      "Allow administrators to bypass" in Settings › Environments › prod.
+      should show `use_default: false` and the three keys. For `prod` and `cloudflare`,
+      `gh api repos/19CWI/my-portfolio/environments/<env> --jq '.protection_rules[].type'` should
+      list `required_reviewers` and `branch_policy`. For every environment,
+      `.../environments/<env>/deployment-branch-policies --jq '.branch_policies[].name'` should print
+      `main`. If `can_admins_bypass` returns a 422, drop it from the body and untick "Allow
+      administrators to bypass" in Settings › Environments for `prod` and `cloudflare`.
 
 ---
 
@@ -441,28 +543,34 @@ done
 
 **Interfaces:**
 
-- Produces `componentsFor(paths: string[] | null): { frontend: boolean, backend: boolean, infra: boolean }`.
+- Produces `componentsFor(paths: string[] | null): { frontend: boolean, backend: boolean, infra: boolean, terraform: boolean }`.
 - Produces `summarize(needs: Record<string, { result: string }>): { ok: boolean, failed: string[] }`.
 - CLI `node scripts/ci-changes.mjs changes <base-sha> <head-sha>` appends `frontend=…`,
-  `backend=…` and `infra=…` to `$GITHUB_OUTPUT`. If `git diff` fails, every component is `true`.
+  `backend=…`, `infra=…` and `terraform=…` to `$GITHUB_OUTPUT`. If `git diff` fails, every
+  component is `true`.
 - CLI `node scripts/ci-changes.mjs summary` reads `NEEDS` (JSON of `toJSON(needs)`) and exits 1
   when `ok` is false, printing `failed`.
+- Mapping (Decision 6): `infra` is true whenever `frontend` or `backend` is true, because
+  `@portfolio/infra#synth:check` depends on both builds (`turbo.json`) and reads routes, CSP hashes,
+  beacon allowlists and Lambda code from them.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `frontend/src/x.tsx` gives `{frontend:true, backend:false, infra:false}`, and so does
-    `frontend/package.json`.
-  - `backend/apps/contact/src/a.ts` gives backend only.
-  - `packages/shared/src/index.ts` gives frontend and backend, not infra.
-  - `infra/lib/portfolio-stack.ts` gives infra only. `infra/bootstrap/toolkit.mjs` gives none (the
-    always-on `repo` job covers it).
+  - `frontend/src/x.tsx` gives `{frontend:true, backend:false, infra:true, terraform:false}`, and so
+    does `frontend/package.json`.
+  - `backend/apps/contact/src/a.ts` gives backend and infra.
+  - `packages/shared/src/index.ts` gives frontend, backend and infra.
+  - `infra/lib/portfolio-stack.ts` and `infra/cdk.json` give infra only. `scripts/csp-coverage.mjs`
+    gives infra only. `infra/bootstrap/toolkit.mjs` gives none (the always-on `repo` job runs
+    `test:tools`, which includes `infra/bootstrap/policy.test.mjs`).
+  - `terraform/web-analytics.tf` and `terraform/.terraform.lock.hcl` give terraform only.
   - Each of `pnpm-lock.yaml`, `package.json`, `pnpm-workspace.yaml`, `turbo.json`,
-    `tsconfig.base.json`, `.nvmrc`, `.github/workflows/ci.yml` and `scripts/ci-changes.mjs` gives
-    all three.
+    `tsconfig.base.json` and `.nvmrc` gives frontend, backend and infra, not terraform.
+    `.github/workflows/ci.yml` and `scripts/ci-changes.mjs` give all four.
   - `README.md` and `docs/x.md` give none. `null` gives all.
   - `summarize`: all `success`/`skipped` gives `ok`. Any `failure` or `cancelled` gives not ok with
     that job named. `changes` or `repo` `skipped` gives not ok.
 - [ ] **Step 2:** `node --test scripts/ci-changes.test.mjs` should fail (module missing).
-- [ ] **Step 3:** Implement both functions as prefix tables. The CLI runs
+- [ ] **Step 3:** Implement both functions as prefix tables plus the infra rule. The CLI runs
       `git diff --name-only <base>...<head>` through `execFileSync`.
 - [ ] **Step 4:** `pnpm test:tools` should pass.
 - [ ] **Step 5:** Commit `feat(ci): detect changed components and summarize job results`.
@@ -472,33 +580,50 @@ done
 **Files:**
 
 - Modify: `.github/workflows/ci.yml`
-- Modify: `scripts/deploy-workflow.test.mjs` (keep its three tests. Replace "CI ... run: pnpm check"
-  with the assertions below, and make the SHA-pin assertion iterate over
-  `readdirSync('.github/workflows')`.)
+- Modify: `scripts/deploy-workflow.test.mjs`. Keep all nine existing tests. In
+  `CI runs only on pull requests targeting main and both workflows use full action commit SHAs`,
+  replace only the `assert.match(ci, /run: pnpm check/)` assertion with the assertions below, and
+  move the SHA-pin loop into the new every-workflow test. The tests
+  `CI also runs the frontend tests with a site URL, as the production release build does` and
+  `pnpm check synthesizes only the check-only target, and CI needs no synth settings` stay as they
+  are and must pass against the new `ci.yml`.
 
-**Interfaces:** Job IDs are `changes`, `repo`, `frontend`, `backend` and `infra` (Part D adds
-`lighthouse`). The summary job has ID `summary` and `name: CI result`.
+**Interfaces:** Job IDs are `changes`, `repo`, `frontend`, `backend`, `infra` and `terraform`
+(Part D adds `lighthouse`). The summary job has ID `summary` and `name: CI result`.
 
 - [ ] **Step 1: Write the failing tests** in `deploy-workflow.test.mjs`:
-  - `it('CI reports one always-run result that needs every other job')`. `summary` has
+  - `test('CI reports one always-run result that needs every other job')`. `summary` has
     `name: CI result` and `if: always()`. Its `needs` set equals every other job ID (parse
     `^  ([\w-]+):$` under `jobs:`). It runs `node scripts/ci-changes.mjs summary`.
-  - `it('component jobs run only when their component changed')`. `frontend`/`backend`/`infra` each
-    have `if: needs.changes.outputs.<id> == 'true'`. `repo` has no `if:`, and the workflow has no
-    `paths:` or `paths-ignore:`.
-  - `it('CI stays read-only')`. Workflow `permissions: contents: read`, no `id-token`, no
+  - `test('component jobs run only when their component changed')`. `frontend`/`backend`/`infra`/
+    `terraform` each have `if: needs.changes.outputs.<id> == 'true'`. `repo` has no `if:`, and the
+    workflow has no `paths:` or `paths-ignore:`.
+  - `test('CI stays read-only')`. Workflow `permissions: contents: read`, no `id-token`, no
     `secrets.`, trigger `pull_request` on `[main]` only, and every `actions/checkout` has
     `persist-credentials: false`. The `changes` checkout has `fetch-depth: 0`.
-  - `it('every workflow pins every action to a full commit SHA')` covers every file in
-    `.github/workflows`.
+  - `test('the infra job runs the check-only synth and the CSP coverage check')`. The `infra` job
+    runs `synth:check` and then `pnpm test:csp`, and sets no `env:` (owner constraint, Decision 10).
+  - `test('every workflow pins every action to a full commit SHA')` covers every file in
+    `.github/workflows` (`readdirSync`).
 - [ ] **Step 2:** `pnpm test:tools` should fail on the new CI tests.
 - [ ] **Step 3: Write `ci.yml`.**
   - `changes`: runs `node scripts/ci-changes.mjs changes ${{ github.event.pull_request.base.sha }} ${{ github.event.pull_request.head.sha }}`.
   - `repo`: `pnpm lint && pnpm format:check && pnpm test:tools`.
-  - `frontend`: `pnpm turbo run typecheck test build --filter=@portfolio/frontend...`.
+  - `frontend`: `pnpm turbo run typecheck test build --filter=@portfolio/frontend...`, then the
+    existing step, unchanged (Decision 10):
+
+    ```yaml
+    - name: Test the frontend with a site URL
+      run: pnpm --filter @portfolio/frontend test
+      env:
+        VITE_SITE_URL: https://example.com
+    ```
+
   - `backend`: `pnpm turbo run typecheck test build --filter=@portfolio/backend...`.
-  - `infra`: `pnpm turbo run typecheck test synth --filter=@portfolio/infra` with the existing
-    fixture env (`CDK_DEFAULT_ACCOUNT: '000000000000'`, `HOSTED_ZONE_ID: Z0123456789ABCDEFGHIJ`).
+  - `infra`: `pnpm turbo run typecheck test synth:check --filter=@portfolio/infra`, then
+    `pnpm test:csp`. No env: `synth:check` pins the fixture account and zone itself, and
+    `ci.yml` must not mention `HOSTED_ZONE_ID` or `CDK_DEFAULT_ACCOUNT`.
+  - `terraform`: Task K2.
   - `summary`: `NEEDS: ${{ toJSON(needs) }}`.
   - Reuse the existing setup steps and SHAs (checkout `3d3c42e…`, pnpm `73e4699…`, setup-node
     `949feb2…`).
@@ -516,7 +641,8 @@ done
       should show `[{"context":"CI result","integration_id":15368}]`. The PR becomes mergeable.
       The operator merges it.
 - [ ] **Step 4 (agent):** Open a docs-only PR (for example, a ROADMAP status edit). Expected:
-      `changes`, `repo` and `CI result` succeed, and `frontend`/`backend`/`infra` are skipped.
+      `changes`, `repo` and `CI result` succeed, and `frontend`/`backend`/`infra`/`terraform` are
+      skipped.
 
 **Known failure mode:** Any other PR open during Step 2 shows "Expected — Waiting" for `CI result`
 until it's rebased onto the new `ci.yml`.
@@ -537,20 +663,30 @@ until it's rebased onto the new `ci.yml`.
   build the frontend, run `pnpm lighthouse`, upload `.lighthouseci/` with `retention-days: 1`)
 - Test: `scripts/deploy-workflow.test.mjs` and `scripts/lighthouse-config.test.mjs`
 
+**Enforcing-preview note:** the CSP plan's "Interactions" asks for Lighthouse to run against the
+enforcing preview, so it reports CSP problems:
+`PREVIEW_CSP="$(node scripts/csp-coverage.mjs frontend/dist infra/cdk.check.out --print)" pnpm --filter @portfolio/frontend preview`.
+That needs `synth:check` in the `lighthouse` job and `ci.collect.startServerCommand` instead of
+`staticDistDir`. Step 1 measures both ways. Use the preview if it fits the job's time budget; it
+also routes `/contact` like CloudFront. Otherwise keep `staticDistDir` for the byte budgets and
+record that CSP coverage is left to `test:csp`.
+
 - [ ] **Step 1: Measure** (agent, no credentials).
       `pnpm turbo run build --filter=@portfolio/frontend...`, then
       `npx lhci collect --staticDistDir=frontend/dist --url=http://localhost/about/ --url=http://localhost/experience/ --url=http://localhost/projects/ --url=http://localhost/contact/ -n 3`,
-      then `npx lhci assert --preset=lighthouse:no-pwa` (report only). Record per-route category
-      scores and `resource-summary` `script`, `stylesheet`, `font`, `document` and `total` bytes in
-      the PR description. The operator confirms Q12 from these numbers. If pnpm blocks an install
-      script, add it to `allowBuilds` as `false` and record the reason, as in `pnpm-workspace.yaml`.
+      then `npx lhci assert --preset=lighthouse:no-pwa` (report only). Repeat against the enforcing
+      preview. Record per-route category scores and `resource-summary` `script`, `stylesheet`,
+      `font`, `document` and `total` bytes in the PR description. The operator confirms Q12 and the
+      server choice from these numbers. If pnpm blocks an install script, add it to `allowBuilds` as
+      `false` and record the reason, as in `pnpm-workspace.yaml`.
 - [ ] **Step 2: Write the failing tests.**
-  - `lighthouse-config.test.mjs` › `it('audits every content route from the static build')`:
-    `ci.collect.staticDistDir === 'frontend/dist'` and the URL paths are exactly `/about/`,
-    `/experience/`, `/projects/` and `/contact/` (the `path`s in `frontend/src/content/pages.ts`,
-    read with a regex). `it('enforces the agreed budgets')`: `categories:accessibility` is
-    `['error', {minScore: 1}]` and every `resource-summary:*:size` assertion is `error` with a
-    numeric `maxNumericValue`. `ci.upload.target === 'filesystem'`.
+  - `lighthouse-config.test.mjs` › `it('audits every content route')`: either
+    `ci.collect.staticDistDir === 'frontend/dist'` or `ci.collect.startServerCommand` runs the
+    frontend preview with `PREVIEW_CSP`. The URL paths are exactly `/about/`, `/experience/`,
+    `/projects/` and `/contact/` (the `path`s in `frontend/src/content/pages.ts`, read with a regex).
+    `it('enforces the agreed budgets')`: `categories:accessibility` is `['error', {minScore: 1}]`
+    and every `resource-summary:*:size` assertion is `error` with a numeric `maxNumericValue`.
+    `ci.upload.target === 'filesystem'`.
   - `deploy-workflow.test.mjs`: `lighthouse` is conditional on `frontend` and is in `summary.needs`.
 - [ ] **Step 3:** Write `lighthouserc.json` with Step 1's budgets and `ci.collect.numberOfRuns: 3`.
       Then wire the CI job.
@@ -573,30 +709,34 @@ until it's rebased onto the new `ci.yml`.
 
 - [ ] **Step 1: Write the failing tests:**
   - `it('the reviewed CDK CLI version matches infra and the README')`: `CDK_CLI_VERSION` from
-    `scripts/prepare-release.mjs` equals `infra/package.json` `devDependencies['aws-cdk']`. Every
-    `aws-cdk@<v>` and `aws-cdk-<v>.tgz` in `README.md` uses the same version. This turns an
-    unreviewed Dependabot bump of `aws-cdk` into a red `CI result`.
+    `scripts/prepare-release.mjs` (2.1149.0 today) equals `infra/package.json`
+    `devDependencies['aws-cdk']`. Every `aws-cdk@<v>` and `aws-cdk-<v>.tgz` in `README.md` uses the
+    same version. This turns an unreviewed Dependabot bump of `aws-cdk` into a red `CI result`.
   - `it('Dependabot watches npm and actions weekly with a cooldown')`: `dependabot.yml` has
     `package-ecosystem: "npm"` and `"github-actions"`, both `directory: "/"`, `interval: "weekly"`,
     and a `cooldown` with `default-days` at least the pnpm minimum release age (in days, rounded
     up). It groups minor and patch updates as `npm-minor-patch` and all actions as
     `github-actions`. It ignores semver-major updates of the aliased `typescript` and
     `@typescript/native` (`update-types: ["version-update:semver-major"]`), because the TS 6/7 alias
-    pair changes only by hand (README › Notes & decisions).
-- [ ] **Step 2:** Run `pnpm config get minimumReleaseAge` and `pnpm config get minimum-release-age`.
-      If both are `undefined`, use pnpm 11's documented default (check through Context7, `/pnpm/pnpm`).
-      Then run `pnpm test:tools` and confirm it fails.
+    pair changes only by hand (README › Notes & decisions). K1 adds the `terraform` entry.
+- [ ] **Step 2:** Run `pnpm config get minimumReleaseAge`. The repo sets neither key, so pnpm 11's
+      documented default applies: 1440 minutes (1 day), non-strict when not set explicitly
+      (Context7 `/pnpm/pnpm`, settings › `minimumReleaseAge`/`minimumReleaseAgeStrict`). Then run
+      `pnpm test:tools` and confirm it fails.
 - [ ] **Step 3:** Write `dependabot.yml`. Nothing more is needed for CI: Dependabot PRs touch
-      `pnpm-lock.yaml`/`package.json` (all components run) or workflow files (the `repo` job). CI
-      needs no secrets, so Dependabot's read-only token is enough.
+      `pnpm-lock.yaml`/`package.json` (frontend, backend and infra run) or workflow files (the
+      `repo` job). CI needs no secrets, so Dependabot's read-only token is enough.
 - [ ] **Step 4:** `pnpm test:tools` should pass.
 - [ ] **Step 5:** Run the full gate and commit `chore: keep npm and action pins current with Dependabot`.
       After merging, the agent runs `gh api repos/19CWI/my-portfolio/dependabot/alerts --jq length`
       (should respond, not 404) and checks the first Dependabot PRs for a passing `CI result`.
 
-**Known failure modes:** A Dependabot PR fails `pnpm install --frozen-lockfile` because of the
-release-age gate. Raise `cooldown.default-days`; never relax the pnpm setting. A Docker-based action
-(`docker://`) isn't updated by Dependabot; don't add one.
+**Known failure modes:** With the default non-strict release age, a version younger than a day
+doesn't fail `pnpm install`; pnpm silently resolves an older version instead, so the lockfile a
+Dependabot PR proposes may not match its title. Keep `cooldown.default-days` ≥ 1 so Dependabot never
+proposes such a version, and never relax the pnpm setting. If `minimumReleaseAge` is ever set
+explicitly, strict mode turns this into an install failure; raise the cooldown then. A Docker-based
+action (`docker://`) isn't updated by Dependabot; don't add one.
 
 ---
 
@@ -618,12 +758,17 @@ release-age gate. Raise `cooldown.default-days`; never relax the pnpm setting. A
 
 **Interfaces:**
 
-- New parameters:
-  - `GitHubSubjectPrefix`, pattern `repo:[A-Za-z0-9-]+@[0-9]+/[A-Za-z0-9._-]+@[0-9]+|disabled`,
-    default `disabled`.
-  - `GitHubRepository`, pattern `[A-Za-z0-9-]+/[A-Za-z0-9._-]+|disabled`, default `disabled`.
+- New parameters (toolkit sentinel convention):
+  - `GitHubSubjectPrefix`, pattern `repo:[A-Za-z0-9-]+@[0-9]+/[A-Za-z0-9._-]+@[0-9]+|unused`,
+    default `unused`.
+  - `GitHubRepository`, pattern `[A-Za-z0-9-]+/[A-Za-z0-9._-]+|unused`, default `unused`.
   - `CreateGitHubOidcProvider`, `true`/`false`, default `false`.
-- Conditions: `GitHubDeploy` (prefix ≠ `disabled`) and `CreateGitHubOidc`.
+  - `TerraformState` (K3).
+- New rule `GitHubDeployInputs`, in the `MailDomainDkimTokens` style: `RuleCondition` is
+  `GitHubSubjectPrefix ≠ unused`, and the assertion is `GitHubRepository ≠ unused`, with
+  `AssertDescription` "Set GitHubRepository to owner/repo when GitHubSubjectPrefix is set."
+- Conditions: `GitHubDeploy` (prefix ≠ `unused`), `CreateGitHubOidc`, and K3's
+  `TerraformStateEnabled`.
 - The provider ARN is always `arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com`.
 - New resources (all `Condition: GitHubDeploy`):
   - `GitHubOidcProvider` (`CreateGitHubOidc`; `ClientIdList: ['sts.amazonaws.com']`).
@@ -632,12 +777,14 @@ release-age gate. Raise `cooldown.default-days`; never relax the pnpm setting. A
     `StringEquals { aud: sts.amazonaws.com, sub: <prefix>:environment:<env>:job_workflow_ref:<repo>/.github/workflows/<file>@refs/heads/main }`.
   - Their envs and files are `prod`/`cd-frontend.yml`, `prod`/`cd-backend.yml`,
     `prod-plan`/`cd-infra.yml` and `prod`/`cd-infra.yml`.
-- Policies:
+  - K3's Terraform resources.
+- Policies (inline per role; each role has its own 10,240-character inline budget, separate from the
+  execution role's):
   - Frontend: `s3:ListBucket` on `site()`. `s3:PutObject` on `site('/*')`. `s3:DeleteObject` on
     `site('/static/*')`. An explicit **Deny** of `s3:PutObject*`/`s3:DeleteObject*` on
-    `site('/assets/*')`. `cloudfront:CreateInvalidation`/`GetInvalidation` on `distribution`.
-    `cloudfront:GetFunction` and `cloudfront:DescribeFunction` on
-    `arn:…:cloudfront::${AWS::AccountId}:function/${AppStackName}-spa-rewrite`.
+    `site('/assets/*')`. `cloudfront:CreateInvalidation`/`GetInvalidation` on `distribution`
+    (narrowed to the physical ID since #11). `cloudfront:GetFunction` and
+    `cloudfront:DescribeFunction` on `arn:…:cloudfront::${AWS::AccountId}:function/${AppStackName}-spa-rewrite`.
     `cloudformation:DescribeStacks` on `stackArn`.
   - Backend: `lambda:GetFunction`, `GetFunctionConfiguration`, `UpdateFunctionCode`,
     `PublishVersion`, `GetAlias`, `UpdateAlias`, `InvokeFunction` and `ListVersionsByFunction` on
@@ -646,28 +793,38 @@ release-age gate. Raise `cooldown.default-days`; never relax the pnpm setting. A
   - Infra plan: `sts:AssumeRole` on `roleArn(prepareRole)`. Infra execute: `sts:AssumeRole` on
     `roleArn(executeRole)`.
   - `PrepareRole` trust principal `AWS` becomes `[PrepareOperatorArn, Fn::If GitHubDeploy GetAtt GitHubInfraPlanRole.Arn / AWS::NoValue]`,
-    and the same for `ExecuteRole` with `GitHubInfraExecuteRole`. `ExecuteRole` also gains
-    `assetRead` (read-only, so Part I can verify assets in the execute session).
+    and the same for `ExecuteRole` with `GitHubInfraExecuteRole`. The statement keeps
+    `noExternalId` (`configure-aws-credentials` chaining sends no external ID unless
+    `role-external-id` is set). `ExecuteRole` also gains `assetRead` (read-only, so Part I can
+    verify assets in the execute session).
 
 - [ ] **Step 1: Write failing tests**, one `test()` each:
-  - `each GitHub role trusts exactly its environment and workflow`. A table of role, env and file:
-    assert `Action === 'sts:AssumeRoleWithWebIdentity'`, the `Federated` provider ARN,
-    `Condition` keys exactly `['StringEquals']`, `aud`, and the `sub` `Fn::Sub` string.
+  - `each GitHub role trusts exactly its environment and workflow`. A table of role, env and file
+    (including K3's two Terraform roles): assert `Action === 'sts:AssumeRoleWithWebIdentity'`, the
+    `Federated` provider ARN, `Condition` keys exactly `['StringEquals']`, `aud`, and the `sub`
+    `Fn::Sub` string.
   - `no GitHub role trust uses StringLike, ForAnyValue or ForAllValues`.
   - `the frontend role cannot write or delete media` (Deny statement on `/assets/*`, no `s3:*`).
   - `the backend role reaches only the contact function and its versions`.
   - `the infra roles can only assume the matching toolkit role` (plan → prepare, execute → execute;
     no other actions).
-  - `toolkit roles keep their operator and add the pipeline principal only when enabled`.
+  - `toolkit roles keep their operator and add the pipeline principal only when enabled`, and the
+    statement keeps `noExternalId`.
   - `GitHub resources exist only under the GitHubDeploy condition`.
+  - `GitHubRepository is required when GitHubSubjectPrefix is set` (evaluate the rule with the
+    existing rule-expression helper near `policy.test.mjs:586`).
   - Extend the existing separation test: `ExecuteRole` gains `s3:GetObject` but still has no
     `s3:PutObject`, `iam:PassRole` or `cloudformation:CreateChangeSet`.
+  - Extend `the site-edge change leaves the workload boundary and the template size in bounds`
+    (`policy.test.mjs:1203`): the compact render with every GitHub and Terraform resource is still
+    ≤ 51,200 bytes. Record the measured number in the PR (31,403 before F1; about 41–43 KB
+    expected).
 - [ ] **Step 2:** `pnpm test:tools` should fail on the new tests only.
 - [ ] **Step 3:** Implement with the existing helpers (`allow`, `role`, `sub`, `arn`). Add a
-      `federatedTrust(env, file)` helper beside `trust`.
-- [ ] **Step 4:** `pnpm test:tools` should pass. `node infra/bootstrap/toolkit.mjs <scratch>/toolkit.json`
+      `federatedTrust(env, file)` helper beside `assumeRole`.
+- [ ] **Step 4:** `pnpm test:tools` should pass. `node.exe infra/bootstrap/toolkit.mjs <scratch>/toolkit-review.json`
       renders. `node -e` over the file: every `Condition: 'GitHubDeploy'` resource is one of the
-      five names.
+      five names, and every `TerraformStateEnabled` resource is one of K3's four.
 - [ ] **Step 5:** Run the full gate and commit `feat(toolkit): add GitHub OIDC deploy roles scoped per pipeline (H-01 relaxation)`.
 
 ### Task F2: record the H-01 decision
@@ -677,23 +834,35 @@ change `README.md › Security reviews` and `infra/bootstrap/README.md › Previ
 
 - [ ] Add one paragraph. H-01 removed GitHub federation while the repo was private and had no
       environment protection. After publication, federation returns with these compensating
-      controls: per-pipeline roles, an exact environment and workflow subject, `prod` reviewers, the
-      build kept in a separate no-OIDC job, and the change-set guard. Name the four roles. Commit
+      controls: per-pipeline roles, an exact environment and workflow subject, `prod` and
+      `cloudflare` reviewers, the build kept in a separate no-OIDC job, the change-set guard and the
+      Terraform plan digest. Name the six roles. Commit
       `docs: record the deliberate H-01 relaxation for pipeline deploys`.
 
 ### Task F3 (operator, **GATE G4**): redeploy the toolkit with pipeline roles
 
 - [ ] **Step 1:** `gh api repos/19CWI/my-portfolio/actions/oidc/customization/sub --jq .sub_claim_prefix`.
       Paste the value; the agent writes it into this plan.
-- [ ] **Step 2:** Render `node infra/bootstrap/toolkit.mjs /tmp/toolkit.json`, then run
-      `aws cloudformation deploy --stack-name PortfolioToolkit --template-file /tmp/toolkit.json --capabilities CAPABILITY_NAMED_IAM --region us-east-1 --profile admin --parameter-overrides GitHubSubjectPrefix=<prefix> GitHubRepository=19CWI/my-portfolio CreateGitHubOidcProvider=<true if A2 Step 2 found no provider, else false>`.
-- [ ] **Step 3:** `aws iam get-role --role-name portfolio-portfolio-gh-frontend --profile admin --query Role.AssumeRolePolicyDocument`
-      (and the other three). Paste the output. The agent compares each `sub` with Global
+- [ ] **Step 2:** Follow the toolkit review flow (Global Constraints). Save the live template for
+      rollback, render with `node.exe infra/bootstrap/toolkit.mjs "$TMPDIR/toolkit-review.json"`,
+      compact with `write_inline_toolkit "$TMPDIR/toolkit.json" < "$TMPDIR/toolkit-review.json"`,
+      then run
+      `aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$TMPDIR/toolkit.json" --capabilities CAPABILITY_NAMED_IAM --no-execute-changeset --profile admin --region us-east-1 --parameter-overrides GitHubSubjectPrefix=<prefix> GitHubRepository=19CWI/my-portfolio CreateGitHubOidcProvider=<true if A2 Step 2 found no provider, else false> TerraformState=true`.
+      All other parameters keep their current values (`AllowWildcardIds=false`, narrowed IDs,
+      `FreezeAssets=false`). Proceed only if it printed a new change-set ARN.
+- [ ] **Step 3:** `review_toolkit_change_set "$toolkit_change_set_arn"`. Expected: `Params` differ
+      only in the four overrides. `Changes` are `Add` for the provider (if created), the six GitHub
+      roles, `TerraformStateBucket` and `TerraformStateBucketPolicy`, plus `Modify` of `PrepareRole`
+      and `ExecuteRole` (`Replacement: False`). Anything else means stop. Execute only that ARN, then
+      `aws cloudformation wait stack-update-complete --stack-name PortfolioToolkit --profile admin --region us-east-1`.
+- [ ] **Step 4:** `aws iam get-role --role-name portfolio-portfolio-gh-frontend --profile admin --query Role.AssumeRolePolicyDocument`
+      (and the other five). Paste the output. The agent compares each `sub` with Global
       Constraints character by character.
 
 **Known failure modes:** `EntityAlreadyExists` for the OIDC provider means Step 2 should use
 `CreateGitHubOidcProvider=false`. `Template format error` on `Fn::If` inside `Principal.AWS` means
-moving the conditional into a second trust statement (add a test for it).
+moving the conditional into a second trust statement (add a test for it). `write_inline_toolkit`
+refusing the size means the F1 size test was wrong; stop.
 
 ### Task F4 (operator + agent): prove the trust boundary before any CD exists
 
@@ -717,68 +886,82 @@ moving the conditional into a second trust statement (add a test for it).
 
 ## Part G — Frontend CD (#9 Frontend)
 
-Precondition: Q14 (#11) is done, or the operator accepts the `DistributionId=*` scope for now.
+Precondition: F4 is done, and the CSP plan's Part C has enforced the CSP (on or after 2026-12-11)
+(Decision 9). The frontend coverage guard must run against the enforcing header.
 
 ### Task G1: the stack stops uploading site files
 
 **Files:**
 
 - Modify: `infra/lib/constructs/static-site.ts` (remove both `BucketDeployment`s and the
-  `aws-s3-deployment` import; keep `siteDistPath` for `findPrerenderedRoutes`. Update the class
-  comment: the frontend pipeline uploads site files.)
+  `aws-s3-deployment` import; keep `siteDistPath`, because `findPrerenderedRoutes`,
+  `inlineScriptHashes` and `externalScriptOrigins` still read it at synth. Update the class
+  comment: the frontend pipeline uploads site files, and the routes and CSP still come from the
+  build.)
 - Modify: `infra/test/portfolio-stack.test.ts` (new `it('leaves site uploads to the frontend pipeline')`;
-  update the comments at lines 73 and 156 that mention `BucketDeployment`)
+  update the comments at lines 48 and 136 that mention `BucketDeployment`)
 
 - [ ] **Step 1: Failing test:** `resourceCountIs('Custom::CDKBucketDeployment', 0)` and
       `resourceCountIs('AWS::Lambda::LayerVersion', 0)`. Exactly one `AWS::Lambda::Function` (the
-      contact function).
+      contact function). The `SiteHeadersPolicy` CSP and the `SiteSpaRewrite` route list are
+      unchanged.
 - [ ] **Step 2:** `pnpm --filter @portfolio/infra test` should fail on it.
 - [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Infra tests should pass. Synth, then list the resource types removed against
-      `main`'s synth. Expected removals: 2 × `Custom::CDKBucketDeployment`, 2 ×
-      `AWS::Lambda::LayerVersion`, the `CustomCDKBucketDeployment…` `AWS::Lambda::Function`, and its
-      `AWS::IAM::Role` and `AWS::IAM::Policy`. Paste the list into the PR.
+- [ ] **Step 4:** Infra tests should pass. Run `synth:check`, then list the resource types removed
+      against `main`'s `infra/cdk.check.out`. Expected removals (verified in the 2026-12-04 synth):
+      2 × `Custom::CDKBucketDeployment`, 2 × `AWS::Lambda::LayerVersion`, the
+      `CustomCDKBucketDeployment…` `AWS::Lambda::Function`, and its `AWS::IAM::Role` and
+      `AWS::IAM::Policy`. Paste the list into the PR.
 - [ ] **Step 5:** Run the full gate and commit `feat(infra): leave site uploads to the frontend pipeline`.
 
-**Rollout (operator):** Use the existing manual release (README › Releasing). `BucketDeployment`
-keeps objects on delete (`retainOnDelete` defaults to true), so the live site is unaffected. Expect
-the removals from Step 4, plus `Modify` on nothing else. Any `Replacement: True` means stop. Keep
+**Rollout (operator):** Use the operator release (Global Constraints). `BucketDeployment` keeps
+objects on delete (`retainOnDelete` defaults to true), so the live site is unaffected. Expect the
+removals from Step 4, plus `Modify` on nothing else. Any `Replacement: True` means stop. Keep
 `InvokeDeploymentProvider`/`DeploymentLayers` in the execution policy until this release is
 executed. Task G4 removes them.
 
-### Task G2: deploy script with route guard
+### Task G2: deploy script with route and CSP guards
 
 **Files:**
 
 - Create: `scripts/frontend-deploy.mjs`
-- Test: `scripts/frontend-deploy.test.mjs` (inject `aws` like `scripts/assets-sync.test.mjs`)
+- Test: `scripts/frontend-deploy.test.mjs` (inject `aws` and the live headers like
+  `scripts/assets-sync.test.mjs`)
 
 **Interfaces:**
 
 - `prerenderedRoutes(distDir: string): string[]` has the same semantics as `findPrerenderedRoutes`
   in `static-site.ts`.
 - `deployedRoutes(functionCode: string): string[]` parses `var ROUTES = {...};`.
-- `deploySite({ distDir, stack, aws }): { bucket, distributionId, invalidationId }`.
-- CLI: `node scripts/frontend-deploy.mjs <dist-dir> [stack=PortfolioStack]`.
+- `liveCspProblems(distDir: string, headers: string): string[]` reuses `cspFromHeaders` and
+  `coverageProblems` from `scripts/csp-coverage.mjs` (both built-ins only).
+- `deploySite({ distDir, stack, aws, headers }): { bucket, distributionId, invalidationId }`.
+  `headers` is the text of `curl -sI https://<site>/about`.
+- CLI: `node scripts/frontend-deploy.mjs <dist-dir> <headers-file> [stack=PortfolioStack]`.
 
 - [ ] **Step 1: Write failing tests:**
   - `it('matches the CDK route discovery')`: a fixture dist with `about/index.html`,
     `static/x/index.html` and `a/b/index.html` gives `['/a/b', '/about']`.
+  - `it('refuses to upload when the live CSP does not cover the build')`: headers whose CSP lacks
+    the dist's inline-script hash (or lacks the beacon origin) make the call throw
+    `/live CSP doesn't cover this build.*cd-infra/`, with **no** `s3` call and no
+    `create-invalidation` call. The guard runs first, before `describe-stacks`.
   - `it('refuses to deploy a route the live viewer function does not know')`: the stubbed
     `get-function` returns code without `/new`, so the call throws `/infra deploy/` and makes no
     `s3` calls.
   - `it('uploads bundles, then the shell, invalidates, then prunes old bundles')`: the call order is
-    `cloudformation describe-stacks`, `cloudfront get-function --stage LIVE`, `s3 sync <dist>/static s3://b/static/`
-    with `--cache-control public, max-age=31536000, immutable` and **no** `--delete`, `s3 sync <dist> s3://b/`
-    with `--exclude static/*`, `--exclude assets/*`, `--cache-control public, max-age=0, must-revalidate`
-    and no `--delete`, `cloudfront create-invalidation --paths /*`, `cloudfront wait invalidation-completed`,
-    and finally `s3 sync <dist>/static s3://b/static/ --delete`.
+    the CSP guard, `cloudformation describe-stacks`, `cloudfront get-function --stage LIVE`,
+    `s3 sync <dist>/static s3://b/static/` with `--cache-control public, max-age=31536000, immutable`
+    and **no** `--delete`, `s3 sync <dist> s3://b/` with `--exclude static/*`, `--exclude assets/*`,
+    `--cache-control public, max-age=0, must-revalidate` and no `--delete`,
+    `cloudfront create-invalidation --paths /*`, `cloudfront wait invalidation-completed`, and
+    finally `s3 sync <dist>/static s3://b/static/ --delete`.
   - `it('never deletes at the bucket root or under assets/')`: no call has `--delete` with a
     destination other than `s3://b/static/`, and every root sync excludes `assets/*`.
 - [ ] **Step 2:** `pnpm test:tools` should fail.
 - [ ] **Step 3:** Implement with node built-ins only, because the OIDC job doesn't run `pnpm install`.
 - [ ] **Step 4:** `pnpm test:tools` should pass.
-- [ ] **Step 5:** Commit `feat(release): deploy the site with a route guard`.
+- [ ] **Step 5:** Commit `feat(release): deploy the site behind route and CSP guards`.
 
 ### Task G3: `cd-frontend.yml`
 
@@ -786,58 +969,75 @@ executed. Task G4 removes them.
 
 - Create: `.github/workflows/cd-frontend.yml`
 - Test: `scripts/deploy-workflow.test.mjs` (new `test('CD workflows build without AWS and deploy from main through prod')`,
-  table-driven over `cd-frontend`, then `cd-backend` and `cd-infra` as they appear)
+  table-driven over `cd-frontend`, then `cd-backend`, `cd-infra` and `terraform` as they appear;
+  extend `the analytics token reaches production builds only`)
 
 - [ ] **Step 1: Failing test** for each CD file:
-  - Triggers are exactly `push` (branches `[main]`, `paths:` listed per file) and
-    `workflow_dispatch`. No `pull_request*`.
+  - Triggers are exactly `push` (branches `[main]`, `paths:` listed per file), `workflow_dispatch`
+    and, for `cd-frontend`/`cd-backend`, `workflow_call`. No `pull_request*`.
   - Top-level `permissions: contents: read`.
   - The job that has `id-token: write` also has `environment: prod` (or `prod-plan` for
     `cd-infra`'s plan job) and contains no `pnpm install`.
   - The build job has no `id-token` and no `environment:`.
   - `configure-aws-credentials` uses `role-to-assume` ending `role/portfolio-portfolio-gh-<component>`.
   - `concurrency.group` is `cd-<component>` with `cancel-in-progress: false`.
-  - Artifacts use `retention-days: 1`, and the deploy job checks `sha256sum -c` before using the
-    artifact.
+  - Artifacts use `retention-days: 1` (Decision 7), and the deploy job checks `sha256sum -c` before
+    using the artifact.
+  - `cd-frontend`'s deploy job runs the live-header capture
+    (`curl -sI https://iwamototech.ca/about > "$RUNNER_TEMP/live-headers.txt"`) and the coverage
+    check before `configure-aws-credentials`.
+  - Analytics token: `VITE_CF_ANALYTICS_TOKEN` appears in `cd-frontend.yml` only on the build job's
+    env line `VITE_CF_ANALYTICS_TOKEN: ${{ vars.VITE_CF_ANALYTICS_TOKEN }}`, next to
+    `VITE_SITE_URL: ${{ vars.VITE_SITE_URL }}`. It appears in no other CD file except through
+    `release-build.yml` (Part I). The existing `deploy.yml` assertion moves with Part I.
 - [ ] **Step 2:** `pnpm test:tools` should fail.
 - [ ] **Step 3: Write the workflow.**
   - Paths: `frontend/**`, `packages/shared/**`, `pnpm-lock.yaml`.
   - `build`: install, then `pnpm turbo run build --filter=@portfolio/frontend...` with
-    `VITE_SITE_URL: ${{ vars.VITE_SITE_URL }}`. Then `tar` `frontend/dist`, write `SHA256SUMS`, and
-    upload both.
-  - `deploy`: checkout (`persist-credentials: false`), download, verify the checksum, configure AWS
-    (`aws-region: us-east-1`), then `node scripts/frontend-deploy.mjs frontend/dist`.
-  - Resolve the `aws-actions/configure-aws-credentials` and `actions/download-artifact` SHAs with
-    `gh api repos/<action>/git/ref/tags/<tag>`. Dereference annotated tags through
-    `gh api repos/<action>/git/tags/<sha>`. Check the inputs against the action README at that tag
-    (Context7 `/aws-actions/configure-aws-credentials`).
+    `VITE_SITE_URL: ${{ vars.VITE_SITE_URL }}` and
+    `VITE_CF_ANALYTICS_TOKEN: ${{ vars.VITE_CF_ANALYTICS_TOKEN }}` (always a production build).
+    Then `tar` `frontend/dist`, write `SHA256SUMS`, and upload both.
+  - `deploy`: checkout (`persist-credentials: false`), download, verify the checksum, capture the
+    live headers, and run `node scripts/csp-coverage.mjs frontend/dist - < "$RUNNER_TEMP/live-headers.txt"`.
+    On failure, stop with "dispatch cd-infra (it chains cd-frontend)". Only then configure AWS
+    (`aws-region: us-east-1`) and run
+    `node scripts/frontend-deploy.mjs frontend/dist "$RUNNER_TEMP/live-headers.txt"`.
+  - Resolve the `aws-actions/configure-aws-credentials` (v6.3.2 at writing) and
+    `actions/download-artifact` SHAs with `gh api repos/<action>/git/ref/tags/<tag>`. Dereference
+    annotated tags through `gh api repos/<action>/git/tags/<sha>`. Check the inputs against the
+    action README at that tag (Context7 `/aws-actions/configure-aws-credentials`).
 - [ ] **Step 4:** `pnpm test:tools` should pass and `actionlint` should be silent.
 - [ ] **Step 5:** Run the full gate and commit `feat(cd): deploy the frontend from main through prod`.
 
 **Verification (operator):** After merging, `gh workflow run cd-frontend.yml --ref main`, approve
 `prod`, then `gh run watch <id> --exit-status`. `curl -sI https://iwamototech.ca/about/` should show
 `cache-control: public, max-age=0, must-revalidate`, and a hashed `/static/` file should show
-`immutable`. `AWS_PROFILE=admin pnpm assets:sync --dry-run` should show no changes, proving media
-was untouched.
+`immutable`. `curl -sI https://iwamototech.ca/about | node.exe scripts/csp-coverage.mjs frontend/dist -`
+on the deployed commit's build exits 0. `AWS_PROFILE=admin pnpm assets:sync --dry-run` should show
+no changes, proving media was untouched.
 
 ### Task G4: drop the BucketDeployment permissions
 
-After the G1 release has executed:
+After the G1 release has executed, and before H1 where possible (it frees inline-policy space):
 
 - [ ] Remove the `InvokeDeploymentProvider` Sid, and the `SiteDeploy*AwsCliLayer*` resources from
       `DeploymentLayers`, in `portfolio-execution-policy.json`. Drop the whole Sid if only
       `${AppStackName}-*` layers remain unused. Replace the test
-      `the execution role can publish the BucketDeployment CLI layers it creates` with
-      `the execution role has no BucketDeployment permissions`.
+      `the execution role can publish the BucketDeployment CLI layers it creates`
+      (`policy.test.mjs:328`) with `the execution role has no BucketDeployment permissions`. Record
+      the resolved inline size from `policy.test.mjs:1057` before and after in the PR.
 - [ ] Update the first-deployment sentence in `infra/bootstrap/README.md`. Run the full gate and
-      commit `fix(toolkit): remove BucketDeployment permissions`. Toolkit redeploy follows the
-      F3 Step 2 command, keeping the parameters.
+      commit `fix(toolkit): remove BucketDeployment permissions`. Then the toolkit review flow, with
+      no parameter overrides. Expected change set: only `Modify CloudFormationExecutionRole`
+      (`Replacement: False`).
 
 ---
 
 ## Part H — Backend CD (#9 Backend)
 
 ### Task H1: `live` alias as the CloudFront origin
+
+Do G4 first where possible.
 
 **Files:**
 
@@ -847,10 +1047,15 @@ After the G1 release has executed:
   Backend CD owns it. Say so in a comment.
 - Modify: `infra/lib/portfolio-stack.ts` (`FunctionUrlOrigin.withOriginAccessControl(contact.live.addFunctionUrl({ authType: FunctionUrlAuthType.AWS_IAM }))`;
   new output `ContactFunctionName`)
-- Modify: `infra/bootstrap/portfolio-execution-policy.json` (the F0 actions for Version, Alias, Url
-  and Permission that `ContactAndDeploymentFunctions` lacks, for example `lambda:PublishVersion`,
-  `CreateAlias`, `UpdateAlias`, `DeleteAlias`, `GetAlias` and `ListVersionsByFunction`; same
-  resource pattern)
+- Modify: the execution role's grants for the F0 actions for Version, Alias, Url and Permission
+  that `ContactAndDeploymentFunctions` lacks (for example `lambda:PublishVersion`, `CreateAlias`,
+  `UpdateAlias`, `DeleteAlias`, `GetAlias` and `ListVersionsByFunction`; same resource pattern):
+  - in `infra/bootstrap/portfolio-execution-policy.json`, only if the resolved inline application
+    policy stays at or below 9,740 characters (a ≥ 500-character margin under 10,240;
+    `policy.test.mjs:1057`);
+  - otherwise in a new `infra/bootstrap/portfolio-contact-release-policy.json`, as managed policy
+    `ContactReleaseProvisioningPolicy` (`portfolio-${Qualifier}-contact-release-${AWS::Region}`)
+    attached through `Roles: [CloudFormationExecutionRole]`, like `AlarmProvisioningPolicy`.
 - Test: `infra/test/portfolio-stack.test.ts` and `infra/bootstrap/policy.test.mjs`
 
 - [ ] **Step 1: Failing tests:**
@@ -858,21 +1063,30 @@ After the G1 release has executed:
     `live` whose `FunctionVersion` is `GetAtt` of the one `AWS::Lambda::Version`. One
     `AWS::Lambda::Url` with `Qualifier: 'live'`. The CloudFront `lambda:InvokeFunctionUrl` and
     `lambda:InvokeFunction` permissions target the alias. A `ContactFunctionName` output exists.
-  - Keep the existing `lambda:InvokeFunctionUrl` assertions at line 324 onward and adapt them. The
+  - Keep the existing `lambda:InvokeFunctionUrl` assertions at line 363 onward and adapt them. The
     validation-stack name test still passes.
   - Policy: `it('the execution role can manage the contact alias and versions')` pins the exact F0
-    action union.
+    action union. `it('the inline application policy keeps a 500-character margin')` asserts the
+    resolved length ≤ 9,740, and if the managed policy is used, a size test like the alarm policy's.
 - [ ] **Step 2:** Infra tests and `pnpm test:tools` should fail.
 - [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Both suites pass. In the synth diff, expect adds `Version`, `Alias`, `Url`
+- [ ] **Step 4:** Both suites pass. In the `synth:check` diff, expect adds `Version`, `Alias`, `Url`
       (qualified) and permissions; remove the unqualified `Url` and its permissions; and modify
-      the `Distribution` origin domain.
+      the `Distribution` origin domain. Also record the template-level dependency chain from
+      `ContactFunction` to the alias, URL, permissions and distribution in the PR: I1's post-H1
+      fixture is checked against it.
 - [ ] **Step 5:** Run the full gate and commit `feat(infra): route CloudFront to the contact live alias`.
 
-**Rollout (operator):** Toolkit redeploy (policy), then the manual release. Step 4's change set is
+**Rollout (operator):** the toolkit review flow (policy change only: `Modify CloudFormationExecutionRole`,
+or `Add ContactReleaseProvisioningPolicy`), then the operator release. Step 4's change set is
 expected. A `Replacement: True` on the `Distribution` means stop. After executing, README Releasing
 step 4's unsigned check against the **new** URL (`get-function-url-config --qualifier live`) should
 return 403, and the live form should deliver one email.
+
+**Post-H1 change-set shape (agent):** the first operator release after H1 that carries a contact-code
+change records its `describe-change-set` rows (action, type, logical ID, replacement, each detail's
+`Evaluation`/`ChangeSource`) in this plan, with ARNs and values elided. I1 turns it into its second
+fixture.
 
 ### Task H2: deploy script
 
@@ -924,30 +1138,53 @@ shows the new version. One live form submission yields one email. Then dispatch 
 
 ### Task I1: guard and pipeline mode in `prepare-release.mjs`
 
-**Files:** `scripts/prepare-release.mjs` and `scripts/deploy-assembly.test.mjs`
+**Files:** `scripts/prepare-release.mjs`, `scripts/deploy-assembly.test.mjs` and the fixture
+`scripts/fixtures/change-set-contact-code.json` (the 11-row shape; logical IDs from today's
+template, ARNs and values elided)
 
 **Interfaces:**
 
-- `guardChangeSet(changeSet): { tripped: boolean, reasons: string[] }`. It trips on: any `Remove`;
-  `Replacement` `True` or `Conditional`; `ResourceType` starting `AWS::IAM::`, or equal to
-  `AWS::Lambda::Permission`, `AWS::S3::BucketPolicy` or `AWS::SNS::TopicPolicy`; any
-  `AWS::SES::EmailIdentity` change. Each reason is `<Action> <ResourceType> <LogicalResourceId>`.
+- `guardChangeSet(changeSet): { tripped: boolean, reasons: string[], reevaluated: string[] }`
+  (Decision 5):
+  - A row is **re-evaluated only** when it's `Modify`, `Replacement` isn't `True`, and every
+    `Details[]` entry has `ChangeSource: ResourceAttribute` and `Evaluation: Dynamic` (no `Static`
+    detail). Such rows go to `reevaluated` and never trip, whatever their type, including
+    `AWS::Lambda::Permission` and `Replacement: Conditional`.
+  - Every other row trips on: any `Remove`; `Replacement` `True` or `Conditional`; `ResourceType`
+    starting `AWS::IAM::`, or equal to `AWS::Lambda::Permission`, `AWS::S3::BucketPolicy` or
+    `AWS::SNS::TopicPolicy`; any `AWS::SES::EmailIdentity` change.
+  - Each reason is `<Action> <ResourceType> <LogicalResourceId>`.
+- `siteEdgeChanged(changeSet): boolean`: true when a row with a `Static` detail modifies
+  `AWS::CloudFront::ResponseHeadersPolicy` or the `AWS::CloudFront::Function` whose logical ID
+  starts `SiteSpaRewrite` (Decision 4).
 - `prepareContext(env): 'operator' | 'pipeline'`. It returns `operator` when `GITHUB_ACTIONS` is
   unset. It returns `pipeline` only when `GITHUB_ACTIONS === 'true'`,
   `PORTFOLIO_PIPELINE_PREPARE === 'true'` and `GITHUB_WORKFLOW_REF` ends with
   `/.github/workflows/cd-infra.yml@refs/heads/main`. Otherwise it throws the existing
-  "Use an AWS operator session" error.
+  "Use an AWS operator session to prepare releases." error.
 - `cdkPrepareArgs({ stack, name, parameters }): string[]`. In pipeline mode, `parameters` is `{}`,
   so there are no `--parameters` and CDK's default `--previous-parameters` reuses the owner and
   sender values.
 - In pipeline mode the script appends `change-set-arn=…`, `guard=tripped|clean`,
-  `lambda-changed=true|false` (any `Modify` on `AWS::Lambda::Function`) to `$GITHUB_OUTPUT`, and
-  the reasons to `$GITHUB_STEP_SUMMARY`.
+  `lambda-changed=true|false` (any `Modify` on `AWS::Lambda::Function` with a `Static` detail) and
+  `site-edge-changed=true|false` to `$GITHUB_OUTPUT`, and the reasons plus the re-evaluated rows to
+  `$GITHUB_STEP_SUMMARY`.
 
-- [ ] **Step 1: Failing tests:** one per guard rule. `clean` covers a CloudFront-only `Modify`.
-      `prepareContext` rejects the wrong workflow ref, a non-main ref and a missing flag.
-      `cdkPrepareArgs` in pipeline mode contains no `--parameters`. The existing `inspectChangeSet`
-      tests stay green (exit code 2 behavior unchanged for operators).
+- [ ] **Step 1: Failing tests:**
+  - One per tripping rule, each with a `Static` detail.
+  - `it('the recorded contact-code change set is clean')`: the 11-row fixture (`ContactFunction`
+    and both `CDKBucketDeployment`s `Modify` with `Static` details; the function URL, both
+    `Lambda::Permission`s (`Replacement: Conditional`), the distribution and four
+    `AWS::Route53::RecordSet`s `Modify` with only `ResourceAttribute`/`Dynamic` details) gives
+    `guard=clean`, with 8 `reevaluated` rows and `lambda-changed=true`.
+  - `it('a Static change to a Lambda permission still trips')`.
+  - `clean` covers a CloudFront-only `Modify`.
+  - `siteEdgeChanged` is true for a `Static` headers-policy change and false for the fixture.
+  - After H1's post-release record: `it('the post-H1 contact-code change set is clean')` with that
+    fixture.
+  - `prepareContext` rejects the wrong workflow ref, a non-main ref and a missing flag.
+    `cdkPrepareArgs` in pipeline mode contains no `--parameters`.
+  - The existing `inspectChangeSet` tests stay green (exit code 2 behavior unchanged for operators).
 - [ ] **Steps 2–4:** Fail, implement, pass.
 - [ ] **Step 5:** Commit `feat(release): guard change sets and allow prepare from the infra pipeline`.
 
@@ -978,20 +1215,33 @@ shows the new version. One live form submission yields one email. Then dispatch 
 **Files:**
 
 - Create: `.github/workflows/release-build.yml` (`on: workflow_call` with inputs `target`,
-  `origin-stage` and `expire-messages`; the current `deploy.yml` steps; `retention-days: 1` per Q5;
-  outputs `artifact-name` and `assembly-sha256`)
-- Modify: `.github/workflows/deploy.yml` (the `build` job becomes `uses: ./.github/workflows/release-build.yml`)
+  `expire-messages` and `retention-days`; the current `deploy.yml` build job, unchanged in order:
+  validate settings, `pnpm install --frozen-lockfile`, `pnpm check`, `pnpm synth`,
+  `node scripts/csp-coverage.mjs frontend/dist infra/cdk.out`, then
+  `node scripts/release-assembly.mjs create infra/cdk.out release` and upload; outputs
+  `artifact-name` and `assembly-sha256`). There's no `origin-stage` input (#13).
+- Modify: `.github/workflows/deploy.yml` (the `build` job becomes `uses: ./.github/workflows/release-build.yml`
+  with `retention-days: 7`)
 - Create: `.github/workflows/cd-infra.yml`
-- Modify: `scripts/deploy-workflow.test.mjs` (the deploy-workflow assertions move to
-  `release-build.yml`: no AWS, `release-assembly.mjs create`, the origin-stage validation)
+- Modify: `scripts/deploy-workflow.test.mjs`. Four tests move from `deploy.yml` to
+  `release-build.yml`:
+  `manual releases are main-only, publish artifacts and have no AWS access` (the artifact,
+  `release-assembly.mjs create` and no-AWS assertions), `release builds package a strict synth,
+never check-only output`, `the analytics token reaches production builds only` and
+  `release builds check the strict synth CSP against the built pages`.
+  `release builds have no contact origin stage` checks both files.
 
 - [ ] **Step 1: Failing tests:**
-  - `deploy.yml` is `workflow_dispatch` only and calls `release-build.yml`.
-  - `release-build.yml` has no `id-token`, `secrets.` or `environment:`.
+  - `deploy.yml` is `workflow_dispatch` only, keeps the main-only `if:`, and calls
+    `release-build.yml` with `retention-days: 7`.
+  - `release-build.yml` has no `id-token`, `secrets.`, `environment:`, `origin-stage` or
+    `PORTFOLIO_ORIGIN_STAGE`. Its steps are in the order check → strict synth → CSP coverage →
+    package. `VITE_CF_ANALYTICS_TOKEN` appears exactly twice, both on the one production-only build env
+    line (the key and `vars.VITE_CF_ANALYTICS_TOKEN`).
   - `cd-infra.yml`: triggers `push` paths `infra/**` (with `!infra/bootstrap/**`) and
     `workflow_dispatch` with input `allow-guarded-changes` (boolean, default false).
   - Jobs are `build` (`uses: ./.github/workflows/release-build.yml` with `target: production`,
-    `origin-stage: signed`, `expire-messages: true`), `plan`, `execute` and `backend`.
+    `expire-messages: true`, `retention-days: 1`), `plan`, `execute`, `backend` and `frontend`.
   - `plan`: `environment: prod-plan`, role `gh-infra-plan`, then a second
     `configure-aws-credentials` step with `role-chaining: true`, `role-skip-session-tagging: true`
     and `role-to-assume …role/portfolio-portfolio-prepare-us-east-1`. It runs
@@ -1001,14 +1251,21 @@ shows the new version. One live form submission yields one email. Then dispatch 
   - `execute`: `environment: prod`, role `gh-infra-execute` chained to
     `…portfolio-portfolio-execute-us-east-1`. It runs `node scripts/verify-release-assets.mjs …`,
     then `aws cloudformation execute-change-set` and `wait stack-update-complete`.
-  - `backend`: `if: needs.plan.outputs.lambda-changed == 'true'`, `uses: ./.github/workflows/cd-backend.yml`.
+  - `backend`: `needs: execute`, `if: needs.plan.outputs.lambda-changed == 'true'`,
+    `uses: ./.github/workflows/cd-backend.yml`.
+  - `frontend` (Decision 4): `needs: execute`, `if: needs.plan.outputs.site-edge-changed == 'true'`,
+    `uses: ./.github/workflows/cd-frontend.yml`.
   - Concurrency group `cd-infra`.
 - [ ] **Steps 2–4:** Fail, implement, pass, then `actionlint`. Commit `feat(cd): prepare, guard and execute infra change sets through prod`.
 
+**Accepted window (Decision 4):** under `enforce`, between the execute and the chained frontend
+upload (minutes), pages still carry the previous inline-script hash, so the theme bootstrap is
+blocked until hydration. Pages still render. No transitional retained-hash list.
+
 **Verification (operator):** Merge a no-op infra change, for example a comment in
-`infra/lib/config.ts`. The ROADMAP #16 comment tidy is a good candidate. Expected: `plan` prepares
-an empty or metadata-only change set (CDK may report "No changes"; the step must treat that as
-success with nothing to execute) and `guard=clean`. `execute` waits for review. After approval,
+`infra/lib/config.ts`. Expected: `plan` prepares an empty or metadata-only change set (CDK may
+report "No changes"; the step must treat that as success with nothing to execute) and
+`guard=clean`. `execute` waits for review. After approval,
 `aws cloudformation describe-stacks --stack-name PortfolioStack --profile admin --query 'Stacks[0].StackStatus'`
 shows `UPDATE_COMPLETE`, or is unchanged if there was nothing to execute. Then dispatch a branch with
 a deliberate removal and confirm the plan stops with the guard message, without executing.
@@ -1025,22 +1282,289 @@ a deliberate removal and confirm the plan stops with the guard message, without 
 
 ---
 
+## Part K — Terraform foundation for the Cloudflare proxy (#22 prep)
+
+**Scope:** a reviewed Terraform pipeline that manages one existing, harmless Cloudflare object, so
+#22 (nameservers, proxy, DNS migration, origin lock) becomes a reviewed change rather than
+greenfield work. Out of scope: any zone, DNS record, proxy setting, write-capable Cloudflare token
+or Route 53 change.
+
+**Design (Decisions 1–3, 8 and 9):**
+
+- **Versions (Decision 3).** Terraform CLI pinned exactly in `terraform/.terraform-version` (1.17.x;
+  1.17.3 was current on 2026-12-04), `required_version = "~> 1.17.0"`. Cloudflare provider
+  `cloudflare/cloudflare` `~> 5.29` (v5 is the current major; v4 gets only patches). v5 is
+  generated from the API schema: nested blocks became attributes (`x = { … }`), several resources
+  were renamed (`cloudflare_record` → `cloudflare_dns_record`), and `tf-migrate` replaces
+  `cmd/migrate`. Greenfield v5 config needs none of that. `.terraform.lock.hcl` is committed, with
+  hashes for `linux_amd64` and `windows_amd64`. Dependabot gets a `terraform` entry for the
+  provider. Its docs list Terraform support up to 1.15.x, so if its first run errors, drop the entry
+  and bump by hand.
+- **State (Decision 1).** S3 backend, `use_lockfile = true` (native S3 locking; DynamoDB locking is
+  deprecated), `encrypt = true`, key `cloudflare/terraform.tfstate`. The bucket
+  `portfolio-${Qualifier}-tfstate-${AWS::AccountId}-${AWS::Region}` is in `PortfolioToolkit` under
+  `TerraformStateEnabled` (K3), deployed in the single G4 toolkit update. Readers: account IAM
+  administrators and the two Terraform roles. State must never hold a credential. The first
+  resource's state holds only the public beacon site token. #22 decides how the origin-lock secret
+  avoids state (write-only or ephemeral arguments).
+- **Credentials.** One Cloudflare API token, scoped to the one account, with only **Account
+  Settings Read**, and an expiry. It's stored as the environment secret `CLOUDFLARE_API_TOKEN` in
+  both `cloudflare-plan` and `cloudflare`. The only apply here is an import (state write, no
+  Cloudflare write), and K6 confirms against the real API that the read token suffices
+  (Decision 9). The Web Analytics update endpoint needs Account Settings Write, an account-wide
+  grant, so a write token is #22's decision. AWS access is through K3's two toolkit roles.
+- **Identifiers (Decision 8).** The Cloudflare account ID and the Web Analytics site tag are
+  environment variables `CLOUDFLARE_ACCOUNT_ID` and `CF_ANALYTICS_SITE_TAG` in both environments,
+  passed as `TF_VAR_cloudflare_account_id` and `TF_VAR_analytics_site_tag`. They're never
+  committed. The state bucket name is passed with `-backend-config` from the existing
+  `PORTFOLIO_AWS_ACCOUNT` repository variable.
+- **Plans run on `main` only (Decision 2).** The OIDC subject includes `job_workflow_ref`, which for
+  a PR is `…@refs/pull/<n>/merge`, so a PR plan would need `StringLike`. PRs get credential-free
+  `fmt`/`validate`/`tflint` (K2). The reviewer reads the `main` plan before approving `apply`.
+- **Plan output.** Logs are public after G2. Never set `TF_LOG`. Never print `terraform show -json`,
+  and never upload a plan file or plan JSON as an artifact. Provider-sensitive values print as
+  `(sensitive value)`. The step summary lists only address and action. `apply` re-plans in its own
+  job and refuses unless its digest equals the plan job's, so no plan file crosses jobs.
+
+### Task K1 (agent, no credentials): `terraform/` component
+
+**Files:**
+
+- Create: `terraform/versions.tf` (`required_version`, `required_providers`, `backend "s3"` with
+  `key = "cloudflare/terraform.tfstate"`, `region = "us-east-1"`, `use_lockfile = true` and
+  `encrypt = true`; `bucket` comes from `-backend-config=bucket=…`, so no account ID is committed)
+- Create: `terraform/providers.tf` (`provider "cloudflare" {}`; the token comes from
+  `CLOUDFLARE_API_TOKEN`), `terraform/variables.tf` (`cloudflare_account_id`, `analytics_site_tag`,
+  both `type = string` with a `validation` of `^[0-9a-f]{32}$`)
+- Create: `terraform/web-analytics.tf`: `resource "cloudflare_web_analytics_site" "portfolio"`
+  with `account_id = var.cloudflare_account_id`, `host = "iwamototech.ca"` and
+  `auto_install = false` (ROADMAP #22: automatic injection stays off), plus an `import` block with
+  `id = "${var.cloudflare_account_id}/${var.analytics_site_tag}"`
+- Create: `terraform/.terraform-version`, `terraform/.tflint.hcl` (bundled `terraform` plugin,
+  `preset = "recommended"`), `terraform/.terraform.lock.hcl`
+- Modify: `.gitignore` (`terraform/.terraform/`, `*.tfplan`, `terraform/plan.json`) and
+  `.prettierignore` (`terraform/`)
+- Modify: `.github/dependabot.yml` (if Part E has landed): `package-ecosystem: "terraform"`,
+  `directory: "/terraform"`, weekly, with the same cooldown
+- Test: `scripts/terraform-config.test.mjs`
+
+- [ ] **Step 1: Write failing tests:**
+  - `it('pins Terraform and the Cloudflare provider in one place')`: `.terraform-version` is exact
+    `1.17.Z`. `required_version` is `~> 1.17.0`. The provider source is `cloudflare/cloudflare`
+    with `~> 5.`. The lock file has a `cloudflare/cloudflare` entry whose `version` satisfies the
+    constraint and has at least 2 `h1:` hashes.
+  - `it('keeps state remote, locked and encrypted')`: the backend `s3` has `use_lockfile = true`
+    and `encrypt = true`, with no `dynamodb_table`, no `bucket` and no literal 12-digit number.
+  - `it('keeps Cloudflare automatic injection off')`: `auto_install = false`, with no `zone_tag`
+    and no `cloudflare_dns_record`, `cloudflare_zone` or `*_setting` resource (#22 owns those).
+  - `it('commits no account identifier or token')`: no 32-hex string and no `api_token` in
+    `terraform/**/*.tf`.
+  - If `dependabot.yml` exists: it has the `terraform` entry for `/terraform`.
+- [ ] **Step 2:** `pnpm test:tools` should fail on the new tests only.
+- [ ] **Step 3:** Write the files. Generate the lock file locally with the pinned CLI:
+      `terraform -chdir=terraform init -backend=false`, then
+      `terraform -chdir=terraform providers lock -platform=linux_amd64 -platform=windows_amd64`.
+- [ ] **Step 4:** `terraform -chdir=terraform fmt -check -recursive`,
+      `terraform -chdir=terraform validate` and `tflint --chdir=terraform` should be silent.
+      `pnpm test:tools` should pass.
+- [ ] **Step 5:** Run the full gate, then commit
+      `feat(terraform): add the Cloudflare component with remote locked state`.
+
+### Task K2 (with C1/C2): the credential-free `terraform` CI component
+
+- C1 already maps `terraform/**` to the `terraform` component (see C1).
+- C2 adds job `terraform`, `if: needs.changes.outputs.terraform == 'true'`, in `summary.needs`, with
+  no `environment:`, no `id-token` and no `secrets.`. Steps:
+  - checkout (`persist-credentials: false`);
+  - read `terraform/.terraform-version` into a step output;
+  - SHA-pinned `hashicorp/setup-terraform` (v4.0.1 at writing) with that `terraform_version` and
+    `terraform_wrapper: false`;
+  - `terraform -chdir=terraform fmt -check -recursive`;
+  - `init -backend=false -lockfile=readonly`;
+  - `validate`;
+  - SHA-pinned `terraform-linters/setup-tflint` (v6.3.2 at writing; tflint v0.66.0);
+  - `tflint --chdir=terraform`.
+- `deploy-workflow.test.mjs`: `test('the terraform CI job needs no credentials')`. It runs
+  `-lockfile=readonly` and is in `summary.needs`, so `CI result` covers it. If K1 hasn't landed
+  when C2 does, the job and test arrive with K1 instead, and C1's mapping still applies.
+
+### Task K3 (with F1): state bucket and Terraform roles in `PortfolioToolkit`
+
+**Interfaces:**
+
+- New parameter `TerraformState` (`true`/`false`, default `false`).
+- New condition `TerraformStateEnabled` = `And(GitHubDeploy, TerraformState = true)`.
+- New rule `TerraformStateNeedsGitHub`: `RuleCondition` is `TerraformState = true`, and the
+  assertion is `GitHubSubjectPrefix ≠ unused`.
+- Resources, all under `TerraformStateEnabled`:
+  - `TerraformStateBucket`: SSE-S3, versioning, `NoncurrentVersionExpiration` after 90 days, abort
+    incomplete multipart after 1 day, BPA, `BucketOwnerEnforced`, and
+    `DeletionPolicy`/`UpdateReplacePolicy: Retain`.
+  - `TerraformStateBucketPolicy`: an SSL-only deny.
+  - `GitHubTerraformPlanRole` (`portfolio-${Qualifier}-gh-tf-plan`): trusts
+    `environment:cloudflare-plan`, file `terraform.yml`. It gets `s3:ListBucket` on the bucket with
+    `StringEquals s3:prefix = cloudflare/terraform.tfstate`, and `s3:GetObject` on the state key
+    only. It runs `plan -lock=false`.
+  - `GitHubTerraformApplyRole` (`portfolio-${Qualifier}-gh-tf-apply`): trusts
+    `environment:cloudflare`, file `terraform.yml`. It gets `s3:ListBucket` (same condition),
+    `s3:GetObject`/`s3:PutObject` on the state key, and
+    `s3:GetObject`/`s3:PutObject`/`s3:DeleteObject` on `cloudflare/terraform.tfstate.tflock`.
+- New conditional output `TerraformStateBucketName`.
+
+- [ ] **Step 1: Failing tests** in `infra/bootstrap/policy.test.mjs`:
+  - The two Terraform roles join F1's trust table, with `StringEquals` only.
+  - `the Terraform plan role reads only the state object`: no `s3:PutObject` and nothing on
+    `.tflock`.
+  - `the Terraform apply role writes only the state object and its lock file`: the exact action ×
+    resource union from the S3 backend docs, with no `s3:DeleteObject` on the state key.
+  - `the state bucket is private, versioned, encrypted, SSL-only and retained`.
+  - `Terraform resources exist only under TerraformStateEnabled`.
+  - `TerraformState requires the GitHub subject prefix` (rule evaluation).
+  - The F1 size assertion covers these resources.
+- [ ] **Steps 2–4:** Fail, implement with `allow`, `role`, `sub` and `federatedTrust`, pass.
+- [ ] **Step 5:** These land in the F1 commit. F3 adds `TerraformState=true` to its overrides
+      (**GATE G4**), and F3 Step 4 also pastes both Terraform roles' trust documents.
+
+### Task K4 (agent): plan digest and guard
+
+**Files:** `scripts/terraform-plan.mjs` (built-ins only, because the OIDC job doesn't install
+pnpm) and `scripts/terraform-plan.test.mjs`
+
+**Interfaces:**
+
+- `summarizePlan(plan: object): { changes: { address, type, actions, importing: boolean }[], digest: string }`.
+  The digest is the SHA-256 over `resource_changes`, mapped to `address`, `actions`,
+  `change.importing.id` and `change.after`, with every path in `after_sensitive` replaced by
+  `"<sensitive>"`. Keys are sorted, so the digest doesn't depend on key order.
+- `guardPlan(summary, { allowedTypes, allowDestroy }): { tripped, reasons }`. It trips on `delete`
+  (including replace, `["delete","create"]` in either order) unless `allowDestroy`, and on any
+  `type` outside `allowedTypes`, which for this part is exactly `['cloudflare_web_analytics_site']`.
+- CLI: `node scripts/terraform-plan.mjs summarize <plan.json>` writes `digest=`, `changes=<n>` and
+  `guard=clean|tripped` to `$GITHUB_OUTPUT`, and a Markdown table of address and action to
+  `$GITHUB_STEP_SUMMARY`. It prints no attribute value to stdout.
+
+- [ ] **Step 1: Failing tests:**
+  - An import-only plan gives `importing: true`, `actions ['no-op']` and `guard=clean`.
+  - A delete trips. An unlisted type trips.
+  - The digest is equal for reordered keys and differs when an `after` value changes.
+  - A sensitive value never appears in the CLI's stdout or step summary (spy on both).
+- [ ] **Steps 2–4:** Fail, implement, pass. Commit `feat(terraform): summarize and guard plans without printing values`.
+
+### Task K5 (agent): `terraform.yml`
+
+- [ ] **Step 1: Failing tests** in `deploy-workflow.test.mjs`, joining G3's table-driven CD test:
+  - Triggers: `push` on `[main]` with paths `terraform/**`, and `workflow_dispatch` with input
+    `allow-destroy` (boolean, default false). No `pull_request*`.
+  - `plan`: `environment: cloudflare-plan`, job-level `id-token: write`, role
+    `…role/portfolio-portfolio-gh-tf-plan`, and
+    `terraform plan -lock=false -input=false -no-color -out=tfplan`. Then
+    `terraform show -json tfplan > "$RUNNER_TEMP/plan.json"` (redirected, never echoed) and
+    `node scripts/terraform-plan.mjs summarize "$RUNNER_TEMP/plan.json"`. It fails on
+    `guard == 'tripped'` unless `inputs.allow-destroy`. Outputs: `digest` and `changes`.
+  - `apply`: `needs: plan`, `if: needs.plan.outputs.changes != '0'`, `environment: cloudflare`,
+    role `…gh-tf-apply`. It re-plans with the lock (`-lock-timeout=60s`), summarizes, refuses unless
+    its `digest` equals `needs.plan.outputs.digest`, then runs `terraform apply -input=false tfplan`.
+  - Both jobs: `init -input=false -lockfile=readonly -backend-config=bucket=portfolio-portfolio-tfstate-${{ vars.PORTFOLIO_AWS_ACCOUNT }}-us-east-1`.
+    `TF_VAR_cloudflare_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}` and
+    `TF_VAR_analytics_site_tag: ${{ vars.CF_ANALYTICS_SITE_TAG }}`.
+    `CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}` at **step** level, only on the
+    `plan`/`apply` steps. setup-node from `.nvmrc` for the summary script; no `pnpm install`.
+  - The workflow as a whole: no `TF_LOG`, no `upload-artifact`, `concurrency` group `terraform` with
+    `cancel-in-progress: false`, top-level `permissions: contents: read`, and every action
+    SHA-pinned.
+  - C2's `CI stays read-only` still forbids `secrets.` in `ci.yml`.
+- [ ] **Steps 2–4:** Fail, write the workflow, pass, then `actionlint`.
+- [ ] **Step 5:** Run the full gate and commit `feat(cd): plan and apply Cloudflare Terraform through reviewed environments`.
+
+### Task K6 (operator, **GATE G5**): token, scope check and the import-only first apply
+
+Precondition: G2 (public), B4 (subject template and the `cloudflare`/`cloudflare-plan`
+environments), F3 with `TerraformState=true`, and F4 proved.
+
+- [ ] **Step 1:** Create the Cloudflare API token (Account Settings Read, this account only, with
+      an expiry). Then `gh secret set CLOUDFLARE_API_TOKEN -R 19CWI/my-portfolio --env cloudflare-plan`
+      and the same with `--env cloudflare` (each prompts). Set `CLOUDFLARE_ACCOUNT_ID` and
+      `CF_ANALYTICS_SITE_TAG` per environment with `gh variable set … --env <env>`. Never paste
+      values.
+- [ ] **Step 2: Confirm the token scope against the real API (Decision 9).** In a local shell with
+      the token in an environment variable (never echoed), read the site:
+      `curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $CF_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/rum/site_info/$CF_SITE_TAG"`.
+      Expected: `200`. On `403`, **stop**: the owner decides the token scope before anything else.
+      Then unset the variables.
+- [ ] **Step 3 (agent reads back):** `gh api repos/19CWI/my-portfolio/environments/cloudflare --jq '.protection_rules[].type'`
+      should list `required_reviewers` and `branch_policy`. `gh secret list -R 19CWI/my-portfolio --env cloudflare`
+      should show the name only.
+- [ ] **Step 4:** Merge K1–K5. `terraform.yml` runs on the push. Expected `plan`: one import,
+      `actions ['no-op']`, `guard=clean`. **Stop** on any `update` (fix the config to match the
+      site; an update would also fail for lack of write permission) or any `create`.
+- [ ] **Step 5:** Type `APPROVE G5`, then approve `cloudflare`. Expected:
+      `Apply complete! Resources: 1 imported, 0 added, 0 changed, 0 destroyed.` Then
+      `aws s3api list-object-versions --bucket <state bucket> --prefix cloudflare/ --profile admin --query 'Versions[].Key'`
+      shows the state key and no leftover `.tflock`.
+- [ ] **Step 6 (agent):** dispatch `terraform.yml` again. Expected: `changes=0`, and `apply`
+      skipped. A follow-up PR removes the `import` block (its K1 test flips to "no `import`
+      block"). The beacon on `/about` is unchanged:
+      `curl -s https://iwamototech.ca/about | grep -c cloudflareinsights` prints 1.
+
+**Known failure modes:** `AccessDenied` on `.tflock` from `plan` means `-lock=false` is missing.
+`Error acquiring the state lock` on apply means another run holds it; concurrency should prevent
+that. Read the lock file's `Who`, and never `force-unlock` without G5. Cloudflare
+`Authentication error (10000)` means a token scope or account mismatch: repeat Step 2.
+
+**Sources (checked 2026-12-04):**
+
+- Terraform S3 backend (`use_lockfile`, DynamoDB deprecation, IAM for the state and `.tflock`):
+  developer.hashicorp.com/terraform/language/backend/s3.
+- Cloudflare provider resource `web_analytics_site` (schema, import `<account_id>/<site_id>`) and
+  the v5 upgrade and migration guides: github.com/cloudflare/terraform-provider-cloudflare `docs/`.
+- Releases: provider v5.29.0 (2026-11-11), Terraform 1.17.3 (releases.hashicorp.com/terraform).
+- Cloudflare API, Web Analytics update needs "Account Settings Write":
+  developers.cloudflare.com/api/resources/rum/subresources/site_info.
+- GitHub OIDC subject and `job_workflow_ref`, and secrets for forks and Dependabot:
+  docs.github.com/en/actions/reference/security/oidc and …/use-secrets.
+- Dependabot supported ecosystems (`terraform`, Terraform ≤ 1.15.x; pnpm v7–v12):
+  docs.github.com/en/code-security/dependabot/ecosystems-supported-by-dependabot.
+- `hashicorp/setup-terraform` README (v4, `terraform_wrapper`).
+
+---
+
 ## Part J — Close-out
 
 ### Task J1: documentation and roadmap
 
-**Files:** `README.md` (AWS releases: pipelines first, operator release as the fallback and for
-toolkit-sensitive changes; "GitHub never holds AWS credentials" becomes the role and environment
-model; the workflows still use no secrets), `infra/bootstrap/README.md`, `ROADMAP.md` (#7, #8, #9,
-#15 and #21 ✅ with dates; Phase 2 lines), `TODO.md`, and `frontend/src/content/projects.ts` (the
-highlight returns to "deployed through per-component GitHub Actions pipelines with OIDC").
+**Files:**
+
+- `README.md`:
+  - AWS releases: pipelines first, and the operator release as the fallback and for
+    toolkit-sensitive changes.
+  - "GitHub never holds AWS credentials" becomes the role and environment model. The Actions
+    workflows hold no AWS secrets; the only secret is the read-only Cloudflare token in the
+    Terraform environments.
+  - **Security headers and CSP › Known coupling:** replace "today every release redeploys the site
+    with its stack". Frontend CD refuses to upload when the live CSP doesn't cover the build.
+    Changing the inline theme script, adding an inline script, or adding or removing the beacon
+    needs an infra release first. `cd-infra` chains `cd-frontend` after an execute that changed the
+    headers policy or the SPA rewrite function. Under `enforce` there's a minutes-long, theme-only
+    window.
+  - A short Terraform section: layout, state, environments, the plan digest, and #22 as next.
+- `infra/bootstrap/README.md`: the GitHub and Terraform roles, `TerraformState`.
+- `ROADMAP.md`: #7, #8, #9, #15 and #21 ✅ with dates, Phase 2 lines, and #22 notes that the
+  Terraform foundation (Part K) exists.
+- `TODO.md`.
+- `frontend/src/content/projects.ts`: the highlight returns to "deployed through per-component
+  GitHub Actions pipelines with OIDC".
 
 - [ ] Run the full gate and commit `docs: describe the published repository and per-component pipelines`.
       Request a whole-branch review (superpowers:requesting-code-review) and the security review
-      skill on the Part F and I diffs. The owner merges; the agent never merges.
+      skill on the Part F, I and K diffs. The owner merges; the agent never merges.
 
 ### Task J2: record evidence
 
-- [ ] In this plan, record: the new repo ID and `sub_claim_prefix`, the ruleset ID, the first
-      successful run IDs of `cd-frontend`, `cd-backend` and `cd-infra`, the F4 denial run ID, and
-      the change-set ARNs of the G1 and H1 manual releases.
+- [ ] In this plan, record:
+  - the new repo ID and `sub_claim_prefix`;
+  - the ruleset ID;
+  - the measured toolkit size after F3;
+  - the first successful run IDs of `cd-frontend`, `cd-backend`, `cd-infra` and `terraform`;
+  - the F4 denial run ID;
+  - the K6 import run ID;
+  - the change-set ARNs of the G1 and H1 manual releases, and the post-H1 change-set shape.
