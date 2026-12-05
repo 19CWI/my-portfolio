@@ -101,6 +101,17 @@ The re-review confirmed findings 3 and 5, M1 and M2 fixed, and raised five more,
 | R4  | The writer checks had a check-then-write race                                                                | One `prod-write` concurrency group with `queue: max` on every production-writing job, released before the chained jobs. The freshness check stays                                           |
 | RM  | K6's post-import run would trip `--import-only`, and `list-object-versions` shows historical locks           | The import block and flag are removed before the no-op run. The lock check is `head-object` on the current `.tflock` (expect 404)                                                           |
 
+### Third review, of `<pre-purge commit>` (2026-12-05)
+
+The shared queue (R4) and the Terraform post-import sequence (RM) were confirmed. Four more findings, all addressed:
+
+| #   | Finding                                                                                                | Resolution                                                                                                                                                                         |
+| --- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| T1  | The A4 command fails: the mirror clone's `remote.origin.mirror=true` forbids refspecs                  | Reproduced. The push uses `-c remote.origin.mirror=false`, and the agent rehearses the exact command against a disposable copy (stale lease rejects an update and a deletion)      |
+| T2  | A commit landing after the re-plan check can leave the infra run green with its frontend undeployed    | A superseded **chained** deploy fails and asks for a re-plan. A release is complete only when every changed component is deployed. I4 case 2 tests a commit landing during execute |
+| T3  | An older infra run can reverse a newer infra release; the re-plan check looked at component paths only | The re-plan check always uses the `infra` paths, which include infra, frontend and backend inputs, and it repeats on every re-run                                                  |
+| T4  | Pointers in commit and annotated tag messages that have no new ID survive the rewrite                  | Discovery and verification include both message types, and `--replace-message` replaces unmapped IDs (orphaned, PR-head)                                                           |
+
 ## History findings (read-only scan, 2026-12-02; rerun at A1)
 
 Values are deliberately not reproduced. The commands in A1 print locations only.
@@ -442,10 +453,19 @@ owner decides on it before G2.
      private operator folder: A5 needs it.
   4. The operator appends it (`cat pointers.txt >> replacements.txt`). The agent still never opens
      `replacements.txt`.
+  5. **Messages** (third review, finding 4). Scan commit messages
+     (`git log --branches --tags --format=%B`) and annotated tag messages
+     (`git for-each-ref refs/tags --format='%(contents)'`) with the same pattern. `filter-repo`
+     remaps old IDs of changed commits in messages to their new IDs on its own. It can't remap an
+     ID that has no new commit, such as an orphaned commit or a PR head that isn't on any
+     published ref. So write `<scratch>/purge/message-pointers.txt` with the same `regex:` lines,
+     but only for IDs that aren't in the rehearsal's commit map (orphaned, PR-head, and any other
+     unmapped ID found in a message).
 - [ ] **Step 3:** In the mirror run
-      `git filter-repo --sensitive-data-removal --replace-text ../replacements.txt --invert-paths --path .pnpm-store/`.
-      Save the full output to `<scratch>/purge/filter-repo.log`. `filter-repo` also rewrites
-      abbreviated commit IDs in commit messages on its own.
+      `git filter-repo --sensitive-data-removal --replace-text ../replacements.txt --replace-message ../message-pointers.txt --invert-paths --path .pnpm-store/`.
+      Save the full output to `<scratch>/purge/filter-repo.log`. `--replace-message` applies to
+      commit and annotated tag messages. Mapped IDs in messages are rewritten to their new IDs by
+      `filter-repo`'s own remapping.
 - [ ] **Step 4: Record the Support inputs** (needed only if the owner later chooses Support): - the `NOTE: First Changed Commit(s)` line from `filter-repo.log`; - `grep -c '^refs/pull/.*/head$' filter-repo/changed-refs` (inside the mirror's git dir), and
       the list without `-c`; - any `NOTE: There were LFS Objects Orphaned` line (none expected).
       If the PR count is higher than A1 Step 6's PR refs, discard the mirror and stop.
@@ -453,9 +473,11 @@ owner decides on it before G2.
       (`gitleaks git --log-opts="--all" --redact --no-banner -f json -r <scratch>/purge/gitleaks.json <scratch>/purge/repo.git`).
       Expected: no finding other than the beacon-token fingerprint. Then the masked greps:
       zero `@gmail.com` and zero `@iwamototech.ca` hits on `git grep -I -e … $(git rev-list --all)`,
-      and no `.pnpm-store` path in `git log --all --name-only`. Then the pointer scan over every
-      ref to be published (`git rev-list --branches --tags`, which also covers commit messages via
-      `git log --branches --tags --format=%B`): zero hits for every ID in Step 2b's list.
+      and no `.pnpm-store` path in `git log --all --name-only`. Then the pointer scan over everything
+      to be published: blobs of `git rev-list --branches --tags`, commit messages
+      (`git log --branches --tags --format=%B`) and annotated tag messages
+      (`git for-each-ref refs/tags --format='%(contents)'`). Expected: zero hits for every ID in
+      Step 2b's list and for every old ID in the commit map, abbreviated or full.
 - [ ] **Step 6: Prove only the intended strings changed.** For every old → new pair in
       `filter-repo/commit-map` where the IDs differ, compare the trees:
       `git diff --name-status <old> <new>` in a scratch clone that has both (fetch the old mirror
@@ -503,7 +525,13 @@ typed as `APPROVE G1`.
 
     A branch or tag in the mirror that isn't in `remote-before.txt` means stop.
 
-  - `git -C <scratch>/purge/repo.git push --atomic --porcelain origin $(cat <scratch>/purge/push-args.txt)`.
+  - `git -C <scratch>/purge/repo.git -c remote.origin.mirror=false push --atomic --porcelain origin $(cat <scratch>/purge/push-args.txt)`.
+    The override matters. `git clone --mirror` sets `remote.origin.mirror=true`, and
+    `filter-repo` keeps it. Without the override, git fails with
+    `fatal: --mirror can't be combined with refspecs` (third review, finding 1; reproduced
+    2026-12-05). The agent also rehearses the exact command, override included, against a
+    disposable bare copy of `remote-before.txt`'s state, and checks two things: a stale lease
+    rejects both an update and a deletion, and the correct leases succeed.
   - Expected: every line is `+` (forced), `-` (deleted) or `=` (unchanged), and the command ends in
     `Done`. Any `stale info` means the remote moved; the atomic push changed nothing. Stop and go
     back to A3 Step 0. `protected branch hook declined` means a protection is still active: lift
@@ -1187,20 +1215,26 @@ executed. Task G4 removes them.
 **Interfaces:**
 
 - `COMPONENT_PATHS`: `frontend` = `frontend/`, `packages/shared/`, `pnpm-lock.yaml`;
-  `backend` = `backend/`, `packages/shared/`, `pnpm-lock.yaml` (the CD `push` paths).
+  `backend` = `backend/`, `packages/shared/`, `pnpm-lock.yaml` (the CD `push` paths);
+  `infra` = `infra/` except `infra/bootstrap/`, plus the frontend and backend paths. The infra
+  template embeds the routes, CSP hashes and Lambda code from those builds (Decision 6), so a
+  later frontend or backend commit also makes an infra change set stale (third review, finding 3).
 - `supersededBy({ sha, component, git }): string | null` runs `git fetch --no-tags origin main`
   and `git log --format=%H <sha>..origin/main -- <paths>`, and returns the newest SHA or `null`.
 - CLI `node scripts/cd-freshness.mjs <sha> <frontend|backend>` appends `superseded=<sha>|` to
   `$GITHUB_OUTPUT` and, when superseded, writes "Superseded by `<sha>`: its own cd-<component> run
   deploys it; re-run that run if it was cancelled or failed" to `$GITHUB_STEP_SUMMARY`. If git
   fails, it exits 1 (it never deploys on an unknown answer).
-- CLI `node scripts/cd-freshness.mjs --refuse <sha> <component>` (I4's re-plan check) exits 1 when
-  superseded, with "Superseded by `<sha>`: re-plan from main (`gh workflow run cd-infra.yml --ref main`)".
+- CLI `node scripts/cd-freshness.mjs --refuse <sha> <component>` exits 1 when superseded, with
+  "Superseded by `<sha>`: re-plan from main (`gh workflow run cd-infra.yml --ref main`)". It is
+  used by I4's re-plan check (`infra`) and by a deploy job that `cd-infra` called (G3's
+  `chained` input).
 
 - [ ] **Step 1: Failing tests:** a later commit under the component's paths supersedes, and a later
       commit elsewhere (`docs/`, `infra/`) doesn't. The same commit doesn't. A shared-package change
-      supersedes both components. A git failure exits 1. `--refuse` exits 1 when superseded and 0
-      otherwise.
+      supersedes both components. A later `frontend/` or `backend/` commit supersedes `infra`, and an
+      `infra/bootstrap/` commit doesn't. A git failure exits 1. `--refuse` exits 1 when superseded
+      and 0 otherwise.
 - [ ] **Steps 2–4:** Fail, implement, pass. Commit `feat(cd): skip deploys that a later commit supersedes`.
 
 ### Task G3: `cd-frontend.yml`
@@ -1228,6 +1262,13 @@ executed. Task G4 removes them.
     stay outside the group.
   - The deploy job checks out with `fetch-depth: 0` and runs `node scripts/cd-freshness.mjs "$GITHUB_SHA" <component>`
     as its first step after checkout. Every later step has `if: steps.fresh.outputs.superseded == ''`.
+  - `workflow_call` has a boolean input `chained` (default false), which `cd-infra` sets to true.
+    When `chained`, the freshness step runs with `--refuse` instead (third review, finding 2). A
+    superseded chained deploy **fails** and asks for a re-plan. It doesn't skip, because the newer
+    commit's own direct run may be unable to deploy without an infra release (for example, a new
+    prerendered route that the live rewrite function lacks). A skipped chain would leave the infra
+    run green with its frontend never deployed. A superseded **direct** deploy still skips: the
+    newer commit's run owns that deploy.
   - When called (`workflow_call`), the workflow's jobs declare their own job-level `permissions`,
     and only the deploy job has `id-token: write`.
   - Artifacts use `retention-days: 1` (Decision 7), and the deploy job checks `sha256sum -c` before
@@ -1513,15 +1554,21 @@ never check-only output`, `the analytics token reaches production builds only` a
     on their own run. (This replaces the earlier `gh run list` check, which had a
     check-then-write race.)
   - `execute`, before verify and `execute-change-set`, runs the **re-plan check** (re-review
-    finding 3). It checks out with `fetch-depth: 0`. When `lambda-changed`, it runs
-    `node scripts/cd-freshness.mjs --refuse "$GITHUB_SHA" backend`, and when `site-edge-changed`,
-    the same for `frontend`. If a later commit touched that component, it refuses with
-    "Superseded by `<sha>`: re-plan from main (`gh workflow run cd-infra.yml --ref main`)" and
-    executes nothing.
+    finding 3; third review, finding 3). It checks out with `fetch-depth: 0` and always runs
+    `node scripts/cd-freshness.mjs --refuse "$GITHUB_SHA" infra`. The `infra` paths include the
+    frontend and backend paths (G2b), so this covers three cases:
+    - an older infra run that would reverse a newer infra release;
+    - a chained component with a newer commit;
+    - a newer build whose routes or CSP hashes the older template would undo.
+
+    If any later commit touched those paths, it refuses with "Superseded by `<sha>`: re-plan from
+    main (`gh workflow run cd-infra.yml --ref main`)" and executes nothing. The check is a step of
+    `execute`, so a re-run fetches `main` again and repeats it.
+
   - `backend`: `needs: [plan, execute]`, `if: needs.plan.outputs.lambda-changed == 'true'`,
-    `uses: ./.github/workflows/cd-backend.yml`, caller `permissions: { contents: read, id-token: write }`.
+    `uses: ./.github/workflows/cd-backend.yml` with `chained: true`, caller `permissions: { contents: read, id-token: write }`.
   - `frontend` (Decision 4): `needs: [plan, execute]`, `if: needs.plan.outputs.site-edge-changed == 'true'`,
-    `uses: ./.github/workflows/cd-frontend.yml`, the same caller `permissions`.
+    `uses: ./.github/workflows/cd-frontend.yml` with `chained: true`, the same caller `permissions`.
     (Review finding 3: the `needs` context holds only direct dependencies, so `needs: execute` alone
     would make `needs.plan.outputs` empty and both jobs would always skip. A reusable workflow's
     jobs can't have more permissions than the caller job grants, so the caller grants
@@ -1543,6 +1590,14 @@ never check-only output`, `the analytics token reaches production builds only` a
    Without the freeze it refuses and executes nothing.
 4. After the job (and any chained `cd-backend`/`cd-frontend`) finishes, the owner reopens
    (`FreezeAssets=false`, toolkit review flow).
+5. **The release is complete only when every component it changed is deployed** (third review,
+   finding 2). The `cd-infra` run is green only if `execute` and every chained job it triggered
+   succeeded. A chained job that a later commit superseded fails rather than skips. If it fails,
+   the owner reopens (a re-plan has to publish assets), dispatches
+   `gh workflow run cd-infra.yml --ref main` and follows steps 1–4 again. If that re-plan reports
+   `has-changes=false`, the release is complete once the newest commit's `cd-frontend` and
+   `cd-backend` runs are green. Until then the site runs in the Decision 4 window (new edge,
+   previous pages or function version).
 
 While frozen, no other prepare (pipeline or operator) can publish assets. `cd-infra`'s concurrency
 group keeps pipeline runs serial. Frontend and backend CD don't use the asset bucket and are
@@ -1550,8 +1605,9 @@ unaffected.
 
 **Which commit may be promoted (review finding 4):**
 
-- Infra runs execute in push order (`cd-infra` concurrency), each against its own reviewed
-  change set.
+- **Only the newest infra inputs execute.** Concurrency doesn't guarantee push order, so
+  `execute` refuses whenever a later commit touched the infra, frontend or backend paths, and
+  asks for a re-plan from `main` (third review, finding 3).
 - **One production writer at a time.** `execute` and both deploy jobs share the `prod-write` group
   with `queue: max`, so CloudFormation and backend CD never update the contact function at once.
   The backend deploy also refuses while `PortfolioStack` is `*_IN_PROGRESS` (H2), which covers
@@ -1564,13 +1620,14 @@ unaffected.
   old settings while A reports success. So when A would chain a component and a later commit
   touched it, `execute` refuses and asks for a re-plan from `main`. The new run builds infra and
   the component from the same newer commit.
-- **After execute: a skip is safe.** A frontend or backend deploy job, direct or chained, still
-  deploys its commit only if no later commit touched its paths (G2b). Otherwise it ends
-  successfully with "Superseded by `<sha>`". Kept because queue order can differ from push order.
-  A commit that lands after `execute` passed its re-plan check deploys through its own run, after
-  A's stack update. Its backend version is therefore published from the updated `$LATEST`, and
-  its frontend build contains A's changes. If that run was cancelled or failed, the summary says
-  to re-run it.
+- **After execute: a superseded chain fails, and a superseded direct deploy skips** (third
+  review, finding 2). Suppose commit C lands while A executes. A's chained job then refuses and
+  the run fails with the re-plan instruction, because C's own run may be unable to deploy without
+  infra (for example, a new prerendered route the live rewrite function lacks), and re-running it
+  would fail the same way. The re-plan from `main` builds infra and the components from C
+  together. A superseded **direct** deploy still ends successfully with "Superseded by `<sha>`":
+  the newer commit's run owns that deploy, and if that run can't deploy without infra, its own
+  coverage or route guard says to dispatch `cd-infra`.
 - Every production write still needs the owner's `prod` approval.
 
 **Accepted window (Decision 4):** under `enforce`, between the execute and the chained frontend
@@ -1599,8 +1656,21 @@ blocked until hydration. Pages still render. No transitional retained-hash list.
      the smoke test passes, `live` moves, and one form submission yields one email. The chained
      `frontend` deploys A′'s build, and `csp-coverage` against the live headers passes. Then
      reopen.
-   - Revert A with commit R, and release it through the same sequence, with no concurrent commit.
-     The chains deploy R's build, and `live`'s `Description` returns to the previous value.
+   - **Revert, with a commit landing during execute** (third review, finding 2). Revert A with
+     commit R, and start the same sequence. After approving R's `execute` with the freeze on, and
+     while CloudFormation is still updating (the distribution update takes minutes), merge C, a
+     frontend-only code comment. Expected:
+     - R's chained `backend` deploys, since C didn't touch the backend, and `live`'s
+       `Description` returns to the previous value.
+     - R's chained `frontend` fails with "Superseded by `<C>`: re-plan from main", and the
+       `cd-infra` run is **red**, not green.
+     - C's direct `cd-frontend` deploys C once approved.
+     - Reopen, then `gh workflow run cd-infra.yml --ref main`. Expected: `has-changes=false` (C is
+       comment-only), so by owner-sequence step 5 the release is complete because C's
+       `cd-frontend` is green. Record both run IDs.
+   - The case where C can't deploy directly (a new route) is covered by G2's
+     `refuses to deploy a route the live viewer function does not know` test and by the re-plan
+     path. It isn't staged live, to avoid publishing a test page.
 3. **Guard.** Dispatch a branch with a deliberate removal. Expected: the plan stops with the guard
    message, and nothing executes.
 
