@@ -122,6 +122,17 @@ The atomic push and the failing superseded chain were confirmed. Three more find
 | F2  | A3's scan rejected the unchanged commit IDs that Step 7 keeps on purpose                          | The scan covers only commit-map rows that changed or were removed, plus the orphaned and PR-head pointers                                                                                                                                                                                                |
 | F3  | The freshness paths left out shared root build inputs                                             | `SHARED_PATHS` (C1's shared inputs, minus the CI-only files) are in both components' freshness paths and CD `push` paths, with an equality test and a root-only test                                                                                                                                     |
 
+### Fifth review, of `a6003a2` (2026-12-05)
+
+The unchanged-SHA scan and the shared build inputs were confirmed. Two findings and two gaps remained, all addressed:
+
+| #   | Finding                                                                                            | Resolution                                                                                                                                                                                                                                  |
+| --- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| V1  | The plan role would read the function configuration, whose environment holds the private addresses | I1b no longer compares configuration. Backend drift is the function resource's CloudFormation `LastUpdatedTimestamp` against the publish time recorded on the alias. A test forbids any plan or execute role from reading the configuration |
+| V2  | Same commit, different build inputs: the commit-only record could pass with the wrong build live   | The record carries `treeDigest` of the deployed build, and the release build outputs the expected digest. Same commit with a different digest is pending. Tested with two fixture builds, plus a determinism check                          |
+| V3  | `ChangeSetId` is optional, so the stack's provenance could stay unknown                            | No stack commit at all. The reference is the run's own commit, trusted only after a successful execute or an empty change set. The frontend edge is checked against the live CSP and routes. Both jobs fetch full history                   |
+| V4  | `complete` could pass after a required execute failed                                              | `complete` first fails when the plan had changes and `execute` didn't succeed                                                                                                                                                               |
+
 ## History findings (read-only scan, 2026-12-02; rerun at A1)
 
 Values are deliberately not reproduced. The commands in A1 print locations only.
@@ -262,6 +273,10 @@ gitleaks may still report it. A1 and A3 record it by fingerprint, not value, as 
   on 2026-12-04: `test:tools` 124, infra 107, frontend 148, backend 22. The tests occasionally time
   out under parallel load; rerun once before calling anything a failure.
 - `infra/test/flag-decisions.ts` stays unchanged.
+- Changing a frontend build variable (`VITE_SITE_URL`, `VITE_CF_ANALYTICS_TOKEN`) triggers no
+  workflow. After changing one, dispatch `gh workflow run cd-infra.yml --ref main`. The build may
+  change the CSP, and I1b's same-commit digest rule keeps the frontend pending until the new
+  build is live (fifth review, finding 2).
 
 ### Ordering
 
@@ -1024,9 +1039,16 @@ action (`docker://`) isn't updated by Dependabot; don't add one.
     `function:${AppStackName}-ContactFunction*` and `function:${AppStackName}-ContactFunction*:*`.
     `cloudformation:DescribeStacks` on `stackArn`.
   - Infra plan: `sts:AssumeRole` on `roleArn(prepareRole)`, plus read-only access for I1b's
-    deployment state: `cloudformation:DescribeStacks` on `stackArn`, `lambda:GetFunctionConfiguration`
-    and `lambda:GetAlias` on the contact function patterns, and `s3:GetObject` on
-    `site('/_release/*')`. Infra execute: `sts:AssumeRole` on
+    deployment state: `cloudformation:DescribeStacks` and `cloudformation:DescribeStackResource`
+    on `stackArn`, `lambda:GetAlias` on the contact function patterns (its response holds the
+    version, description and revision only), `cloudfront:GetFunction` on the spa-rewrite function,
+    and `s3:GetObject` on `site('/_release/*')`.
+  - **No GitHub role except `gh-backend` may read the function configuration** (fifth review,
+    finding 1). `GetFunctionConfiguration`, `GetFunction` and `ListVersionsByFunction` return
+    the `Environment` block, which holds the owner and sender addresses, and `--query` filters only
+    after the runner has the response. Test: `no plan or execute role can read the contact
+function configuration`. (`gh-backend` already has these actions for its deploy. Its job is
+    behind the `prod` reviewer, and its scripts never print a configuration response.) Infra execute: `sts:AssumeRole` on
     `roleArn(executeRole)`.
   - `PrepareRole` trust principal `AWS` becomes `[PrepareOperatorArn, Fn::If GitHubDeploy GetAtt GitHubInfraPlanRole.Arn / AWS::NoValue]`,
     and the same for `ExecuteRole` with `GitHubInfraExecuteRole`. The statement keeps
@@ -1217,9 +1239,12 @@ executed. Task G4 removes them.
     `--cache-control public, max-age=0, must-revalidate` and no `--delete`,
     `cloudfront create-invalidation --paths /*`, `cloudfront wait invalidation-completed`, and
     finally `s3 sync <dist>/static s3://b/static/ --delete`, then
-    `s3 cp - s3://b/_release/frontend.json --cache-control no-store` with `{"commit": "<sha>"}`.
-    The release record is written last, so it names a commit only once that build is fully live
-    (fourth review, finding 1). The commit is public anyway once the repo is.
+    `s3 cp - s3://b/_release/frontend.json --cache-control no-store` with
+    `{"commit", "digest", "inlineScriptHashes", "scriptOrigins", "routes"}`. `digest` is
+    `treeDigest(distDir)` (I1b); the others come from the same functions as the CSP and route
+    guards. The release record is written last, so it describes a build only once that build is
+    fully live (fourth review, finding 1). None of it is private: commit, hashes, origins and
+    routes are all public in the site or the repo.
   - `it('writes no release record when any earlier step fails')`.
   - `it('never deletes at the bucket root or under assets/')`: no call has `--delete` with a
     destination other than `s3://b/static/`, and every root sync excludes `assets/*`.
@@ -1423,19 +1448,23 @@ fixture.
   describe-stacks (`ContactFunctionName`; it throws "PortfolioStack is updating; re-run after the
   infra release" while `StackStatus` ends in `_IN_PROGRESS`, review finding 4), `get-alias live`, `update-function-code --zip-file fileb://… --publish`,
   `wait function-updated`, `invoke --qualifier <version> --cli-binary-format raw-in-base64-out`,
-  `assertSmoke`, and `update-alias --function-version <version> --description "commit <sha>"`
-  (`<sha>` from `GITHUB_SHA`). The alias description is the backend's release record (fourth
-  review, finding 1). It goes on the alias, not on the version, because the version's
-  `Description` is inherited from the function configuration and must stay comparable with
-  `$LATEST`. It prints
+  `assertSmoke`, and `update-alias --function-version <version> --description "commit <sha> published <iso-time>"`
+  (`<sha>` from `GITHUB_SHA`, and `<iso-time>` taken just before `update-function-code --publish`).
+  The alias description is the backend's release record (fourth review, finding 1). I1b reads it
+  with `GetAlias`, which returns no configuration. It prints
   `Rollback: node scripts/backend-deploy.mjs rollback <previous>`.
 - `rollback({ version, stack, aws })` runs `update-alias` to that version.
 - CLI: `node scripts/backend-deploy.mjs deploy <zip>` and `node scripts/backend-deploy.mjs rollback <version>`.
 
 - [ ] **Step 1: Failing tests:**
-  - `it('records the commit on the alias')`: `update-alias` carries `--description commit <sha>`,
+  - `it('records the commit on the alias')`: `update-alias` carries `--description commit <sha> published <time>`,
+    with a time no later than the `update-function-code` call,
     and `rollback` sets `--description "rollback to <version>"`. That has no commit, so I1b reports
     the backend as pending until a forward deploy. A rollback is a deliberate incomplete state.
+  - `it('never prints a configuration response')`: `update-function-code` and `get-alias` responses
+    are captured and parsed for `Version` and `FunctionVersion` only. A stubbed response whose
+    `Environment` holds a marker value never reaches stdout, stderr or the step summary (spy on
+    all three). The same responses carry the owner and sender addresses (fifth review, finding 1).
   - `it('smoke-tests the new version before moving live')`: the order of calls, with `invoke`
     carrying `--qualifier 7` before `update-alias … 7`.
   - `it('leaves live untouched when the smoke test fails')`: a stubbed invoke returning 502 throws,
@@ -1519,38 +1548,77 @@ template, ARNs and values elided)
 - [ ] **Steps 2–4:** Fail, implement, pass.
 - [ ] **Step 5:** Commit `feat(release): guard change sets and allow prepare from the infra pipeline`.
 
-### Task I1b: deployment state (fourth review, finding 1)
+### Task I1b: deployment state (fourth review, finding 1; fifth review)
 
-**Files:** `scripts/deploy-state.mjs` (built-ins only) and `scripts/deploy-state.test.mjs`
-(inject `aws` and `git`)
+The state is derived from non-sensitive records and live, public facts. It never reads the
+function configuration (fifth review, finding 1) and never depends on `Stacks[].ChangeSetId`,
+which AWS documents as optional (fifth review, gap 1). The reference point is the run's own commit
+`R` (`GITHUB_SHA`). `complete` only trusts that reference after `execute` succeeded, or when
+there was nothing to execute (fifth review, gap 2). So "the stack is at `R`'s template" holds
+whenever the check matters.
+
+**Files:** `scripts/deploy-state.mjs` and `scripts/build-digest.mjs` (built-ins only), with
+`scripts/deploy-state.test.mjs` and `scripts/build-digest.test.mjs` (inject `aws`, `git` and
+`fetch`)
 
 **Interfaces:**
 
-- `stackCommit(describeStacks): string | null` reads the last executed change set's name from
-  `Stacks[0].ChangeSetId` (`portfolio-<sha12>-<run>-…`, as `prepare-release.mjs` names it for
-  operator and pipeline releases alike) and resolves the 12 hex with `git rev-parse`.
-- `pendingDeploys({ aws, git, stack }): { frontend: boolean, backend: boolean, reasons: string[] }`.
-  Here `S` is `stackCommit`.
-  - **backend** is pending when the `live` alias description has no `commit <sha>`; or
-    `git log <live>..<S> -- <G2b backend paths>` is non-empty (the stack holds backend changes that
-    `live` lacks); or `live`'s configuration differs from `$LATEST`'s
-    (`get-function-configuration` with and without `--qualifier live`). The config comparison
-    covers `Environment`, `MemorySize`, `Timeout`, `Role`, `Runtime`, `Handler`,
-    `Architectures`, `Layers`, `LoggingConfig` and `Description`; code fields and IDs are
-    excluded. This catches an infra-only configuration change that `live` never received.
-  - **frontend** is pending when `_release/frontend.json` is missing, or
-    `git log <recorded>..<S> -- <G2b frontend paths>` is non-empty.
-  - An unknown stack commit, or a recorded commit that isn't on `main` (`git merge-base --is-ancestor`
-    fails), makes that component pending with the reason. It never passes on an unknown answer.
-- CLI: `node scripts/deploy-state.mjs [--require-none]` appends `backend-pending` and
-  `frontend-pending` to `$GITHUB_OUTPUT` and the reasons to `$GITHUB_STEP_SUMMARY`. With
-  `--require-none` it exits 1 when either is pending.
+- `treeDigest(dir): string` is the SHA-256 over the sorted `<relative path>\0<sha256 of content>\n`
+  lines of every file under `dir`. `release-build.yml` outputs `frontend-digest` =
+  `treeDigest(frontend/dist)` of the build it packaged. G2's deploy writes the same function's
+  result into the release record.
+- `pendingDeploys({ aws, git, fetch, ref, expectedFrontendDigest }): { frontend, backend, reasons }`:
+  - **frontend** is pending when any of these holds:
+    1. `_release/frontend.json` is missing;
+    2. **incompatible edge:** the live CSP (`fetch` the headers of `/about`, then `cspFromHeaders`)
+       doesn't cover the record's `inlineScriptHashes` and `scriptOrigins`, or the live rewrite
+       function's routes (`cloudfront get-function --stage LIVE`, `deployedRoutes`) don't include
+       the record's `routes`;
+    3. **older content:** the recorded commit is an ancestor of `R`, and
+       `git log <recorded>..R -- <G2b frontend paths>` is non-empty;
+    4. **same commit, different build** (fifth review, finding 2): the recorded commit equals
+       `R` and the recorded `digest` differs from `expectedFrontendDigest`. For example,
+       `VITE_CF_ANALYTICS_TOKEN` changed between the two builds;
+    5. the recorded commit isn't on `main`.
 
-- [ ] **Step 1: Failing tests:** each pending reason on its own (missing record, newer component
-      commit in the stack, configuration drift, unknown stack commit, record not on `main`). A
-      live commit newer than the stack commit isn't pending. A stack commit with only `infra/`
-      changes since the live commit, and no configuration drift, isn't pending.
-- [ ] **Steps 2–4:** Fail, implement, pass. Commit `feat(release): derive pending deploys from the live state`.
+    A recorded commit that is a descendant of `R` is checked by rule 2 only.
+
+  - **backend** is pending when any of these holds:
+    1. the `live` alias description has no `commit <sha> published <time>`;
+    2. the recorded commit is an ancestor of `R`, and `git log <recorded>..R -- <G2b backend paths>`
+       is non-empty;
+    3. **configuration or code changed after the live version was published:**
+       `describe-stack-resource --logical-resource-id <contact function>` reports a
+       `LastUpdatedTimestamp` later than the recorded publish time. The version is a snapshot of
+       `$LATEST` at publish time, so a later CloudFormation update to the function never reached
+       `live`. This replaces the configuration comparison, and reads only a timestamp;
+    4. the recorded commit isn't on `main`.
+  - Unknown answers (an API error, an unparsable record) make the component pending. The check
+    never passes on an unknown answer.
+- CLI: `node scripts/deploy-state.mjs <ref> <expected-frontend-digest> [--require-none]` appends
+  `backend-pending` and `frontend-pending` to `$GITHUB_OUTPUT` and the reasons to
+  `$GITHUB_STEP_SUMMARY`. With `--require-none`, it exits 1 when either is pending. It prints no
+  AWS response body.
+- Both jobs that run it check out with `fetch-depth: 0`, so the ancestry checks have the history
+  (fifth review, gap 1).
+
+- [ ] **Step 1: Failing tests:**
+  - `treeDigest` is equal for the same tree in any file order, and differs on one changed byte or
+    one renamed file.
+  - Each pending reason on its own, for both components. A recorded commit newer than `R` with a
+    compatible edge isn't pending. Only `infra/` commits since the recorded commit, with no later
+    function update, aren't pending.
+  - `it('two builds of one commit with different inputs')`: the record's commit equals `R`, and
+    the digests of two fixture dists that differ only in an analytics token attribute differ.
+    Frontend is pending, and becomes not pending once the record carries the expected digest.
+  - `it('never reads the function configuration')`: the injected `aws` throws on
+    `get-function-configuration`, `get-function` and `list-versions-by-function`, and every test
+    still passes.
+- [ ] **Step 2 (agent, no credentials): determinism.** Build `@portfolio/frontend` twice from a
+      clean checkout with the same env, and compare `treeDigest`. They must be equal, or rule 4
+      would fire on every run. If they differ, find the varying file with `diff -r` and **stop**:
+      the owner decides between making that output deterministic and narrowing the digest.
+- [ ] **Steps 3–5:** Fail, implement, pass. Commit `feat(release): derive pending deploys from public records and the live edge`.
 
 ### Task I2: removed (Decision 14)
 
@@ -1577,7 +1645,7 @@ The pipeline keeps the asset freeze, so there is no unfrozen verification mode.
   validate settings, `pnpm install --frozen-lockfile`, `pnpm check`, `pnpm synth`,
   `node scripts/csp-coverage.mjs frontend/dist infra/cdk.out`, then
   `node scripts/release-assembly.mjs create infra/cdk.out release` and upload; outputs
-  `artifact-name` and `assembly-sha256`). There's no `origin-stage` input (#13).
+  `artifact-name`, `assembly-sha256` and `frontend-digest` (I1b's `treeDigest` of `frontend/dist`)). There's no `origin-stage` input (#13).
 - Modify: `.github/workflows/deploy.yml` (the `build` job becomes `uses: ./.github/workflows/release-build.yml`
   with `retention-days: 7`)
 - Create: `.github/workflows/cd-infra.yml`
@@ -1601,8 +1669,8 @@ never check-only output`, `the analytics token reaches production builds only` a
   - Jobs are `build` (`uses: ./.github/workflows/release-build.yml` with `target: production`,
     `expire-messages: true`, `retention-days: 1`), `plan`, `execute`, `backend` and `frontend`.
   - `plan`: `environment: prod-plan`, role `gh-infra-plan`. With that role, before chaining, it
-    runs `node scripts/deploy-state.mjs` (I1b), which outputs `backend-pending` and
-    `frontend-pending`. Then a second
+    runs `node scripts/deploy-state.mjs "$GITHUB_SHA" "${{ needs.build.outputs.frontend-digest }}"`
+    (I1b; checkout with `fetch-depth: 0`), which outputs `backend-pending` and `frontend-pending`. Then a second
     `configure-aws-credentials` step with `role-chaining: true`, `role-skip-session-tagging: true`
     and `role-to-assume …role/portfolio-portfolio-prepare-us-east-1`. It runs
     `node scripts/fetch-cdk-cli.mjs` and `node scripts/prepare-release.mjs` with
@@ -1648,11 +1716,19 @@ never check-only output`, `the analytics token reaches production builds only` a
     would make `needs.plan.outputs` empty and both jobs would always skip. A reusable workflow's
     jobs can't have more permissions than the caller job grants, so the caller grants
     `id-token: write`, and the called workflow's own job-level `permissions` narrow it again.)
-  - `complete`: `needs: [plan, execute, backend, frontend]`, `if: always() && needs.plan.result == 'success'`,
-    `environment: prod-plan`, role `gh-infra-plan`, runs `node scripts/deploy-state.mjs --require-none`.
-    It fails while either component is pending, with "Pending: <components>. Dispatch
-    `gh workflow run cd-infra.yml --ref main`; it deploys pending components even with an empty
-    change set." The run is green only when this job is.
+  - `complete`: `needs: [build, plan, execute, backend, frontend]`, `if: always() && needs.plan.result == 'success'`,
+    `environment: prod-plan`, role `gh-infra-plan`, checkout with `fetch-depth: 0`. Two steps:
+    1. **Execution happened when it had to** (fifth review, gap 2): if
+       `needs.plan.outputs.has-changes == 'true'` and `needs.execute.result != 'success'`, fail
+       with "The change set wasn't executed (`<result>`); the stack isn't at this commit. Re-plan
+       from main." Otherwise the old stack could be healthy and the live state clean while the
+       release never happened.
+    2. **Nothing is pending:** `node scripts/deploy-state.mjs "$GITHUB_SHA" "${{ needs.build.outputs.frontend-digest }}" --require-none`.
+       It fails with "Pending: <components>. Dispatch `gh workflow run cd-infra.yml --ref main`;
+       it deploys pending components even with an empty change set."
+
+    The run is green only when this job is.
+
   - A generic test over **every** workflow: each `needs.<job>` referenced in a job's `if:`, `with:`
     or `env:` names a job in that job's own `needs` list.
   - Concurrency group `cd-infra`.
@@ -1671,7 +1747,8 @@ never check-only output`, `the analytics token reaches production builds only` a
 4. After the job (and any chained `cd-backend`/`cd-frontend`) finishes, the owner reopens
    (`FreezeAssets=false`, toolkit review flow).
 5. **The release is complete only when the `complete` job is green** (third review, finding 2;
-   fourth review, finding 1). That job reads the live state (I1b), not run results: a green
+   fourth review, finding 1; fifth review). It requires a successful execute whenever there were
+   changes, then reads the live state (I1b), not run results: a green
    superseded run may have deployed nothing, and a green earlier run may have published before
    the stack update. If it's red, the owner reopens (a re-plan has to publish assets), dispatches
    `gh workflow run cd-infra.yml --ref main` and follows steps 1–4 again. With an empty change
@@ -1744,9 +1821,10 @@ blocked until hydration. Pages still render. No transitional retained-hash list.
      - R's chained `frontend` fails with "Superseded by `<C>`: re-plan from main", and the
        `cd-infra` run is **red**, not green.
      - C's direct `cd-frontend` deploys C once approved.
-     - R's `complete` job fails with "Pending: backend", because `live`'s `Description` still
-       differs from `$LATEST`'s. The frontend isn't pending, because C's release record is newer
-       than R.
+     - R's `complete` job fails with "Pending: backend": the contact function's
+       `LastUpdatedTimestamp` (R's update to `Description`) is later than `live`'s recorded
+       publish time. The frontend isn't pending: C's record is a descendant of R, and its edge
+       inputs are covered by the live CSP and routes.
      - Reopen, then `gh workflow run cd-infra.yml --ref main`. Expected: `has-changes=false` (C is
        comment-only), so `execute` is skipped. `backend-pending=true`, so the chained `backend`
        still runs. Approve it: `live`'s `Description` returns to the previous value. `frontend` is
