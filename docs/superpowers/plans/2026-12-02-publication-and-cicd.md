@@ -7,16 +7,18 @@ the single credential-free CI job with path-filtered CI plus per-component CD (#
 Dependabot (#15) and guarded by a Lighthouse budget (#21). It also lays the Terraform foundation for
 the Cloudflare reverse proxy (#22, Part K) without starting #22 itself.
 
-**Architecture:** Publication uses a **new repository** that receives a filtered copy of `main`. The
-current repository, with its orphaned commits, pull-request refs and run logs, stays private and
-archived. After publication, a `main` ruleset requires one always-reported `CI result` check. A
+**Architecture:** Publication rewrites this repository's history in place (`git filter-repo
+--sensitive-data-removal`, force-pushed as a mirror). The read-only PR refs and commits GitHub serves
+by SHA keep the old content; the owner decides on that residual exposure before the repo goes
+public. After publication, a `main` ruleset requires one always-reported `CI result` check. A
 `changes` job computes which components a pull request touches, and component jobs run only for
 those. CD adds three workflows. Each builds in a job without AWS access and hands a hashed artifact
 to a deploy job. That job runs in a protected environment and assumes one GitHub OIDC role. The
 toolkit creates the role, and the role trusts exactly that environment and workflow file. The
 frontend syncs S3 and invalidates CloudFront. The backend publishes a Lambda version, smoke-tests it
 and moves the `live` alias that CloudFront's origin uses. Infra prepares a change set, runs a guard,
-and executes it after a `prod` reviewer approves; it then chains the frontend and backend
+and executes it after a `prod` reviewer approves and the owner has frozen the toolkit's asset
+bucket (the same freeze as operator releases); it then chains the frontend and backend
 pipelines when the change set touched the CSP, the routes or the Lambda function. The frontend
 pipeline refuses to upload a build that the live CSP doesn't cover. A Terraform component manages
 Cloudflare from state in a toolkit-owned S3 bucket: plans run on `main` and apply after review.
@@ -139,8 +141,11 @@ gitleaks may still report it. A1 and A3 record it by fingerprint, not value, as 
   private `OWNER_EMAIL`/`SENDER_EMAIL`. Infra CD needs a pipeline mode that reuses the previous
   parameter values (CDK `--previous-parameters`, default true) so GitHub never holds them.
 - `PORTFOLIO_REPOSITORY` defaults to `19CWI/my-portfolio` (`scripts/prepare-release.mjs:50`, and
-  the comment at `.env.example:59`). `verifyRelease` checks it. Q4 keeps that name for the new repo;
-  any other name needs this default changed.
+  the comment at `.env.example:59`). `verifyRelease` checks it. The repo keeps its name (Decision 13), so
+  nothing changes.
+- Pipeline infra releases keep the asset freeze (Decision 14). `release:verify` reads the staging
+  bucket policy, so the execute session needs `s3:GetBucketPolicy` on the asset bucket as well as
+  `assetRead`.
 - The release workflow no longer has an `origin-stage` input (#13), and
   `scripts/deploy-workflow.test.mjs` forbids one.
 - `ci.yml` must not set `HOSTED_ZONE_ID` or `CDK_DEFAULT_ACCOUNT`: `pnpm check` runs the check-only
@@ -185,7 +190,7 @@ gitleaks may still report it. A1 and A3 record it by fingerprint, not value, as 
   declare an `environment:`, and never in a job that runs `pnpm install`.
 - OIDC subject (after B4): `<sub_claim_prefix>:environment:<env>:job_workflow_ref:19CWI/my-portfolio/.github/workflows/<file>@refs/heads/main`.
   `<sub_claim_prefix>` is read from `gh api repos/19CWI/my-portfolio/actions/oidc/customization/sub`,
-  never typed by hand. A new repo gets a new repo ID.
+  never typed by hand. The in-place purge keeps the repo ID, so the prefix doesn't change.
 - Toolkit role names: `portfolio-${Qualifier}-gh-frontend`, `-gh-backend`, `-gh-infra-plan`,
   `-gh-infra-execute`, `-gh-tf-plan` and `-gh-tf-apply`. Their trust always uses `StringEquals` on
   `aud` = `sts.amazonaws.com` and on the full `sub`. No `StringLike` exception (Decision 2).
@@ -208,7 +213,8 @@ gitleaks may still report it. A1 and A3 record it by fingerprint, not value, as 
 
 ### Ordering
 
-1. **Part A, then B.** Publication (G1, G2) precedes everything that needs environments or rulesets
+1. **Part A, then B.** The purge (G1), A4b's residual-exposure report, the owner's Decision 12
+   choice, and publication (G2) precede everything that needs environments or rulesets
    (free only for public repos) and everything whose logs must be safe to publish.
 2. **Part C and K1/K2** need no credentials. They can land before or after publication. C3 needs B2.
 3. **Part D and E** follow C (they report into `CI result`).
@@ -230,21 +236,26 @@ gitleaks may still report it. A1 and A3 record it by fingerprint, not value, as 
    (renamed job, a workflow skipped by `paths:`), every PR shows "Expected — Waiting" forever. CI has
    no `paths:` filter, and `summary` uses `if: always()`. C2 tests both, and C3 switches the ruleset
    only after a PR has reported `CI result`.
-2. **A filtered history that still leaks.** A3 reruns gitleaks and the A1 greps on the filtered
-   clone and must find zero private addresses before G1.
-3. **An OIDC trust broader than intended.** A `StringLike`, a missing `job_workflow_ref` or a
+2. **A purged history that still leaks, or changed more than Q2.** A3 reruns gitleaks and the A1
+   greps on the purged mirror (zero private addresses), and diffs every changed commit's tree to
+   prove only Q2's strings and `.pnpm-store/` changed, before G1. A4b records what GitHub still
+   serves, and old clones are retired so none can push the old history back.
+3. **A release executed without the freeze.** Infra CD's execute job runs `release:verify` with the
+   freeze required (Decision 14), and no pipeline role can update `PortfolioToolkit`. I4's tests
+   pin both.
+4. **An OIDC trust broader than intended.** A `StringLike`, a missing `job_workflow_ref` or a
    name-only subject would let another workflow or branch deploy. F1's tests pin exact `StringEquals`
    subjects per role, and F4 proves that a PR branch is denied.
-4. **CD overwriting media.** A `--delete` sync at the bucket root would remove `assets/*`. G2's tests
+5. **CD overwriting media.** A `--delete` sync at the bucket root would remove `assets/*`. G2's tests
    assert that no root-level command carries `--delete` and that every shell sync excludes
    `assets/*`. F1 adds an explicit deny on `assets/*` to the frontend role.
-5. **A route or CSP change without an infra deploy.** A new page would serve the SPA shell, and a
+6. **A route or CSP change without an infra deploy.** A new page would serve the SPA shell, and a
    changed inline script or beacon would be blocked by the enforcing CSP. G2's guards refuse the
    upload when `dist` has a route the live `<stack>-spa-rewrite` function lacks, or when the live CSP
    doesn't cover `dist`. `cd-infra` chains `cd-frontend` after such a change.
-6. **An infra guard that always trips, or never does.** I1's tests use the recorded 11-row
+7. **An infra guard that always trips, or never does.** I1's tests use the recorded 11-row
    contact-code shape (must be clean) and one fixture per tripping rule.
-7. **Terraform output leaking in public logs.** K4/K5 never print plan JSON, never upload plan files,
+8. **Terraform output leaking in public logs.** K4/K5 never print plan JSON, never upload plan files,
    never set `TF_LOG`, and pass the Cloudflare token only at step level.
 
 ## Error-resolution protocol (every operator step)
@@ -257,23 +268,24 @@ When a command fails or its output differs from **Expected**:
 3. **The agent classifies the failure** before suggesting anything, using
    superpowers:systematic-debugging (read the error, form one hypothesis, find evidence, then fix):
 
-| Signature                                                                                 | Usual cause                                                                                                | First diagnostic (read-only)                                                                                                                                                                       |
-| ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gh: ... (HTTP 403)` "Upgrade to GitHub Pro or make this repository public"               | Feature needs a public repo                                                                                | `gh api repos/19CWI/my-portfolio --jq .visibility`                                                                                                                                                 |
-| `HTTP 404` on `gh api`                                                                    | Wrong owner/repo/env name, or the token lacks `repo`/`admin:repo_hook` scope                               | `gh auth status`, `gh api repos/19CWI/my-portfolio --jq .full_name`                                                                                                                                |
-| `HTTP 422` "Validation Failed"                                                            | JSON body shape (rulesets, environments)                                                                   | Re-read the `errors[]` array in the response; compare with the body in this plan                                                                                                                   |
-| `Not authorized to perform sts:AssumeRoleWithWebIdentity`                                 | `sub`/`aud` mismatch: wrong environment, workflow file, ref, missing customization, or a name-only subject | `gh api repos/19CWI/my-portfolio/actions/oidc/customization/sub`; `aws iam get-role --role-name <role> --profile admin --query Role.AssumeRolePolicyDocument`. If still unclear, F4's claim probe. |
-| `... is not authorized to perform: sts:TagSession`                                        | Chained `configure-aws-credentials` step without `role-skip-session-tagging: true`                         | Inspect the failing step's inputs                                                                                                                                                                  |
-| `cdk-portfolio-cfn-exec-role ... is not authorized to perform ...`                        | Execution policy missing a handler permission                                                              | `aws cloudformation describe-type --type RESOURCE --type-name <type> --profile admin --query Schema` (handler permissions), then add with a test                                                   |
-| `portfolio-portfolio-gh-*` / `-prepare-` / `-execute-` `is not authorized to perform ...` | Toolkit role policy gap                                                                                    | Same, against `toolkit.mjs`; then the toolkit review flow                                                                                                                                          |
-| Toolkit render over 51,200 bytes, or `write_inline_toolkit` refuses                       | Toolkit grew past the inline limit                                                                         | `node.exe -e` over the render: byte length per resource; move a policy body to a managed policy or trim before deploying                                                                           |
-| Plan job: `Change-set guard tripped: ...`                                                 | Removal/replacement/IAM/SES change with a `Static` detail (expected for some releases)                     | Read the listed logical IDs in the step summary; compare with the task's "expected change set"                                                                                                     |
-| `cd-frontend`: `The live CSP doesn't cover this build` or `infra deploy` route message    | Inline script, beacon or route changed without an infra release                                            | `curl -sI https://iwamototech.ca/about \| node.exe scripts/csp-coverage.mjs frontend/dist -` locally; dispatch `cd-infra`, which chains `cd-frontend`                                              |
-| PR shows required check "Expected — Waiting for status to be reported"                    | Ruleset context ≠ job `name:`, or workflow didn't run                                                      | `gh api repos/19CWI/my-portfolio/commits/<head-sha>/check-runs --jq '.check_runs[].name'` vs `gh api repos/19CWI/my-portfolio/rulesets/<id> --jq '.rules'`                                         |
-| `Resource not accessible by integration` / `permission denied` in a workflow              | Missing job-level `permissions:` (e.g. `id-token: write`, `actions: read` for artifacts)                   | Workflow file `permissions:` blocks; the run's "Set up job › GITHUB_TOKEN Permissions" log section                                                                                                 |
-| `ResourceConflictException ... update is in progress` (Lambda)                            | Infra stack update and backend CD overlapping                                                              | `aws lambda get-function-configuration --function-name <fn> --query LastUpdateStatus --profile admin`; rerun after `Successful`                                                                    |
-| Terraform `Error acquiring the state lock` / `AccessDenied` on `.tflock`                  | Another run holds the lock, or a plan ran without `-lock=false`                                            | Read the lock file's `Who` with `aws s3 cp s3://<state bucket>/cloudflare/terraform.tfstate.tflock - --profile admin`; never `force-unlock` without G5                                             |
-| Cloudflare `Authentication error (10000)` / `403`                                         | Token scope, expiry or account mismatch                                                                    | The token's permissions and expiry in the Cloudflare dashboard; `gh variable list --env cloudflare` (names only)                                                                                   |
+| Signature                                                                                 | Usual cause                                                                                                | First diagnostic (read-only)                                                                                                                                                                                                                         |
+| ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gh: ... (HTTP 403)` "Upgrade to GitHub Pro or make this repository public"               | Feature needs a public repo                                                                                | `gh api repos/19CWI/my-portfolio --jq .visibility`                                                                                                                                                                                                   |
+| `HTTP 404` on `gh api`                                                                    | Wrong owner/repo/env name, or the token lacks `repo`/`admin:repo_hook` scope                               | `gh auth status`, `gh api repos/19CWI/my-portfolio --jq .full_name`                                                                                                                                                                                  |
+| `HTTP 422` "Validation Failed"                                                            | JSON body shape (rulesets, environments)                                                                   | Re-read the `errors[]` array in the response; compare with the body in this plan                                                                                                                                                                     |
+| `Not authorized to perform sts:AssumeRoleWithWebIdentity`                                 | `sub`/`aud` mismatch: wrong environment, workflow file, ref, missing customization, or a name-only subject | `gh api repos/19CWI/my-portfolio/actions/oidc/customization/sub`; `aws iam get-role --role-name <role> --profile admin --query Role.AssumeRolePolicyDocument`. If still unclear, F4's claim probe.                                                   |
+| `... is not authorized to perform: sts:TagSession`                                        | Chained `configure-aws-credentials` step without `role-skip-session-tagging: true`                         | Inspect the failing step's inputs                                                                                                                                                                                                                    |
+| `cdk-portfolio-cfn-exec-role ... is not authorized to perform ...`                        | Execution policy missing a handler permission                                                              | `aws cloudformation describe-type --type RESOURCE --type-name <type> --profile admin --query Schema` (handler permissions), then add with a test                                                                                                     |
+| `portfolio-portfolio-gh-*` / `-prepare-` / `-execute-` `is not authorized to perform ...` | Toolkit role policy gap                                                                                    | Same, against `toolkit.mjs`; then the toolkit review flow                                                                                                                                                                                            |
+| Toolkit render over 51,200 bytes, or `write_inline_toolkit` refuses                       | Toolkit grew past the inline limit                                                                         | `node.exe -e` over the render: byte length per resource; move a policy body to a managed policy or trim before deploying                                                                                                                             |
+| Execute job: `The asset freeze is not in effect: ...`                                     | The owner approved `prod` before the toolkit freeze completed, or reopened too early                       | `aws cloudformation describe-stacks --stack-name PortfolioToolkit --profile admin --query "Stacks[0].Parameters[?ParameterKey=='FreezeAssets']"`; freeze with the toolkit review flow, then re-run the execute job (never verify without the freeze) |
+| Plan job: `Change-set guard tripped: ...`                                                 | Removal/replacement/IAM/SES change with a `Static` detail (expected for some releases)                     | Read the listed logical IDs in the step summary; compare with the task's "expected change set"                                                                                                                                                       |
+| `cd-frontend`: `The live CSP doesn't cover this build` or `infra deploy` route message    | Inline script, beacon or route changed without an infra release                                            | `curl -sI https://iwamototech.ca/about \| node.exe scripts/csp-coverage.mjs frontend/dist -` locally; dispatch `cd-infra`, which chains `cd-frontend`                                                                                                |
+| PR shows required check "Expected — Waiting for status to be reported"                    | Ruleset context ≠ job `name:`, or workflow didn't run                                                      | `gh api repos/19CWI/my-portfolio/commits/<head-sha>/check-runs --jq '.check_runs[].name'` vs `gh api repos/19CWI/my-portfolio/rulesets/<id> --jq '.rules'`                                                                                           |
+| `Resource not accessible by integration` / `permission denied` in a workflow              | Missing job-level `permissions:` (e.g. `id-token: write`, `actions: read` for artifacts)                   | Workflow file `permissions:` blocks; the run's "Set up job › GITHUB_TOKEN Permissions" log section                                                                                                                                                   |
+| `ResourceConflictException ... update is in progress` (Lambda)                            | Infra stack update and backend CD overlapping                                                              | `aws lambda get-function-configuration --function-name <fn> --query LastUpdateStatus --profile admin`; rerun after `Successful`                                                                                                                      |
+| Terraform `Error acquiring the state lock` / `AccessDenied` on `.tflock`                  | Another run holds the lock, or a plan ran without `-lock=false`                                            | Read the lock file's `Who` with `aws s3 cp s3://<state bucket>/cloudflare/terraform.tfstate.tflock - --profile admin`; never `force-unlock` without G5                                                                                               |
+| Cloudflare `Authentication error (10000)` / `403`                                         | Token scope, expiry or account mismatch                                                                    | The token's permissions and expiry in the Cloudflare dashboard; `gh variable list --env cloudflare` (names only)                                                                                                                                     |
 
 4. **The agent proposes one fix** with its evidence. The operator approves it before anything
    changes.
@@ -285,13 +297,13 @@ When a command fails or its output differs from **Expected**:
 Each gate needs the operator to type the gate line (for example `APPROVE G1`) in the session. The
 agent never runs gated commands itself.
 
-| Gate | Action                                                                                                                                                                                   | Precondition                                                                                    |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| G1   | Rename and archive the old repo, create the new one, push the rewritten `main`. Rebase in-flight branches onto rewritten history.                                                        | A3 clean; Q1–Q4 answered; no open PRs; every worktree branch either merged or listed for rebase |
-| G2   | Make the new repo public                                                                                                                                                                 | A4 verification passed (private new repo scans clean, settings recreated)                       |
-| G3   | Delete anything: stale local tracking refs (`git fetch --prune` is safe and not gated), local worktree branches, the archived repo                                                       | Each deletion listed by name                                                                    |
-| G4   | Relax H-01 and the asset freeze: redeploy `PortfolioToolkit` with `GitHubSubjectPrefix` set and `TerraformState=true` (F3), and enable pipeline verification without the freeze (Part I) | F1/F2/K3 tests pass; operator read the generated trust policies                                 |
-| G5   | Terraform state writes: the first `apply` (K6, import only), any `apply` dispatched with `allow-destroy`, and any `terraform force-unlock`                                               | K6 Steps 1–4 as expected; the plan's change list read by the operator                           |
+| Gate | Action                                                                                                                                                                                                                              | Precondition                                                                                                                     |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| G1   | Force-push the purged mirror (`git push --force --mirror`), with protection lifted and restored, delete the runs and artifacts A1 found with addresses, delete stale remote branches, and retire every pre-purge clone and worktree | A3 Steps 5 and 6 clean; no open PRs; the owner's go                                                                              |
+| G2   | Make the repo public                                                                                                                                                                                                                | A4b report written and Decision 12's residual-exposure choice recorded; if Support was chosen, every sampled old SHA returns 404 |
+| G3   | Delete anything not covered by G1: stale local tracking refs (`git fetch --prune` is safe and not gated), local branches, the `<checkout>.pre-purge` copy                                                                           | Each deletion listed by name                                                                                                     |
+| G4   | Relax H-01: redeploy `PortfolioToolkit` with `GitHubSubjectPrefix` set and `TerraformState=true` (F3). The asset freeze is not relaxed (Decision 14)                                                                                | F1/F2/K3 tests pass; operator read the generated trust policies                                                                  |
+| G5   | Terraform state writes: the first `apply` (K6, import only), any `apply` dispatched with `allow-destroy`, and any `terraform force-unlock`                                                                                          | K6 Steps 1–4 as expected; the plan's change list read by the operator                                                            |
 
 ## Agent validation (no credentials unless marked)
 
@@ -309,7 +321,13 @@ agent never runs gated commands itself.
 
 ---
 
-## Part A — History review and publication (#7)
+## Part A — History review and in-place purge (#7)
+
+Decisions 12 and 13: this repository is rewritten in place and later made public. Nothing is
+renamed, archived or recreated, and there's no GitHub Support request for now. The rewrite fixes
+`main`, branches and tags. It can't touch the read-only `refs/pull/*`, PR diffs, or commits GitHub
+still serves by SHA (including the 13 orphaned commits). A4b records that residual exposure, and the
+owner decides on it before G2.
 
 ### Task A1 (agent, read-only): scan every published candidate and record locations
 
@@ -327,10 +345,22 @@ agent never runs gated commands itself.
       addresses and the paths listed in History findings, the expected public beacon token, and
       nothing new. Replace the History findings counts (commits, PR refs, branches) with today's.
 - [ ] **Step 4: Rescan the orphaned chain** through `gh api repos/19CWI/my-portfolio/commits/<sha> --jq '.files[].patch'`
-      for each of the 13 SHAs, with the same masked greps. This is evidence for Q1 only, because
-      option C never publishes them.
-- [ ] **Step 5: Report** a table of finding, commits, paths and proposed handling to the operator,
-      with no values. The operator answers Q1–Q4.
+      for each of the 13 SHAs, with the same masked greps. This is evidence for A4b and Decision 12:
+      the purge can't remove them.
+- [ ] **Step 5: Scan workflow run logs and artifacts** for the three addresses, read-only.
+      `gh run list -R 19CWI/my-portfolio --limit 1000 --json databaseId,workflowName,createdAt`, then
+      for each run `gh run view <id> -R 19CWI/my-portfolio --log` piped through the masked email grep
+      (print `run-id:count` only). List artifacts with
+      `gh api repos/19CWI/my-portfolio/actions/artifacts --paginate --jq '.artifacts[] | {id,name,expired,created_at}'`.
+      Download each unexpired artifact into `<scratch>/artifacts/<id>/` and run the same masked grep.
+      If the agent's `gh` token can't read logs, these become operator commands with the same
+      output shape. Record the run and artifact IDs with hits; A4 Step 5 deletes exactly those.
+- [ ] **Step 6: List what the force-push must account for:** - `gh pr list -R 19CWI/my-portfolio --state open --json number,headRefName`; - `git ls-remote origin` (every `refs/heads/*` other than `main`, for example
+      `worktree-*` branches pushed from `.claude/worktrees`, and every `refs/tags/*`); - `git ls-remote origin 'refs/pull/*'` (the PR refs count; 17 expected on 2026-12-04); - `git worktree list` in the root checkout.
+      Each stale remote branch is either merged into `main` (`git merge-base --is-ancestor`) or
+      listed for the owner.
+- [ ] **Step 7: Report** a table of finding, commits, paths, runs, artifacts, branches and
+      proposed handling to the operator, with no values. The operator confirms the A4 deletion list.
 
 ### Task A2 (operator, read-only): confirm nothing needs rotation
 
@@ -343,80 +373,128 @@ agent never runs gated commands itself.
       needs the answer to set `CreateGitHubOidcProvider`.
 - [ ] **Step 3:** Confirm out loud that no AWS access key was ever exported to `.env` in a commit.
       The agent's scan shows none, and `.env` was never tracked (`git log --all -- .env` is empty).
-      No rotation is needed unless Step 1 or 2 shows otherwise.
+      No rotation is needed unless Step 1 or 2 shows otherwise. The three addresses are personal
+      data that can't be rotated, which is why the history is rewritten.
 
-### Task A3 (agent, local only): build the filtered history and prove it clean
+### Task A3 (agent, local only): build the purged mirror and prove it clean
 
-**Files:** none in the repo. Everything lives in `<scratch>/publish/`.
+**Files:** none in the repo. Everything lives in `<scratch>/purge/`.
 
-- [ ] **Step 1:** `python -m pip install --user git-filter-repo`, then `git filter-repo --version`.
-- [ ] **Step 2:** `git clone --no-local --single-branch --branch main https://github.com/19CWI/my-portfolio.git <scratch>/publish/repo`.
-      The operator writes `<scratch>/publish/replacements.txt` with three lines of the form
-      `<real address>==><placeholder from Q2>`. The agent never reads or prints this file's values.
-- [ ] **Step 3:** In the clone run
-      `git filter-repo --replace-text ../replacements.txt --invert-paths --path .pnpm-store/`.
-- [ ] **Step 4: Verify.** Rerun A1 Steps 2–3 on the clone. Expected: no gitleaks finding other than
-      the beacon-token fingerprint, zero `@gmail.com` and zero `@iwamototech.ca` hits on
-      `git grep $(git rev-list --all)`, and no `.pnpm-store` path in `git log --all --name-only`.
-- [ ] **Step 5: Record the commit map.** From `.git/filter-repo/commit-map`, confirm that `acac00a`
-      through `329b1c9` (the 14 commits before `bf4f868`) map to themselves. Count the SHAs cited in
-      `docs/` with the backtick-delimited 7–40-hex pattern used on 2026-12-02 (that count of 27 is
-      stale; the plan documents added since cite many more). Write the old→new table, abbreviated to
-      7 hex, for every cited SHA to `<scratch>/publish/sha-map.md`.
-- [ ] **Step 6:** In the clone, add a commit that points `README.md › Security reviews` to a new
-      `docs/security-audits/COMMIT_IDS.md` table built from Step 5. It says "Reports are kept as
-      written; commits after `329b1c9` were renumbered when the history was published", followed by
-      the old → new table. Run `npx prettier --check README.md`, then commit
-      `docs: map pre-publication commit IDs cited by the reports`.
-- [ ] **Step 7:** Delete `replacements.txt` (`rm`), and confirm it's gone.
+- [ ] **Step 1:** `python -m pip install --user "git-filter-repo>=2.47"`, then
+      `git filter-repo --version`. `--sensitive-data-removal` needs 2.47 or later.
+- [ ] **Step 2:** `git clone --mirror https://github.com/19CWI/my-portfolio.git <scratch>/purge/repo.git`.
+      The mirror includes `refs/pull/*`, so `changed-refs` can count affected PRs. GitHub's guide
+      shows a normal clone; the mirror is deliberate here, for the count and for `--mirror` push.
+      The operator writes `<scratch>/purge/replacements.txt` (outside the repo) with three lines of
+      the form `<real address>==><placeholder from Q2>`. The agent never reads or prints this file's
+      values.
+- [ ] **Step 3:** In the mirror run
+      `git filter-repo --sensitive-data-removal --replace-text ../replacements.txt --invert-paths --path .pnpm-store/`.
+      Save the full output to `<scratch>/purge/filter-repo.log`.
+- [ ] **Step 4: Record the Support inputs** (needed only if the owner later chooses Support): - the `NOTE: First Changed Commit(s)` line from `filter-repo.log`; - `grep -c '^refs/pull/.*/head$' filter-repo/changed-refs` (inside the mirror's git dir), and
+      the list without `-c`; - any `NOTE: There were LFS Objects Orphaned` line (none expected).
+      If the PR count is higher than A1 Step 6's PR refs, discard the mirror and stop.
+- [ ] **Step 5: Prove it clean.** Run gitleaks over all refs of the mirror
+      (`gitleaks git --log-opts="--all" --redact --no-banner -f json -r <scratch>/purge/gitleaks.json <scratch>/purge/repo.git`).
+      Expected: no finding other than the beacon-token fingerprint. Then the masked greps:
+      zero `@gmail.com` and zero `@iwamototech.ca` hits on `git grep -I -e … $(git rev-list --all)`,
+      and no `.pnpm-store` path in `git log --all --name-only`.
+- [ ] **Step 6: Prove only Q2's strings changed.** For every old → new pair in
+      `filter-repo/commit-map` where the IDs differ, compare the trees:
+      `git diff --name-status <old> <new>` in a scratch clone that has both (fetch the old mirror
+      into it as a second remote). Expected: every changed path is either under `.pnpm-store/`
+      (deleted) or a file whose diff (`git diff -U0 <old> <new> -- <path>`) changes only lines that
+      held one of the three addresses, now the Q2 placeholder. Print `path:changed-line-count` only,
+      never line content. Any other difference means stop.
+- [ ] **Step 7: Record the commit map.** Confirm that `acac00a` through `329b1c9` (the 14 commits
+      before `bf4f868`) map to themselves. Write the old→new table, abbreviated to 7 hex, for every
+      SHA cited in `docs/` (find them with the backtick-delimited 7–40-hex pattern) to
+      `<scratch>/purge/sha-map.md`. A5 uses it.
+- [ ] **Step 8:** Delete `replacements.txt` (`rm`), and confirm it's gone. Keep the mirror and
+      `filter-repo/` until A4b is done.
 
-### Task A4 (operator, **GATE G1**): cut over to the new repository
+### Task A4 (operator, **GATE G1**): force-push the purged history
 
-Precondition: no open PRs (`gh pr list -R 19CWI/my-portfolio` is empty). Every in-flight worktree
-branch is listed with its old base SHA (`git -C <checkout> merge-base <branch> origin/main`).
+Precondition: A3 clean (Steps 5 and 6) and the owner's go, typed as `APPROVE G1`.
 
-- [ ] **Step 1: Record variables to recreate:** `gh variable list -R 19CWI/my-portfolio`. Keep the
-      values locally; don't paste them.
-- [ ] **Step 2: Archive the old repo:**
-      `gh repo rename my-portfolio-private-archive -R 19CWI/my-portfolio --yes`, then
-      `gh repo archive 19CWI/my-portfolio-private-archive --yes`.
-- [ ] **Step 3: Create the new repo, private for now:**
-      `gh repo create 19CWI/my-portfolio --private --description "Portfolio SPA, NestJS Lambda services and AWS CDK infrastructure"`.
-- [ ] **Step 4: Push** from the filtered clone:
-      `git -C <scratch>/publish/repo remote add origin https://github.com/19CWI/my-portfolio.git`, then
-      `git -C <scratch>/publish/repo push origin main`.
-- [ ] **Step 5: Recreate the variables** with `gh variable set PORTFOLIO_AWS_ACCOUNT -R 19CWI/my-portfolio`
-      (it prompts for the value), then `HOSTED_ZONE_ID`, `VITE_SITE_URL` and
-      `VITE_CF_ANALYTICS_TOKEN`. Don't recreate the stale `prod` variables.
-- [ ] **Step 6: Repoint the main checkout** (it must be clean):
-      `git remote rename origin private`,
-      `git remote set-url private https://github.com/19CWI/my-portfolio-private-archive.git`,
-      `git remote add origin https://github.com/19CWI/my-portfolio.git`, `git fetch origin`, then
-      `git switch --detach`, `git branch -f main origin/main`, `git switch main`,
-      `git branch -u origin/main`.
-- [ ] **Step 7: Rebase each in-flight branch** onto the new history:
-      `git rebase --onto origin/main <old-base-sha> <branch>`, using the merge-base recorded in the
-      precondition. Paste any conflict.
+- [ ] **Step 1: No open PRs.** Merge or close every PR from A1 Step 6.
+      `gh pr list -R 19CWI/my-portfolio --state open` must be empty.
+- [ ] **Step 2: Lift protection, if any.** `gh api repos/19CWI/my-portfolio/rulesets` and
+      `gh api repos/19CWI/my-portfolio/branches/main/protection`. Before publication there are none
+      (rulesets return 403 on a private free repo). If any exist, record their JSON in the scratchpad
+      and disable them.
+- [ ] **Step 3: Push:** `git -C <scratch>/purge/repo.git push --force --mirror origin`.
+      Expected: only `refs/pull/*` rejections (read-only on GitHub). Any other rejected ref means a
+      protection is still active: lift it and push again until only `refs/pull/` fails.
+- [ ] **Step 4: Restore** any protection recorded in Step 2.
+- [ ] **Step 5: Delete exposed runs and artifacts** that A1 Step 5 found:
+      `gh run delete <id> -R 19CWI/my-portfolio` for each listed run, and
+      `gh api -X DELETE repos/19CWI/my-portfolio/actions/artifacts/<id>` for each listed artifact.
+- [ ] **Step 6: Delete stale remote branches** confirmed in A1 Step 7:
+      `git push origin --delete <branch>` for each. The mirror push already rewrote every branch it
+      kept.
+- [ ] **Step 7: Retire every old clone.** Every existing clone and worktree holds the old history
+      and must never push again: a single merge or push can reintroduce it. - In the root checkout, list `git worktree list`. For each worktree under `.claude/worktrees/`,
+      save any unpushed work as a patch (`git -C <worktree> format-patch origin/main..HEAD -o <scratch>/patches/<name>/`).
+      Then `git worktree remove --force <path>` and `git worktree prune`. - Move the root checkout aside (`<checkout>.pre-purge`, kept read-only until A4b is done). Then
+      `git clone https://github.com/19CWI/my-portfolio.git <checkout>`, copy the local-only files
+      (`.env`, `assets/publish.json`, `.claude/settings.local.json`), and recreate the needed
+      worktrees from the new `main`. - Reapply saved patches with `git am` (rebased onto the new history, never merged). - Delete `<checkout>.pre-purge` after A4b (it's a local deletion; list it under G3).
 
-**Agent validation after G1:** `git ls-remote origin` shows only `HEAD` and `refs/heads/main`.
-`gh api repos/19CWI/my-portfolio --jq '{private,created_at,id}'` shows `private: true`. Rerun
-gitleaks on a fresh clone of the new repo: `no leaks found` (or only the beacon-token fingerprint).
-`gh api repos/19CWI/my-portfolio/actions/oidc/customization/sub` returns the new `sub_claim_prefix`.
-Record it in this plan.
+**Agent validation after G1:** `git ls-remote origin` shows `HEAD`, `refs/heads/main`, any kept
+branches, and the unchanged `refs/pull/*`. `refs/heads/main` equals the mirror's `main`. A fresh
+clone scanned with gitleaks: `no leaks found` (or only the beacon-token fingerprint).
 
-**Known failure modes:** `gh repo create` returns "name already exists" if Step 2 didn't finish
-(check `gh repo view 19CWI/my-portfolio-private-archive`). A push rejected by an organization policy
-doesn't apply here, because the owner is a user account.
+**Known failure modes:** `remote rejected … (protected branch hook declined)` means Step 2 missed a
+protection. `refusing to update … refs/pull/…` is expected. A later `git push` from any pre-purge
+clone reintroduces the history: Step 7 exists to make that impossible.
 
-### Task A5 (agent): repoint repo-name references
+### Task A4b (agent, read-only): verify the live state and record residual exposure
 
-**Files:** `scripts/prepare-release.mjs:50`, `.env.example:59`, `README.md` (only if Q4 chose a
-different name). With the recommended answers, nothing changes. Check with
-`grep -rn 'my-portfolio' --exclude-dir=node_modules --exclude-dir=.claude --exclude-dir=docs .` and
-expect the same two hits.
+- [ ] **Step 1: Old SHAs.** For a sample of old IDs (three changed pre-purge commits from the commit
+      map, and three of the 13 orphaned commits), run
+      `gh api repos/19CWI/my-portfolio/commits/<old-sha> --jq '.sha'`. Expected: still reachable
+      (HTTP 200). This is why Decision 12 exists. Record each result.
+- [ ] **Step 2: New `main` is clean.** A fresh clone plus gitleaks and the masked greps: no address
+      and no finding other than the beacon-token fingerprint. Once code search indexes the push,
+      also `gh search code --repo 19CWI/my-portfolio '@gmail.com'` (count only).
+- [ ] **Step 3: PR diffs.** For each PR,
+      `gh api repos/19CWI/my-portfolio/pulls/<n>/files --jq '.[].patch'` through the masked grep.
+      Record how many PRs still show an address (expected: those whose commits predate
+      `ec6b264`).
+- [ ] **Step 4: Write the report** for the owner, in this plan under "Residual exposure": the
+      sample SHA results, the clean-`main` evidence, the PR-diff count, the PR refs count, and
+      A3 Step 4's Support inputs (first changed commits, PR count, data type: personal email
+      addresses; no values). Options: request Support, accept, or keep the repo private
+      (Decision 12). The owner records the decision before G2.
+
+### Task A5 (agent): re-point SHA references in docs
+
+**Files:** `docs/**/*.md` and `README.md`, wherever a cited SHA is at or after the first changed
+commit. The repo name and `PORTFOLIO_REPOSITORY` don't change (Decision 13).
+
+- [ ] **Step 1:** From A3 Step 7's map, list every cited old SHA whose new ID differs.
+- [ ] **Step 2:** Audit reports are kept as written. Add `docs/security-audits/COMMIT_IDS.md` with
+      "Reports are kept as written; commits after `329b1c9` were renumbered by the 2026-12 history
+      purge", followed by the old → new table, and link it from `README.md › Security reviews`.
+- [ ] **Step 3:** In plans and the README, replace each old SHA with its new ID in place (plans are
+      working documents). `grep` for every old ID afterwards: only `COMMIT_IDS.md` may still hold
+      them.
+- [ ] **Step 4:** Run `pnpm exec prettier --check` on the changed files, run the full gate, and
+      commit `docs: re-point commit IDs after the history purge`.
 
 ### Task A6 (operator, **GATE G2**): make it public
 
+Precondition: A4b's report is written, and Decision 12's residual-exposure decision is recorded in
+this plan.
+
+- [ ] **Branch, if the owner chose Support:** open a ticket on the GitHub Support portal with the
+      owner and repository (`19CWI/my-portfolio`), the PR count and the `First Changed Commit(s)`
+      from A3 Step 4, and the data type (personal email addresses in commits; no values or commit
+      contents). After Support confirms, rerun A4b Step 1. Every sampled old SHA, including the
+      orphaned ones, must return HTTP 404 before Step 1 below.
+- [ ] **Branch, if the owner chose to keep the repo private:** stop here. Parts B onward that need
+      a public repo wait.
 - [ ] **Step 1:** `gh repo edit 19CWI/my-portfolio --visibility public --accept-visibility-change-consequences`.
 - [ ] **Step 2:** `gh api repos/19CWI/my-portfolio --jq .visibility`. Expected: `public`.
 
@@ -799,8 +877,10 @@ action (`docker://`) isn't updated by Dependabot; don't add one.
   - `PrepareRole` trust principal `AWS` becomes `[PrepareOperatorArn, Fn::If GitHubDeploy GetAtt GitHubInfraPlanRole.Arn / AWS::NoValue]`,
     and the same for `ExecuteRole` with `GitHubInfraExecuteRole`. The statement keeps
     `noExternalId` (`configure-aws-credentials` chaining sends no external ID unless
-    `role-external-id` is set). `ExecuteRole` also gains `assetRead` (read-only, so Part I can
-    verify assets in the execute session).
+    `role-external-id` is set). `ExecuteRole` also gains `assetRead` and `s3:GetBucketPolicy` on the asset bucket
+    (read-only, so the execute job can run `release:verify` with the freeze required).
+  - No pipeline role, and neither toolkit role it chains into, gets any permission on the
+    `PortfolioToolkit` stack or `FreezeAssets` (Decision 14).
 
 - [ ] **Step 1: Write failing tests**, one `test()` each:
   - `each GitHub role trusts exactly its environment and workflow`. A table of role, env and file
@@ -817,8 +897,13 @@ action (`docker://`) isn't updated by Dependabot; don't add one.
   - `GitHub resources exist only under the GitHubDeploy condition`.
   - `GitHubRepository is required when GitHubSubjectPrefix is set` (evaluate the rule with the
     existing rule-expression helper near `policy.test.mjs:586`).
-  - Extend the existing separation test: `ExecuteRole` gains `s3:GetObject` but still has no
-    `s3:PutObject`, `iam:PassRole` or `cloudformation:CreateChangeSet`.
+  - Extend the existing separation test: `ExecuteRole` gains `s3:GetObject` and
+    `s3:GetBucketPolicy` but still has no `s3:PutObject`, `s3:PutBucketPolicy`, `iam:PassRole` or
+    `cloudformation:CreateChangeSet`.
+  - `no pipeline role can update the toolkit or lift the freeze`: for the six GitHub roles,
+    `PrepareRole` and `ExecuteRole`, no statement grants any `cloudformation:` action on a resource
+    other than `stackArn` (`stack/${AppStackName}/*`), none grants `s3:PutBucketPolicy` or
+    `s3:DeleteBucketPolicy`, and none mentions `PortfolioToolkit`.
   - Extend `the site-edge change leaves the workload boundary and the template size in bounds`
     (`policy.test.mjs:1203`): the compact render with every GitHub and Terraform resource is still
     ≤ 51,200 bytes. Record the measured number in the PR (31,403 before F1; about 41–43 KB
@@ -839,8 +924,8 @@ change `README.md › Security reviews` and `infra/bootstrap/README.md › Previ
 - [ ] Add one paragraph. H-01 removed GitHub federation while the repo was private and had no
       environment protection. After publication, federation returns with these compensating
       controls: per-pipeline roles, an exact environment and workflow subject, `prod` and
-      `cloudflare` reviewers, the build kept in a separate no-OIDC job, the change-set guard and the
-      Terraform plan digest. Name the six roles. Commit
+      `cloudflare` reviewers, the build kept in a separate no-OIDC job, the change-set guard, the asset
+      freeze kept for pipeline infra releases, and the Terraform plan digest. Name the six roles. Commit
       `docs: record the deliberate H-01 relaxation for pipeline deploys`.
 
 ### Task F3 (operator, **GATE G4**): redeploy the toolkit with pipeline roles
@@ -1192,16 +1277,10 @@ template, ARNs and values elided)
 - [ ] **Steps 2–4:** Fail, implement, pass.
 - [ ] **Step 5:** Commit `feat(release): guard change sets and allow prepare from the infra pipeline`.
 
-### Task I2: unfrozen verification for the pipeline only (part of **G4**)
+### Task I2: removed (Decision 14)
 
-**Files:** `scripts/verify-release-assets.mjs` and `scripts/verify-release-assets.test.mjs`
-
-- [ ] **Step 1: Failing tests:**
-  - `verifyFrozenRelease({ …, requireFreeze: false })` makes no `bucketPolicy` call and still fails
-    on a mismatched SHA-256 and on an unknown asset reference.
-  - The CLI uses `requireFreeze: false` only when `prepareContext(process.env) === 'pipeline'`.
-  - The default stays `true`.
-- [ ] **Steps 2–4:** Fail, implement, pass. Commit `feat(release): verify asset hashes before pipeline execution`.
+The pipeline keeps the asset freeze, so there is no unfrozen verification mode.
+`scripts/verify-release-assets.mjs` stays unchanged: it always requires the freeze.
 
 ### Task I3: fetch the pinned CDK CLI
 
@@ -1253,14 +1332,36 @@ never check-only output`, `the analytics token reaches production builds only` a
     `PORTFOLIO_PIPELINE_PREPARE: 'true'`. It fails when `guard == 'tripped'` unless
     `inputs.allow-guarded-changes`.
   - `execute`: `environment: prod`, role `gh-infra-execute` chained to
-    `…portfolio-portfolio-execute-us-east-1`. It runs `node scripts/verify-release-assets.mjs …`,
-    then `aws cloudformation execute-change-set` and `wait stack-update-complete`.
+    `…portfolio-portfolio-execute-us-east-1`. It downloads the release artifact, checks its
+    digest, and runs `node scripts/verify-release-assets.mjs <release-dir> <commit> <run-id> <assembly-sha256> <change-set-arn>`
+    with the freeze required (the script's only mode), so it refuses unless
+    `FreezeAssets=true` is in effect. Only then `aws cloudformation execute-change-set` and
+    `wait stack-update-complete`. The workflow contains no `requireFreeze`, no freeze-skipping
+    flag and no `PortfolioToolkit` call. The step summary ends with "Reopen publication:
+    `FreezeAssets=false` through the toolkit review flow."
   - `backend`: `needs: execute`, `if: needs.plan.outputs.lambda-changed == 'true'`,
     `uses: ./.github/workflows/cd-backend.yml`.
   - `frontend` (Decision 4): `needs: execute`, `if: needs.plan.outputs.site-edge-changed == 'true'`,
     `uses: ./.github/workflows/cd-frontend.yml`.
   - Concurrency group `cd-infra`.
+  - `execute` runs `verify-release-assets.mjs` before `execute-change-set`, and the workflow never
+    mentions `requireFreeze`, `FreezeAssets` as an input, or `PortfolioToolkit`.
 - [ ] **Steps 2–4:** Fail, implement, pass, then `actionlint`. Commit `feat(cd): prepare, guard and execute infra change sets through prod`.
+
+**Owner sequence for a pipeline infra release (Decision 14):**
+
+1. `plan` prepares the change set, publishes its assets and runs the guard. `execute` waits at the
+   `prod` approval.
+2. Before approving, the owner freezes the toolkit (`FreezeAssets=true` as the sole override,
+   through the toolkit review flow) and waits for `UPDATE_COMPLETE`.
+3. The owner approves `prod`. The job verifies the frozen release and executes the reviewed ARN.
+   Without the freeze it refuses and executes nothing.
+4. After the job (and any chained `cd-backend`/`cd-frontend`) finishes, the owner reopens
+   (`FreezeAssets=false`, toolkit review flow).
+
+While frozen, no other prepare (pipeline or operator) can publish assets. `cd-infra`'s concurrency
+group keeps pipeline runs serial. Frontend and backend CD don't use the asset bucket and are
+unaffected.
 
 **Accepted window (Decision 4):** under `enforce`, between the execute and the chained frontend
 upload (minutes), pages still carry the previous inline-script hash, so the theme bootstrap is
@@ -1269,7 +1370,9 @@ blocked until hydration. Pages still render. No transitional retained-hash list.
 **Verification (operator):** Merge a no-op infra change, for example a comment in
 `infra/lib/config.ts`. Expected: `plan` prepares an empty or metadata-only change set (CDK may
 report "No changes"; the step must treat that as success with nothing to execute) and
-`guard=clean`. `execute` waits for review. After approval,
+`guard=clean`. `execute` waits for review. First approve without freezing, and confirm the job
+refuses with "The asset freeze is not in effect" and executes nothing. Then follow the owner
+sequence: freeze, re-run the job, and after the update reopen. After approval,
 `aws cloudformation describe-stacks --stack-name PortfolioStack --profile admin --query 'Stacks[0].StackStatus'`
 shows `UPDATE_COMPLETE`, or is unchanged if there was nothing to execute. Then dispatch a branch with
 a deliberate removal and confirm the plan stops with the guard message, without executing.
@@ -1540,7 +1643,8 @@ that. Read the lock file's `Who`, and never `force-unlock` without G5. Cloudflar
 
 - `README.md`:
   - AWS releases: pipelines first, and the operator release as the fallback and for
-    toolkit-sensitive changes.
+    toolkit-sensitive changes. Infra pipeline releases keep the freeze: approve only after freezing,
+    and reopen after the job.
   - "GitHub never holds AWS credentials" becomes the role and environment model. The Actions
     workflows hold no AWS secrets; the only secret is the read-only Cloudflare token in the
     Terraform environments.
@@ -1565,7 +1669,8 @@ that. Read the lock file's `Who`, and never `force-unlock` without G5. Cloudflar
 ### Task J2: record evidence
 
 - [ ] In this plan, record:
-  - the new repo ID and `sub_claim_prefix`;
+  - the `sub_claim_prefix` after B4, the first changed commits and PR-ref count from A3, and the
+    A4b residual-exposure decision;
   - the ruleset ID;
   - the measured toolkit size after F3;
   - the first successful run IDs of `cd-frontend`, `cd-backend`, `cd-infra` and `terraform`;
