@@ -23,6 +23,9 @@ const RULES = [
   ['packages/', APPS],
   ['infra/', ['infra']],
   ['scripts/csp-coverage.mjs', ['infra']],
+  // The lighthouse job runs with the frontend component.
+  ['lighthouserc.json', ['frontend']],
+  ['scripts/lighthouse-preview.mjs', ['frontend']],
   ['terraform/', ['terraform']],
   // Workspace files change every app build (the infra rule adds infra).
   ...[

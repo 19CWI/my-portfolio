@@ -204,6 +204,24 @@ test('component jobs run only when their component changed', () => {
   }
 });
 
+test('the lighthouse job runs on frontend changes and reports into CI result', () => {
+  const ci = workflow('ci');
+  const lighthouse = jobBlock(ci, 'lighthouse');
+  assert.match(lighthouse, /^ {4}needs: changes\r?$/m);
+  assert.match(lighthouse, /^ {4}if: needs\.changes\.outputs\.frontend == 'true'\r?$/m);
+  assert.match(jobBlock(ci, 'summary'), /^ {4}needs: \[[^\]]*\blighthouse\b[^\]]*\]\r?$/m);
+  // The enforcing preview serves the check-only synth's CSP, so build it first; no env, like infra.
+  const build = lighthouse.search(
+    /run: pnpm turbo run synth:check --filter=@portfolio\/infra\r?$/m,
+  );
+  const run = lighthouse.search(/run: pnpm lighthouse\r?$/m);
+  assert.ok(build >= 0 && build < run, 'synth:check, then pnpm lighthouse');
+  assert.doesNotMatch(lighthouse, /^ {4}env:|^ {8}env:/m);
+  const upload = lighthouse.slice(lighthouse.indexOf('actions/upload-artifact@'));
+  assert.match(upload, /^ {10}path: \.lighthouseci\/\r?$/m);
+  assert.match(upload, /^ {10}retention-days: 1\r?$/m);
+});
+
 test('CI stays read-only', () => {
   const ci = workflow('ci');
   assert.match(ci, /^permissions:\r?\n {2}contents: read\r?\n(?! )/m);

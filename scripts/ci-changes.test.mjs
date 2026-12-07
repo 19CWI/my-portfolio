@@ -195,3 +195,9 @@ test('a path no rule knows runs every job, and repo-only files run none', () => 
     assert.deepEqual(componentsFor([path]), NONE, path);
   }
 });
+
+test('the Lighthouse configuration runs the frontend jobs, which include lighthouse', () => {
+  for (const path of ['lighthouserc.json', 'scripts/lighthouse-preview.mjs']) {
+    assert.deepEqual(componentsFor([path]), only('frontend', 'infra'), path);
+  }
+});

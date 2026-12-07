@@ -13,3 +13,4 @@ prompt.md
 
 # Agent worktrees: each checkout runs its own format check.
 .claude/
+**/.lighthouseci

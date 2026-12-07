@@ -28,3 +28,6 @@ dist-ssr/
 
 # Stray pnpm store created inside the repo (the real store lives outside it)
 .pnpm-store/
+
+# Lighthouse CI results (uploaded as a CI artifact)
+.lighthouseci/
