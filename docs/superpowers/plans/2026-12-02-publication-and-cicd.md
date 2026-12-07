@@ -70,9 +70,18 @@ From the 2026-12-04 re-evaluation after merging `main` (`197a164`). The owner an
 9. **Ordering (orchestrator, from the re-evaluation):** Part G (frontend CD) starts only after the CSP plan's Part C (enforce, on or after 2026-12-11), so its coverage guard runs against the enforcing header. Part K's first apply (K6) confirms against the real API that the read-only Cloudflare token can import the Web Analytics site; if it can't, stop and decide the token scope.
 10. **Owner standing constraints:** the frontend CI job keeps the "Test the frontend with a site URL" step (`VITE_SITE_URL`), and the infra CI job uses `synth:check` with no env.
 11. **Original questions accepted** (owner, 2026-12-04: "everything else looks fine"): Q2 (scrub the three addresses to `owner@`/`sender@`/`contact@example.com`, drop `.pnpm-store/`, keep author identities), Q3 (publish the audits and plans), Q5 (accept the IDs in public logs; retention per Decision 7), Q6 (PR-only admin bypass, 0 approvals), Q7 (two infra roles: `prod-plan` and `prod`), Q8 (every infra execute waits for a `prod` reviewer; a tripped guard, as refined by Decision 5, fails the plan unless dispatched with `allow-guarded-changes`), Q10 (`cd-infra` calls `cd-backend` when the change set modifies the function), Q11 (Dependabot), Q12 (measure first; accessibility 1.0 error, performance 0.9 warn, byte budgets measured + 20 % error), Q13 (`sha_pinning_required` on). Q14 is settled: #11 is done.
-12. **Q1: rewrite this repository's history in place; no new repository, and no GitHub Support request for now** (owner, 2026-12-04). GitHub has no per-commit or per-PR visibility, and only Support can remove PRs or their diffs. The rewrite (`git filter-repo --sensitive-data-removal --replace-text`, Q2's replacements) fixes `main`, the branches and tags. Pushes to the read-only `refs/pull/*` fail by design. The old commits stay reachable through the 17 PR refs and by SHA in GitHub's cached views, including the 13 orphaned commits with a personal author address. The owner evaluates that residual exposure after the purge and before G2: request Support (remove PR refs, cached commits, optionally the PRs), accept it, or keep the repo private. **G2 doesn't start until that decision is recorded here.**
+12. **Q1: rewrite this repository's history in place; no new repository, and no GitHub Support request for now** (owner, 2026-12-04). GitHub has no per-commit or per-PR visibility, and only Support can remove PRs or their diffs. The rewrite (`git filter-repo --sensitive-data-removal --replace-text`, Q2's replacements) fixes `main`, the branches and tags. Pushes to the read-only `refs/pull/*` fail by design. The old commits stay reachable through the 17 PR refs and by SHA in GitHub's cached views, including the 13 orphaned commits with a personal author address (A1, 2026-12-07: 18 PR refs and 16 orphaned commits). The owner evaluates that residual exposure after the purge and before G2: request Support (remove PR refs, cached commits, optionally the PRs), accept it, or keep the repo private. **G2 doesn't start until that decision is recorded here.**
 13. **Q4: moot.** This repository stays and becomes the public one; nothing is renamed or archived.
 14. **Q9: keep the freeze for pipeline infra releases** (owner, 2026-12-04). The pipeline prepares the change set and runs the guard, then waits at the `prod` approval. Before approving, the owner freezes the toolkit (`FreezeAssets=true`, the reviewed toolkit flow). The execute job runs `release:verify` with the freeze required and refuses without it. After execute, the owner reopens. No `requireFreeze: false` mode and no G4 relaxation for the freeze. The pipeline roles get no permission to update `PortfolioToolkit`. Frontend and backend CD don't use the frozen asset bucket and are unaffected.
+
+### Decisions (2026-12-07, owner, after A1; recorded by the orchestrator)
+
+15. **Q2 extended: five addresses, not three.** A1 found two more addresses on the site domain, a `contact@` and a five-letter role-word address, in the history of `docs/superpowers/plans/2026-12-02-ses-domain-identity.md` (`f6a037d..0e471e3`; current `main` has neither). Both join `replacements.txt`, as `mailbox@example.com` and `alias@example.com`. Every affected commit already comes after the first changed commit (`bbd681d`), so this changes no extra commit IDs. The domain `noreply@` address A1 also found in that file is Q2's third address and is already replaced everywhere.
+16. **gitleaks baseline: six expected hits, no beacon token.** gitleaks 8.30.1 doesn't flag the beacon token. It flags six `generic-api-key` values that are kept: the fixture token in `frontend/src/test/buildBootOrder.test.ts:8`, `frontend/src/test/cloudflareAnalytics.test.ts:6` and `docs/superpowers/plans/2026-12-02-csp-and-access-logs.md:274`, and the three public Easy DKIM tokens in `infra/bootstrap/policy.test.mjs:709-711`. Every gitleaks check in this plan (A3 Step 5, the A4 validation, A4b Step 2) expects exactly these six, matched by rule, path and line, because the rewrite changes their commit IDs. Any other hit means stop.
+17. **Q5 reversed for the AWS account ID: it is never publicly visible** (owner, 2026-12-07). Q5 still accepts the hosted zone ID, bucket names and change-set ARNs, but each of those that embeds the account ID is masked with it. A1 found the ID in no commit (all 203 published commits, the root stash and the 16 orphaned commits: 0), in no PR, issue or run metadata, and in exactly two places. It's in 176 step-header env echoes across the logs of the 12 `deploy.yml` "Build release artifact" runs. It's also in all 11 unexpired `portfolio-assembly-*` artifacts (`manifest.json`, `PortfolioStack.assets.json`, `PortfolioStack.template.json`, `tree.json`). So:
+    - **A4 Step 5 deletes those 12 runs**, with their logs and artifacts, plus any later run whose log or artifact holds the ID (rescanned there). The plan's links to run `47429787494` (Decision 5, the CSP plan) stay as plain IDs; the recorded fixture is in the repo.
+    - **Task A2b keeps it out from then on**, and merges before A3 Step 0. The account ID becomes the repository secret `PORTFOLIO_AWS_ACCOUNT`, which GitHub masks in logs, replacing the variable. The release assembly can't drop the ID while synth targets a real account, and any signed-in user can download a public repo's artifacts. So every artifact that holds an assembly is age-encrypted to the owner's public key, and the operator decrypts locally (owner's choice over private S3 upload and environment-agnostic synth).
+    - **CD (Parts F–I, K) follows the same rule.** Every workflow reads `secrets.PORTFOLIO_AWS_ACCOUNT`, never a variable. Every `configure-aws-credentials` step sets `mask-aws-account-id: true` (default `false`). Reusable calls pass the secret explicitly, not with `secrets: inherit`. Every artifact carrying an assembly or change-set data is age-encrypted, and the jobs that decrypt it get the identity from the environment secret `PORTFOLIO_RELEASE_AGE_IDENTITY` in `prod-plan` and `prod`. The first run of each new workflow is scanned for the ID (count only, expected 0) before it counts as done.
 
 ## Independent plan review (2026-12-05)
 
@@ -156,15 +165,29 @@ The frontend digest fix was confirmed, and the design stands. Three rollout corr
 
 Values are deliberately not reproduced. The commands in A1 print locations only.
 
-**The counts below are from 2026-12-02 and are stale.** `main` has grown since (190 commits
-reachable from this branch on 2026-12-04, including many plan documents with commit, run and
-change-set references). A1 reruns every scan and replaces these counts. A masked scan of the
-2026-12-04 tree found no non-fixture account ID, zone ID or private address.
+**A1 rerun (2026-12-07, at `e980451`).** These counts replace the 2026-12-02 ones where they
+differ; the bullets below keep the original findings.
 
-**Expected public hit:** the Cloudflare Web Analytics site token appears in
-`docs/superpowers/plans/2026-12-02-csp-and-access-logs.md` (Task 1 Step 6). It's public by design:
-every page ships it in the beacon tag, and it's the `VITE_CF_ANALYTICS_TOKEN` repository variable.
-gitleaks may still report it. A1 and A3 record it by fingerprint, not value, as expected.
+| Item                                                      | 2026-12-07                                                                                                       |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Commits reachable from every remote ref, PR refs included | 203 (172 non-merge); 0 outside `main`                                                                            |
+| PR refs                                                   | 18 (`refs/pull/1..18/head`, no merge refs); 0 open PRs                                                           |
+| Remote branches                                           | `main` plus 15 stale ones, all merged with a merged PR; deleted in A4 Step 3                                     |
+| Tags                                                      | 0                                                                                                                |
+| Orphaned commits served by SHA                            | 16 (see below)                                                                                                   |
+| Workflow runs                                             | 47; 0 logs and 0 of 11 unexpired artifacts hold an owner address                                                 |
+| AWS account ID                                            | 0 in git; in 12 release-build runs' logs and artifacts (Decision 17)                                             |
+| Commit metadata                                           | author emails empty except GitHub-noreply web-merge committers; trailers hold only the Anthropic noreply address |
+
+Addresses in content: the two `@gmail.com` and the domain `noreply@` addresses below (Q2), plus two
+more on the site domain in the SES plan's history (Decision 15). No new path, account ID, zone ID,
+phone number, postal address or personal Windows path; every other 12-digit, `Z…` and 32-hex hit
+is a fixture or a UUID tail.
+
+**Expected gitleaks hits:** the six fixture and DKIM fingerprints in Decision 16. The Cloudflare Web
+Analytics site token in `docs/superpowers/plans/2026-12-02-csp-and-access-logs.md` (Task 1 Step 6)
+is public by design (every page ships it, and it's the `VITE_CF_ANALYTICS_TOKEN` repository
+variable), and gitleaks doesn't flag it.
 
 - **Credentials: none found (2026-12-02).** `git grep` over all 44 commits reachable then found no
   `AKIA`/`ASIA` keys, private keys, GitHub tokens or quoted secret assignments. The only 12-digit
@@ -180,10 +203,13 @@ gitleaks may still report it. A1 and A3 record it by fingerprint, not value, as 
   `61efa79 → c63f5c6 → 03654a9 → a578864 → d37d944 → a8047d3 → b22f18d → 299ceea → 50018bc → 8207c07 → 6f8ff68 → 3cf030d → 40bce1d`
   (a root commit). This is the pre-rewrite copy of the history. Its author and committer email is a
   personal `@gmail.com` address, and `61efa79`/`c63f5c6` contain the same private addresses.
-  GitHub serves them by SHA, and they would become public with the repo.
+  GitHub serves them by SHA, and they would become public with the repo. **A1 (2026-12-07) found
+  16, not 13:** `d37d944` and `299ceea` are merges, and their second parents add `39e7dae → 96eb2f0`
+  (joining at `b22f18d`) and `489c393` (joining at `6f8ff68`). The three have the same personal
+  author and committer and no address in their patches. All 16 return HTTP 200.
 - **Pull-request refs.** `refs/pull/1/head` (`b52ce5f`), `refs/pull/2/head` (`fc9bc26`) and
-  `refs/pull/3/head` (`82828e3`) existed on 2026-12-02; later PRs (through #17) added more. Users
-  can't delete them. A1 lists the current set.
+  `refs/pull/3/head` (`82828e3`) existed on 2026-12-02; later PRs added more (18 on 2026-12-07).
+  Users can't delete them.
 - **Branches and tags.** On 2026-12-02 the remote had only `main` and no tags. A1 rechecks
   (`git ls-remote origin`).
 - **Repo settings (2026-12-02).** A `prod` environment already exists (created 2026-12-01). It holds
@@ -288,6 +314,12 @@ gitleaks may still report it. A1 and A3 record it by fingerprint, not value, as 
   `release-build.yml`), 1 day for CD artifacts.
 - No email address, AWS account ID or Cloudflare account ID or site tag is ever written into the
   repo or this plan. Cloudflare identifiers are GitHub environment variables (Decision 8).
+- The AWS account ID never appears in a log, job summary or plaintext artifact (Decision 17): it's
+  the secret `PORTFOLIO_AWS_ACCOUNT`, every `configure-aws-credentials` step sets
+  `mask-aws-account-id: true`, reusable calls pass the secret explicitly, and every artifact that
+  holds an assembly or change-set data is age-encrypted (`vars.PORTFOLIO_RELEASE_AGE_RECIPIENT`;
+  decrypting jobs read `secrets.PORTFOLIO_RELEASE_AGE_IDENTITY` from `prod-plan` or `prod`). Each
+  new workflow's first run is scanned for the ID (count only, expected 0).
 - Full gate before every commit: `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check`. Baselines
   on 2026-12-04: `test:tools` 124, infra 107, frontend 148, backend 22. The tests occasionally time
   out under parallel load; rerun once before calling anything a failure.
@@ -299,7 +331,7 @@ gitleaks may still report it. A1 and A3 record it by fingerprint, not value, as 
 
 ### Ordering
 
-1. **Part A, then B.** The purge (G1), A4b's residual-exposure report, the owner's Decision 12
+1. **Part A, then B.** A2b (account ID masked, artifact encrypted) merges before A3 Step 0. The purge (G1), A4b's residual-exposure report, the owner's Decision 12
    choice, and publication (G2) precede everything that needs environments or rulesets
    (free only for public repos) and everything whose logs must be safe to publish.
 2. **Part C and K1/K2** need no credentials. They can land before or after publication. C3 needs B2.
@@ -413,7 +445,7 @@ agent never runs gated commands itself.
 Decisions 12 and 13: this repository is rewritten in place and later made public. Nothing is
 renamed, archived or recreated, and there's no GitHub Support request for now. The rewrite fixes
 `main`, branches and tags. It can't touch the read-only `refs/pull/*`, PR diffs, or commits GitHub
-still serves by SHA (including the 13 orphaned commits). A4b records that residual exposure, and the
+still serves by SHA (including the 16 orphaned commits). A4b records that residual exposure, and the
 owner decides on it before G2.
 
 ### Task A1 (agent, read-only): scan every published candidate and record locations
@@ -463,6 +495,61 @@ owner decides on it before G2.
       No rotation is needed unless Step 1 or 2 shows otherwise. The three addresses are personal
       data that can't be rotated, which is why the history is rewritten.
 
+### Task A2b (agent + operator): keep the AWS account ID out of logs and artifacts (Decision 17)
+
+Merges before A3 Step 0, so the purge carries it and no later run prints the ID.
+
+**Files:** `.github/workflows/deploy.yml`, `scripts/deploy-workflow.test.mjs`, `README.md`
+(Releasing step 1, and the variables paragraph that says the workflows use no secrets).
+
+- [ ] **Step 0 (operator): key and secrets.**
+  - Install age locally (a release binary checked against its published checksum, or `winget install FiloSottile.age`).
+  - Run `age-keygen -o ~/portfolio-releases/release-age-identity.txt`, outside the repo. Back the
+    identity up offline: without it, no release artifact can be decrypted.
+  - `gh variable set PORTFOLIO_RELEASE_AGE_RECIPIENT -R 19CWI/my-portfolio` with the printed
+    public key. A recipient is public, so it's a variable.
+  - `gh secret set PORTFOLIO_AWS_ACCOUNT -R 19CWI/my-portfolio` (it prompts; the value is never on
+    a command line). Do the same for `PORTFOLIO_VALIDATION_AWS_ACCOUNT` only if a validation account
+    is in use (A1: it isn't set today).
+  - Keep the old `PORTFOLIO_AWS_ACCOUNT` variable until Step 5.
+- [ ] **Step 1: Failing tests** in `scripts/deploy-workflow.test.mjs`:
+  - `deploy.yml`'s only `secrets.` references are `secrets.PORTFOLIO_AWS_ACCOUNT` and
+    `secrets.PORTFOLIO_VALIDATION_AWS_ACCOUNT`. No workflow under `.github/workflows/` mentions
+    `vars.PORTFOLIO_AWS_ACCOUNT` or `vars.PORTFOLIO_VALIDATION_AWS_ACCOUNT`. The existing
+    assertions (no `id-token`, no `configure-aws-credentials`, no `environment:`) stay.
+  - After `release-assembly.mjs create`, an encrypt step fails when
+    `vars.PORTFOLIO_RELEASE_AGE_RECIPIENT` is empty, and writes `release.tar.age` with `age -R`.
+    The upload step's `path` is that one file; `release/` is never uploaded in plaintext.
+  - The age install is pinned: an Ubuntu archive package at a fixed version, or a release binary
+    checked against a SHA-256 written in the workflow. The test asserts whichever is chosen.
+  - The `Assembly SHA-256:` line is still printed (it fingerprints the plaintext assembly, which
+    holds no account ID in its hash).
+- [ ] **Step 2: Implement.** Switch both account lines in `deploy.yml` to `secrets.`; add the
+      install and encrypt steps (`tar -C release -cf - . | age -R <recipient file> -o release.tar.age`).
+      Update the error message to say "secret".
+- [ ] **Step 3: README.** Releasing step 1 downloads `release.tar.age`, then
+      `age -d -i ~/portfolio-releases/release-age-identity.txt -o "$release_dir.tar" "$release_dir/release.tar.age"`,
+      extracts it into `$release_dir`, and deletes the `.age` and `.tar` files. `release:prepare`
+      then runs unchanged and checks the assembly SHA-256. The variables paragraph lists
+      `PORTFOLIO_AWS_ACCOUNT` as the one repository secret, because logs mask secrets and not
+      variables. `PORTFOLIO_RELEASE_AGE_RECIPIENT` joins the variables.
+- [ ] **Step 4:** Full gate, commit `ci(release): mask the account ID and encrypt the release artifact`,
+      PR, merge (before A3 Step 0).
+- [ ] **Step 5 (operator + agent): verification run.** Run
+      `gh workflow run deploy.yml --ref main -f target=production -f expire-messages=true`. The
+      build job has no AWS access, so this only builds.
+  - **Agent:** count the account ID in the run's log, expecting 0, with `***` where the step
+    headers showed it. Then download the artifact, expecting exactly one file, `release.tar.age`,
+    with 0 plaintext occurrences.
+  - **Operator:** decrypt and extract it with the README commands, and confirm the release
+    directory appears (`manifest.json` among the files). `release-assembly.mjs` has only `create`;
+    the SHA-256 check against the logged value runs in the next real `release:prepare`.
+  - Then delete the variable: `gh variable delete PORTFOLIO_AWS_ACCOUNT -R 19CWI/my-portfolio`.
+    The run and its artifact can stay, since they're masked and encrypted.
+- [ ] **Known failure modes:**
+  - A step header still showing the ID means a job read the variable rather than the secret.
+  - `age: error: no identity matched` means the identity file doesn't match the variable's recipient.
+
 ### Task A3 (agent, local only): build the purged mirror and prove it clean
 
 **Files:** none in the repo. Everything lives in `<scratch>/purge/`.
@@ -478,8 +565,10 @@ owner decides on it before G2.
       The mirror includes `refs/pull/*`, so `changed-refs` can count affected PRs. GitHub's guide
       shows a normal clone; the mirror is deliberate here, for the count. (It is **not** pushed
       with `--mirror`; see A4 Step 3.)
-      The operator writes `<scratch>/purge/replacements.txt` (outside the repo) with three lines of
-      the form `<real address>==><placeholder from Q2>`. The agent never reads or prints this file's
+      The operator writes `<scratch>/purge/replacements.txt` (outside the repo) with five lines of
+      the form `<real address>==><placeholder from Q2 or Decision 15>`, plus one line
+      `<account ID>==><account>` as a guard (Decision 17; A1 found 0 occurrences, so it should change
+      nothing). The agent never reads or prints this file's
       values.
 - [ ] **Step 2b (agent): pointer replacements for every version of every file** (re-review
       finding 2). A cleanup commit after the rewrite would fix only the latest files; earlier
@@ -487,7 +576,7 @@ owner decides on it before G2.
       the pointers too.
   1. Rehearse Step 3 (addresses only) on a throwaway copy of the mirror. Its `filter-repo/commit-map`
      rows whose IDs differ are the **changed commits**.
-  2. Collect the pointer IDs: the 13 orphaned-chain SHAs and the PR-head SHAs from A1, plus every
+  2. Collect the pointer IDs: the 16 orphaned-chain SHAs and the PR-head SHAs from A1, plus every
      changed commit's old ID that appears, abbreviated or full, in any blob of
      `refs/heads/*` or `refs/tags/*` (`git grep -I -o -E '\b[0-9a-f]{7,40}\b' $(git rev-list --branches --tags)`,
      matched against the changed commits by prefix).
@@ -516,8 +605,9 @@ owner decides on it before G2.
       If the PR count is higher than A1 Step 6's PR refs, discard the mirror and stop.
 - [ ] **Step 5: Prove it clean.** Run gitleaks over all refs of the mirror
       (`gitleaks git --log-opts="--all" --redact --no-banner -f json -r <scratch>/purge/gitleaks.json <scratch>/purge/repo.git`).
-      Expected: no finding other than the beacon-token fingerprint. Then the masked greps:
-      zero `@gmail.com` and zero `@iwamototech.ca` hits on `git grep -I -e … $(git rev-list --all)`,
+      Expected: exactly Decision 16's six hits (rule, path and line). Then the masked greps:
+      zero `@gmail.com` and zero `@iwamototech.ca` hits, and zero occurrences of the account ID
+      (read from the private scratch file A1 left, never printed), on `git grep -I -e … $(git rev-list --all)`,
       and no `.pnpm-store` path in `git log --all --name-only`. Then the pointer scan over everything
       to be published: blobs of `git rev-list --branches --tags`, commit messages
       (`git log --branches --tags --format=%B`) and annotated tag messages
@@ -531,7 +621,7 @@ owner decides on it before G2.
       `git diff --name-status <old> <new>` in a scratch clone that has both (fetch the old mirror
       into it as a second remote). Expected: every changed path is either under `.pnpm-store/`
       (deleted) or a file whose diff (`git diff -U0 <old> <new> -- <path>`) changes only lines that
-      held one of the three addresses (now the Q2 placeholder) or a Step 2b pointer (now its
+      held one of the five addresses (now its placeholder) or a Step 2b pointer (now its
       marker). Print `path:changed-line-count` only, never line content. Any other difference means
       stop.
 - [ ] **Step 7: Record the commit map.** Confirm that `acac00a` through `329b1c9` (the 14 commits
@@ -585,9 +675,19 @@ typed as `APPROVE G1`.
     back to A3 Step 0. `protected branch hook declined` means a protection is still active: lift
     it (Step 2) and push again.
 - [ ] **Step 4: Restore** any protection recorded in Step 2.
-- [ ] **Step 5: Delete exposed runs and artifacts** that A1 Step 5 found:
-      `gh run delete <id> -R 19CWI/my-portfolio` for each listed run, and
-      `gh api -X DELETE repos/19CWI/my-portfolio/actions/artifacts/<id>` for each listed artifact.
+- [ ] **Step 5: Delete exposed runs and artifacts.** A1 found no run or artifact with an owner
+      address. It found the AWS account ID in the logs and artifacts of 12 `deploy.yml` runs
+      (Decision 17): `46749310270`, `46754608378`, `46760107512`, `46801343344`, `47161780758`,
+      `47178334617`, `47180320352`, `47205574546`, `47239934053`, `47267575938`, `47417222734` and
+      `47429787494`.
+  1. The agent rescans every run created since A1 the same way (log, and artifacts with nested
+     zips, against the private scratch value; print `run-id:count` only). Any hit is added to the
+     list. A2b's verification run must show 0.
+  2. `gh run delete <id> -R 19CWI/my-portfolio` for each listed run. Deleting a run deletes its
+     logs and artifacts.
+  3. Confirm: `gh api repos/19CWI/my-portfolio/actions/runs/<id>` returns HTTP 404 for each, and
+     `gh api repos/19CWI/my-portfolio/actions/artifacts --paginate --jq '.artifacts[] | select(.name | startswith("portfolio-assembly-")) | .id'`
+     lists only encrypted artifacts from after A2b.
 - [ ] **Step 6:** Removed. Stale branches are deleted inside Step 3's atomic push.
 - [ ] **Step 7: Retire every old clone.** Every existing clone and worktree holds the old history
       and must never push again: a single merge or push can reintroduce it. - In the root checkout, list `git worktree list`. For **each** worktree, and for the root
@@ -606,7 +706,7 @@ typed as `APPROVE G1`.
 
 **Agent validation after G1:** `git ls-remote origin` shows `HEAD`, `refs/heads/main`, any kept
 branches, and the unchanged `refs/pull/*`. `refs/heads/main` equals the mirror's `main`. A fresh
-clone scanned with gitleaks: `no leaks found` (or only the beacon-token fingerprint).
+clone scanned with gitleaks: exactly Decision 16's six hits.
 
 **Known failure modes:** `remote rejected … (protected branch hook declined)` means Step 2 missed a
 protection. `stale info` means the remote moved after the snapshot. A later `git push` from any pre-purge
@@ -615,11 +715,11 @@ clone reintroduces the history: Step 7 exists to make that impossible.
 ### Task A4b (agent, read-only): verify the live state and record residual exposure
 
 - [ ] **Step 1: Old SHAs.** For a sample of old IDs (three changed pre-purge commits from the commit
-      map, and three of the 13 orphaned commits), run
+      map, and three of the 16 orphaned commits), run
       `gh api repos/19CWI/my-portfolio/commits/<old-sha> --jq '.sha'`. Expected: still reachable
       (HTTP 200). This is why Decision 12 exists. Record each result.
 - [ ] **Step 2: New `main` is clean.** A fresh clone plus gitleaks and the masked greps: no address
-      and no finding other than the beacon-token fingerprint. Once code search indexes the push,
+      and no gitleaks hit beyond Decision 16's six. Once code search indexes the push,
       also `gh search code --repo 19CWI/my-portfolio '@gmail.com'` (count only).
 - [ ] **Step 3: PR diffs.** For each PR,
       `gh api repos/19CWI/my-portfolio/pulls/<n>/files --jq '.[].patch'` through the masked grep.
@@ -657,7 +757,7 @@ useful IDs in the **current** files only, pointing at the new commits.
       to audit reports too. Each touched report gets one line under its title: "Commit IDs updated
       after the 2026-12 history purge; the findings are unchanged." Add a sentence to
       `README.md › Security reviews` saying the same.
-- [ ] **Step 2b: Orphaned and PR-head markers become prose.** For example, "the 13-commit
+- [ ] **Step 2b: Orphaned and PR-head markers become prose.** For example, "the 16-commit
       pre-rewrite chain" and "PR #1's head". The values stay in the private report.
 - [ ] **Step 3:** `grep` the working tree for every ID in A3 Step 2b's list, both abbreviated and
       full. Expected: none. A3 Step 5 already proved the same for every published ref.
@@ -1164,7 +1264,7 @@ dispatched, and a denial alone doesn't prove the subject template is right. So t
       single job: `environment: prod`, job-level `permissions: { id-token: write, contents: read }`,
       then 1. a pinned `actions/github-script` step that calls `core.getIDToken('sts.amazonaws.com')`,
       decodes the payload and prints only `sub`, `job_workflow_ref`, `ref` and `environment`
-      (never the token); 2. a pinned `configure-aws-credentials` with `role-to-assume: arn:aws:iam::${{ vars.PORTFOLIO_AWS_ACCOUNT }}:role/portfolio-portfolio-gh-frontend`
+      (never the token); 2. a pinned `configure-aws-credentials` with `role-to-assume: arn:aws:iam::${{ secrets.PORTFOLIO_AWS_ACCOUNT }}:role/portfolio-portfolio-gh-frontend`
       and `aws-region: us-east-1`; 3. `aws sts get-caller-identity --query Arn`.
 
       The files are `.github/workflows/cd-frontend.yml` (the allowed name, a placeholder that G3
@@ -1737,8 +1837,10 @@ never check-only output`, `the analytics token reaches production builds only` a
 - [ ] **Step 1: Failing tests:**
   - `deploy.yml` is `workflow_dispatch` only, keeps the main-only `if:`, and calls
     `release-build.yml` with `retention-days: 7`.
-  - `release-build.yml` has no `id-token`, `secrets.`, `environment:`, `origin-stage` or
-    `PORTFOLIO_ORIGIN_STAGE`. Its steps are in the order check → strict synth → CSP coverage →
+  - `release-build.yml` has no `id-token`, `environment:`, `origin-stage` or
+    `PORTFOLIO_ORIGIN_STAGE`, and no `secrets.` other than the account secrets A2b introduced, which
+    it declares under `on.workflow_call.secrets` and both callers pass explicitly (Decision 17). It
+    keeps A2b's encrypt step and uploads only `release.tar.age`. Its steps are in the order check → strict synth → CSP coverage →
     package. `VITE_CF_ANALYTICS_TOKEN` appears exactly twice, both on the one production-only build env
     line (the key and `vars.VITE_CF_ANALYTICS_TOKEN`).
   - `cd-infra.yml`: triggers `push` paths `infra/**` (with `!infra/bootstrap/**`) and
@@ -1754,7 +1856,8 @@ never check-only output`, `the analytics token reaches production builds only` a
     `PORTFOLIO_PIPELINE_PREPARE: 'true'`. It fails when `guard == 'tripped'` unless
     `inputs.allow-guarded-changes`.
   - `execute`: `environment: prod`, role `gh-infra-execute` chained to
-    `…portfolio-portfolio-execute-us-east-1`. It downloads the release artifact, checks its
+    `…portfolio-portfolio-execute-us-east-1`. It downloads the release artifact, decrypts it with
+    `secrets.PORTFOLIO_RELEASE_AGE_IDENTITY` (Decision 17), checks its
     digest, and runs `node scripts/verify-release-assets.mjs <release-dir> <commit> <run-id> <assembly-sha256> <change-set-arn>`
     with the freeze required (the script's only mode), so it refuses unless
     `FreezeAssets=true` is in effect. Only then `aws cloudformation execute-change-set` and
@@ -1980,7 +2083,7 @@ or Route 53 change.
   environment variables `CLOUDFLARE_ACCOUNT_ID` and `CF_ANALYTICS_SITE_TAG` in both environments,
   passed as `TF_VAR_cloudflare_account_id` and `TF_VAR_analytics_site_tag`. They're never
   committed. The state bucket name is passed with `-backend-config` from the existing
-  `PORTFOLIO_AWS_ACCOUNT` repository variable.
+  `PORTFOLIO_AWS_ACCOUNT` repository secret (Decision 17).
 - **Plans run on `main` only (Decision 2).** The OIDC subject includes `job_workflow_ref`, which for
   a PR is `…@refs/pull/<n>/merge`, so a PR plan would need `StringLike`. PRs get credential-free
   `fmt`/`validate`/`tflint` (K2). The reviewer reads the `main` plan before approving `apply`.
@@ -2146,7 +2249,7 @@ pnpm) and `scripts/terraform-plan.test.mjs`
   - `apply`: `needs: plan`, `if: needs.plan.outputs.changes != '0'`, `environment: cloudflare`,
     role `…gh-tf-apply`. It re-plans with the lock (`-lock-timeout=60s`), summarizes, refuses unless
     its `digest` equals `needs.plan.outputs.digest`, then runs `terraform apply -input=false tfplan`.
-  - Both jobs: `init -input=false -lockfile=readonly -backend-config=bucket=portfolio-portfolio-tfstate-${{ vars.PORTFOLIO_AWS_ACCOUNT }}-us-east-1`.
+  - Both jobs: `init -input=false -lockfile=readonly -backend-config=bucket=portfolio-portfolio-tfstate-${{ secrets.PORTFOLIO_AWS_ACCOUNT }}-us-east-1`.
     `TF_VAR_cloudflare_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}` and
     `TF_VAR_analytics_site_tag: ${{ vars.CF_ANALYTICS_SITE_TAG }}`.
     `CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}` at **step** level, only on the
