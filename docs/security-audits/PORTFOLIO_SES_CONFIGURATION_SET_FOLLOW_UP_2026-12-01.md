@@ -1,15 +1,17 @@
 # SES configuration set review follow-up
 
-December 1, 2026 · `<pre-purge commit>` → `<pre-purge commit>` · [Original review](PORTFOLIO_SES_CONFIGURATION_SET_DIFFERENTIAL_REVIEW_2026-12-01.md)
+Commit IDs updated after the 2026-12 history purge; the findings are unchanged.
+
+December 1, 2026 · `eaeaeec` → `c179478` · [Original review](PORTFOLIO_SES_CONFIGURATION_SET_DIFFERENTIAL_REVIEW_2026-12-01.md)
 
 **Correct the asset verification in B3b before production execution.** The plan now requires the freeze. Its commands still allow an operator to proceed without verifying every object the reviewed change set will use. The SES changes for L-01 and L-03 close those findings. The remaining Lambda availability risk is reasonable to accept for this rollout with an accurate rollback note and log query.
 
 | Finding | Disposition | Remaining work |
 | --- | --- | --- |
-| M-01 · Mutable release assets | Partially remediated in `<pre-purge commit>` | Make the reference and download checks stop on failure. Verify the exact freeze deny and the actual asset locations. |
-| L-01 · Toolkit configuration-set scope | Closed in `<pre-purge commit>` | The execution grant and workload boundary use the exact set name. The sender and recipient conditions remain in place. |
+| M-01 · Mutable release assets | Partially remediated in `c179478` | Make the reference and download checks stop on failure. Verify the exact freeze deny and the actual asset locations. |
+| L-01 · Toolkit configuration-set scope | Closed in `40eee0d` | The execution grant and workload boundary use the exact set name. The sender and recipient conditions remain in place. |
 | L-02 · Lambda update and rollback availability | Runtime risk accepted | Fix the log filter and qualify the statements about update order and duration. |
-| L-03 · Old configuration-set cleanup | Closed for this rollout in `<pre-purge commit>` | B6 defers detachment and deletion to a separate change with a sender inventory. |
+| L-03 · Old configuration-set cleanup | Closed for this rollout in `c179478` | B6 defers detachment and deletion to a separate change with a sender inventory. |
 
 ## M-01 · The required freeze needs a reliable verification step
 

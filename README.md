@@ -543,6 +543,7 @@ owner as an SES recipient before changing the address. [SNS unsubscribe](https:/
 
 Audit reports live in [docs/security-audits/](docs/security-audits/). The remediation plan for the
 2026-11-30 review is in [docs/superpowers/plans/](docs/superpowers/plans/2026-12-01-security-audit-remediation.md).
+Commit IDs in the reports were updated after the 2026-12 history purge; the findings are unchanged.
 
 ### Custom domain
 

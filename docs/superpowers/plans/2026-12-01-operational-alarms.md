@@ -36,7 +36,7 @@ complete that spec.
 
 ## Plan status (2026-12-02 review)
 
-Reviewed after the authoring session crashed. The plan was committed complete (`<pre-purge commit>`), and no
+Reviewed after the authoring session crashed. The plan was committed complete (`b32baaf`), and no
 task had started. Verified against the code:
 
 - Infra baseline is 28 tests and tools baseline is 35. `aws-cdk-lib` 2.278 has
@@ -54,13 +54,13 @@ Changes from the review:
 PR #4 merged the [security release closeout](2026-12-01-security-audit-remediation.md#close-out-evidence-2026-12-02).
 It verified the active Lambda, stack-owned configuration set, contact delivery, attached WAF and
 open publication. The 28 infrastructure tests and 35 tooling tests passed on the merged baseline.
-Task 1 is committed as `<pre-purge commit>`. The two new infrastructure tests failed for the missing resources
+Task 1 is committed as `a888ed2`. The two new infrastructure tests failed for the missing resources
 before implementation. The full `pnpm check` then passed with synthetic CI settings. The operator
 completed Task 0. The WAF alarm uses the same planned whole-ACL signal, with the observed dimensions.
 The available permissions scope to the named resources. Re-review if rollout produces evidence that
 an account-wide read, an additional role grant, or a different signal is required.
 
-Task 2 is committed as `<pre-purge commit>` and Task 3 as `<pre-purge commit>`. The full local gate passed with 37
+Task 2 is committed as `2d8f5f3` and Task 3 as `f8049aa`. The full local gate passed with 37
 infrastructure and 42 tooling tests. Local synthesis compared with the saved closeout template
 found exactly the 12 planned resource additions and no existing logical resources removed or
 retyped. The toolkit template preserves all prior resources and adds the scoped managed policy.
@@ -264,7 +264,7 @@ ROADMAP #13 deletes that stage, and it should delete them along with it.
 Run: `pnpm --filter @portfolio/infra test && HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ pnpm synth`
 Expected: all infra tests pass, and synth succeeds.
 
-- [x] **Step 5: Commit** (`<pre-purge commit>`).
+- [x] **Step 5: Commit** (`2d8f5f3`).
 
 ```bash
 git add infra/lib infra/test
@@ -314,7 +314,7 @@ Expected: the four grant tests fail on the missing permissions. The attachment a
 Run: `HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ pnpm check`
 Expected: lint, format, tool tests, typecheck, tests, build and synth all pass.
 
-- [x] **Step 5: Commit** (`<pre-purge commit>`).
+- [x] **Step 5: Commit** (`f8049aa`).
 
 ```bash
 git add infra/bootstrap
@@ -355,8 +355,8 @@ The SES plan's Part B is the template. Run its B0–B4 steps with these differen
 
 ### Rollout evidence (2026-12-03)
 
-- Production run `47161780758` built commit `<pre-purge commit>` with assembly SHA-256 `4121cb2ae8e76c18ae0ff758a1b5974e06ed4d4948ccd92fd15450a913c87536`.
-- Deployed change set `arn:aws:cloudformation:us-east-1:<account>:changeSet/portfolio-<pre-purge commit>-47161780758-db66db8f/6ebce61a-98b3-4b5c-9590-492dba078e59`.
+- Production run `47161780758` built commit `fdb0a3f66bc744104c29af9298b91b568ab5b127` with assembly SHA-256 `4121cb2ae8e76c18ae0ff758a1b5974e06ed4d4948ccd92fd15450a913c87536`.
+- Deployed change set `arn:aws:cloudformation:us-east-1:<account>:changeSet/portfolio-fdb0a3f66bc7-47161780758-db66db8f/6ebce61a-98b3-4b5c-9590-492dba078e59`.
 - The toolkit attached `AlarmProvisioningPolicy` to the CloudFormation execution role. All four live policy statements matched the reviewed template.
 - The application change set added the 12 expected resources. The only conditional replacement was on `CDKMetadata`, where only `Analytics` changed. Every other existing resource definition matched the live template. Verification matched six frozen objects and six change-set asset references. `PortfolioStack` reached `UPDATE_COMPLETE` on the reviewed change set.
 - The signed SNS confirmation used `AuthenticateOnUnsubscribe=true`. SNS reported `ConfirmationWasAuthenticated=true` and `PendingConfirmation=false`. The `contact-errors` test delivered one `ALARM` email and one `OK` recovery email.

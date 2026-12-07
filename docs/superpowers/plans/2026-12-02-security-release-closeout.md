@@ -36,7 +36,7 @@ Operator rollout style follows
 | Q7  | Teardown of `~/.portfolio-migration`: reinstall the pinned CDK CLI per README (step 3 of the workstation setup, integrity-checked) or move the existing extracted copy?                                                                               | Reinstall per README into `~/portfolio-cdk-cli`.                                      | Task 7    |
 | Q8  | Which migration leftovers can the operator remove after preserving the release records and artifacts?                                                                                                                                                 | Retain each target pending explicit approval.                                         | Task 7    |
 
-## Facts found while writing this plan (2026-12-02, `main` = `<pre-purge commit>`)
+## Facts found while writing this plan (2026-12-02, `main` = `e143bc4`)
 
 These contradict or sharpen ROADMAP/TODO. The executor re-checks them in Task 1 rather than trusting
 either source.
@@ -44,15 +44,15 @@ either source.
 1. **#1 may already be deployed.** ROADMAP and `TODO.md` say the contact form returns 502. But the
    SES plan's spec cites a CloudWatch log of a request that reached `ses:SendEmail` on 2026-12-01
    (so the Lambda was starting), and its B6 section says "Done 2026-12-02, after the rollout", with
-   "Validation send: the contact form". Its B0–B5 boxes are unticked. The fix (`<pre-purge commit>`, "fix
-   lambda") and the SES configuration set (`<pre-purge commit>`…`<pre-purge commit>`) are both on `main`.
+   "Validation send: the contact form". Its B0–B5 boxes are unticked. The fix (`1d71e9b`, "fix
+   lambda") and the SES configuration set (`de860fd`…`40eee0d`) are both on `main`.
 2. **"Steps 14–16" and "step 5" in the operator's TODO are not README steps.** README › Releasing has
    five steps, and its step 5 is "Publish media". They are steps of the local, uncommitted
    `scripts/migrate-fresh-deploy.sh` (gitignored through `.git/info/exclude`): 14
    `prepare_change_set`, 15 `execute_change_set`, 16 `verify`, 5 `delete_retained_buckets`. That
    script's prepare → execute path has **no asset freeze and no `pnpm release:verify`**, which the
    README now requires (M-01). This plan uses the README path, not the script.
-3. **The README change is committed and merged** (PR #3, `<pre-purge commit>`); the main checkout's only local
+3. **The README change is committed and merged** (PR #3, `5763673`); the main checkout's only local
    change is `TODO.md`. The operator TODO's "README runbook change isn't committed" is stale.
 4. The operator TODO calls narrowing the toolkit's `*` IDs "roadmap #10"; it is **#11** (#10 is alarms).
 5. **The current site bucket very likely shares the old bucket's prefix.** The stack was recreated
@@ -138,7 +138,7 @@ either source.
    `SiteBucketName` output and the bucket's `aws:cloudformation:stack-id` tag with the live stack ID
    before either gate.
 2. **Declaring #1 done from a stale deployment.** "The form works" isn't the criterion; Task 1 ties
-   the live change set to a commit that contains `<pre-purge commit>`, and Task 3 ties one response `id` to
+   the live change set to a commit that contains `1d71e9b`, and Task 3 ties one response `id` to
    exactly one `Stored message` log line and one email.
 3. **Origin restrictions.** Task 4 matches the live Lambda URL auth, CloudFront origin access
    control and function policy against the repository assertions. Prior observations count as live
@@ -259,8 +259,8 @@ its observed status for follow-up.
       configuration with the prepare record or reviewed release artifact when available. Then:
 
 ```sh
-git merge-base --is-ancestor <pre-purge commit> <headSha> && echo HAS-LAMBDA-FIX
-git merge-base --is-ancestor <pre-purge commit> <headSha> && echo HAS-SES-SET
+git merge-base --is-ancestor 1d71e9b <headSha> && echo HAS-LAMBDA-FIX
+git merge-base --is-ancestor 40eee0d <headSha> && echo HAS-SES-SET
 git diff --name-only <headSha> <reviewed-main-sha>
 ```
 

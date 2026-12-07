@@ -1,6 +1,8 @@
 # SES release verifier review
 
-December 1, 2026 · `<pre-purge commit>` → `<pre-purge commit>` · [Prior follow-up](PORTFOLIO_SES_CONFIGURATION_SET_FOLLOW_UP_2026-12-01.md)
+Commit IDs updated after the 2026-12 history purge; the findings are unchanged.
+
+December 1, 2026 · `c179478` → `7a8c74c` · [Prior follow-up](PORTFOLIO_SES_CONFIGURATION_SET_FOLLOW_UP_2026-12-01.md)
 
 | Finding | Disposition |
 | --- | --- |

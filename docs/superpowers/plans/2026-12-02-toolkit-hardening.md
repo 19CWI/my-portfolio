@@ -44,8 +44,8 @@
 
 ### Step 1 (agent, no credentials): baseline snapshots
 
-- [x] Confirm the baselines on `<pre-purge commit>`: settings-free `pnpm check` passed, with 67 tool tests and 69 infra tests.
-- [x] Snapshot the strict synth output for both stacks. The worktree snapshots for `<pre-purge commit>` are under `.turbo/toolkit-hardening/<pre-purge commit>/`. For a new run, install the locked dependencies, run `pnpm build` and set `$SNAP` to a fresh absolute scratchpad path outside the formatter's scope. Run from the worktree root with AWS credentials disabled and omit the check-only context. These synthetic account and zone values are for comparing local outputs.
+- [x] Confirm the baselines on `fcdb504`: settings-free `pnpm check` passed, with 67 tool tests and 69 infra tests.
+- [x] Snapshot the strict synth output for both stacks. The worktree snapshots for `fcdb504` are under `.turbo/toolkit-hardening/fcdb504/`. For a new run, install the locked dependencies, run `pnpm build` and set `$SNAP` to a fresh absolute scratchpad path outside the formatter's scope. Run from the worktree root with AWS credentials disabled and omit the check-only context. These synthetic account and zone values are for comparing local outputs.
 
 ```sh
 HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ CDK_DEFAULT_ACCOUNT=123456789012 PORTFOLIO_ORIGIN_STAGE=signed \
@@ -464,11 +464,11 @@ The narrowing itself is parameter values: no code, applied in B1. This task stop
 ### Task 6: Roadmap, review, PR
 
 - [x] Mark #11–13 and the Phase 2 entry as next in `ROADMAP.md`. The branch is ready for review. B6 records the rollout.
-- [x] Repeat Task 1 Step 5 for the full implementation. Both strict templates and both asset manifests are byte-identical to the `<pre-purge commit>` baseline.
+- [x] Repeat Task 1 Step 5 for the full implementation. Both strict templates and both asset manifests are byte-identical to the `fcdb504` baseline.
 - [ ] Complete an independent review of the whole branch.
 - [ ] Open a PR to `main` once authorized. CI must pass before the owner reviews and merges.
 
-**Local implementation evidence:** Tasks 1–5 are committed as `<pre-purge commit>`, `<pre-purge commit>`, `<pre-purge commit>`, `<pre-purge commit>` and `<pre-purge commit>`. The final settings-free `pnpm check` passed with 78 tool tests and 68 infra tests. The reviewed R2 template renders to 24,531 bytes in compact JSON. Fresh synths and the R2 render are saved under `.turbo/toolkit-hardening/<pre-purge commit>/` in the worktree.
+**Local implementation evidence:** Tasks 1–5 are committed as `99acc52`, `24f3a5e`, `8c05c78`, `5b71a51` and `84fa2d4`. The final settings-free `pnpm check` passed with 78 tool tests and 68 infra tests. The reviewed R2 template renders to 24,531 bytes in compact JSON. Fresh synths and the R2 render are saved under `.turbo/toolkit-hardening/fcdb504/` in the worktree.
 
 ---
 
@@ -631,7 +631,7 @@ Expected: `FAILED` and `UNAVAILABLE` with `The submitted information didn't cont
 
 ### Rollout evidence (2026-12-03)
 
-- R2 used the version-34 toolkit from merge commit `<pre-purge commit>` and change set `arn:aws:cloudformation:us-east-1:<account>:changeSet/awscli-cloudformation-package-deploy-1796345125/c002545a-b415-42c3-b3e5-29c4d94cf11a`.
+- R2 used the version-34 toolkit from merge commit `88fea5f43afcab2e0e5db73730f9f695a37abd0f` and change set `arn:aws:cloudformation:us-east-1:<account>:changeSet/awscli-cloudformation-package-deploy-1796345125/c002545a-b415-42c3-b3e5-29c4d94cf11a`.
 - The preflight showed no legacy HTTP API and an in-sync production toolkit. R2 retained all five narrowed IDs and set `AllowWildcardIds=false`. CloudFormation applied the seven reviewed in-place updates and returned `UPDATE_COMPLETE` for the exact change set. It reported bootstrap version `34` and `FreezeAssets=false`.
 - Admin and prepare both read version `34` from SSM, and both operator profiles resolved to the expected roles. Prepare could assume the file-publishing role without an external ID. STS rejected the same request with `AccessDenied` when an external ID was supplied.
 - Probe run `47239934053` built the toolkit merge commit with assembly SHA-256 `3f24d7c1207dd6c9bbd16b254eaa5477c1a96e198426ecfc19f16da25c29f2d6`. CDK reported `PortfolioStack (no changes)`. The exact probe change set was `FAILED` and `UNAVAILABLE` because the submitted information contained no changes. The application stack stayed on its existing release, and publication remained open.
@@ -642,9 +642,9 @@ Expected: `FAILED` and `UNAVAILABLE` with `The submitted information didn't cont
 
 **#10 operational alarms** deployed and verified on 2026-12-03. Preserve the existing WAF alarm and alarm provisioning policy. The alarm policy adds no `Resource: "*"` statements. [Rollout evidence](2026-12-01-operational-alarms.md#rollout-evidence-2026-12-03).
 
-**#4, #19 and #20 launch media** released on 2026-12-03 from `<pre-purge commit>`. Use the current builds for synth parity checks. Before B5, compare with the latest deployed release, including the frontend assets. [Rollout evidence](2026-12-02-launch-media-polish.md).
+**#4, #19 and #20 launch media** released on 2026-12-03 from `79e9da6`. Use the current builds for synth parity checks. Before B5, compare with the latest deployed release, including the frontend assets. [Rollout evidence](2026-12-02-launch-media-polish.md).
 
-**#16–17 synth fixture and feature flags** are merged and released. `<pre-purge commit>` included the partition-literal batch, and `<pre-purge commit>` recorded its deployment. CloudFormation stored the new literal ARN expressions and reported only two site asset updates. The current flag inventory is decided and has no remaining deployment batch. Preserve the fixture guard, the strict release synth and the recorded flag decisions. [Rollout evidence](2026-12-02-synth-fixture-and-feature-flags.md#part-b-evidence-2026-12-03-recorded-by-the-orchestrator).
+**#16–17 synth fixture and feature flags** are merged and released. `797aa3d` included the partition-literal batch, and `fcdb504` recorded its deployment. CloudFormation stored the new literal ARN expressions and reported only two site asset updates. The current flag inventory is decided and has no remaining deployment batch. Preserve the fixture guard, the strict release synth and the recorded flag decisions. [Rollout evidence](2026-12-02-synth-fixture-and-feature-flags.md#part-b-evidence-2026-12-03-recorded-by-the-orchestrator).
 
 **#9 per-component CI/CD (future OIDC roles in the toolkit):** new roles must keep the split (a prepare-like CD role never executes, and approval is the `prod` environment). Their policies reference `${DistributionId}`, never `*`: frontend CD's `cloudfront:CreateInvalidation` gets the narrowed ARN for free. `AssumeRoleWithWebIdentity` is a different action, so the `sts:ExternalId` trust condition doesn't apply to it. If GitHub's token passes session tags, those trust policies need `sts:TagSession` too. Each #9 toolkit deploy keeps `BOOTSTRAP_VERSION` and `BootstrapVariant`, and goes through G2-style review.
 
@@ -657,4 +657,4 @@ Expected: `FAILED` and `UNAVAILABLE` with `The submitted information didn't cont
 - #12: the pinned CLI's standard template is **version 34**, not 21. The `< 21` threshold belongs to the CLI notice, not to the version to publish.
 - #11 needs no template change to narrow. The IDs are already parameters; only the guard (Task 4) is code.
 - The toolkit update snippets in `infra/bootstrap/README.md` and the root README leave out `--profile admin` and execute without a review step. Task 5 fixes both.
-- ROADMAP #1 ("Deploy the contact Lambda fix") is still 🔜, but the SES plan's Part B release (2026-12-01/02) ran on a `main` that already contained `<pre-purge commit> fix lambda`, and its B5 verified delivery. #1 is probably done. Confirm and update it separately.
+- ROADMAP #1 ("Deploy the contact Lambda fix") is still 🔜, but the SES plan's Part B release (2026-12-01/02) ran on a `main` that already contained `1d71e9b fix lambda`, and its B5 verified delivery. #1 is probably done. Confirm and update it separately.

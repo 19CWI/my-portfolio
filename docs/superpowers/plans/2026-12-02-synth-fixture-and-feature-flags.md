@@ -33,19 +33,19 @@
    BucketDeployment policy and the alarms topic policy). 5. Reject `useCdkManagedLogGroup`. 6. Landing
    order as recommended, except that PR #8's unreleased author meta ships **in** the Batch 2 release instead of before it, and Task 7 lands on this branch with Tasks 1–6 (one PR, one release).
 
-Re-review (2026-12-03, after merging `<pre-purge commit>` as `<pre-purge commit>`): `aws-cdk-lib` is still 2.278.0; the 86
+Re-review (2026-12-03, after merging `7d466b2` as `68a82a7`): `aws-cdk-lib` is still 2.278.0; the 86
 undecided flags and the 82 `<unset>` count are unchanged; per-flag synths on the current stack (alarms
 and media included) confirmed 83 template-neutral flags, the two rejected flags' diffs, and the fourth
 partition-literals row. The alarms policy (`AlarmTopic`) already allows `sns:SetTopicAttributes`.
 
 ### Part A implementation notes (Tasks 1–6, 2026-12-03, recorded by the orchestrator)
 
-Commits <pre-purge commit> (Task 1), <pre-purge commit> (2), <pre-purge commit> (3), <pre-purge commit> (4), <pre-purge commit> (5), <pre-purge commit> (6). Tests: infra
+Commits 1933ee0 (Task 1), 4a83acb (2), e6e6939 (3), 0b4ac42 (4), 4a42aa3 (5), 339c884 (6). Tests: infra
 37 → 44 → 62, tools 63 → 66, frontend 107, backend 21. From Task 2 on, `env -u HOSTED_ZONE_ID -u
 CDK_DEFAULT_ACCOUNT pnpm check` passes with no `.env`; `release-assembly.mjs create` refuses real
 check-only output. Per batch, both configs: template `No changes.`, manifest differs only in
 `feature-flag-report` `userValue`; `cdk flags` `<unset>` went 82 → 72 → 60 → 1 (partition literals).
-Whole branch vs `main` `<pre-purge commit>`: templates and stack manifest identical in both configs.
+Whole branch vs `main` `7d466b2`: templates and stack manifest identical in both configs.
 
 Deviations: Task 1's gate still needed the `HOSTED_ZONE_ID` prefix (strict synth until Task 2); one
 test reads `artifact.environment.name` (the assembly API returns an object); the "undecided flags stay
@@ -58,14 +58,14 @@ the CDK CLI writes the credential account into a strict synth's asset URLs even 
 
 ### Review fixes and Task 7 (2026-12-03, recorded by the orchestrator)
 
-Differential review of <pre-purge commit>..<pre-purge commit>: no security regressions; two low notes, both fixed in
-<pre-purge commit>. L-1: `release-assembly.mjs` exports `SYNTH_FIXTURE_HOSTED_ZONE_ID`, and "release guards refuse
+Differential review of da55618..339c884: no security regressions; two low notes, both fixed in
+9088ff0. L-1: `release-assembly.mjs` exports `SYNTH_FIXTURE_HOSTED_ZONE_ID`, and "release guards refuse
 exactly the check-only synth fixture values" pins it, plus the fixture-account refusals in
 `prepare-release.mjs` and deploy.yml, to `config.ts` (mutation-tested). L-2: `synth:check`'s turbo env no
 longer lists `CDK_DEFAULT_ACCOUNT` (fixture synths with two different accounts were byte-identical);
 the workflow test pins that and keeps it on strict `synth`.
 
-Task 7 (<pre-purge commit>): exactly the four approved `~` rows in both configs; resolving every partition join in
+Task 7 (f022b68): exactly the four approved `~` rows in both configs; resolving every partition join in
 those four properties of the before-template reproduces the after-template exactly. `cdk flags`: 0
 `<unset>`. ROADMAP #17 stays 📋 until Part B is verified. Tests: tools 67, infra 63, frontend 107,
 backend 21; settings-free gate passes.
@@ -94,7 +94,7 @@ Totals over the 86: 83 adopted with zero template change (82 no-op + `explicitSt
 - Flags change only in `infra/cdk.json`, and each batch is its own commit with its expected template changes pinned in `infra/test/flag-decisions.ts`. A batch with a non-empty expected change ships in a release containing nothing else (one owner-approved exception: PR #8's frontend change rides with Batch 2).
 - Never widen `infra/bootstrap/portfolio-execution-policy.json` to make a flag deploy. Never grant `iam:DeleteRolePermissionsBoundary`. If a flag needs a new permission, reject it.
 - The agent runs no AWS command, pushes nothing and opens no PR. Operator commands use profiles `admin`, `portfolio-prepare` and `portfolio-execute`, and region `us-east-1`.
-- Full gate before each commit, from the repo root: `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check` (Git Bash). Baselines at `<pre-purge commit>` (origin/main `<pre-purge commit>` merged): infra 37 tests, tools 63 tests, frontend 107.
+- Full gate before each commit, from the repo root: `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check` (Git Bash). Baselines at `68a82a7` (origin/main `7d466b2` merged): infra 37 tests, tools 63 tests, frontend 107.
 
 ## Review Focus
 
@@ -348,7 +348,7 @@ Expected: both template diffs print exactly the batch's `EXPECTED_CHANGES`, or `
   - `~ /Resources/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265/Properties/PermissionsBoundary`
   - `~ /Resources/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRoleDefaultPolicy88902FDF/Properties/PolicyDocument/Statement`
   - `~ /Resources/OperationalAlarmsTopicPolicyF3EB4FEC/Properties/PolicyDocument/Statement`
-- Value test (review I-1, <pre-purge commit>): `partition-literals batch only turns partition joins into arn:aws literals`, in both configs. The before-template with pure-string partition joins resolved **only at the four `EXPECTED_CHANGES` paths** (`resolvePartitionJoinsAt` in `flag-decisions.ts`) must deep-equal the after-template. Scoped, not whole-template: the flag leaves the AWS-managed `AWSLambdaBasicExecutionRole` ARNs in `ManagedPolicyArns` as joins. A mutation (`s3:PutObject` added inside an approved statement) passes the path-list test and fails this one.
+- Value test (review I-1, be4ffc0): `partition-literals batch only turns partition joins into arn:aws literals`, in both configs. The before-template with pure-string partition joins resolved **only at the four `EXPECTED_CHANGES` paths** (`resolvePartitionJoinsAt` in `flag-decisions.ts`) must deep-equal the after-template. Scoped, not whole-template: the flag leaves the AWS-managed `AWSLambdaBasicExecutionRole` ARNs in `ManagedPolicyArns` as joins. A mutation (`s3:PutObject` added inside an approved statement) passes the path-list test and fails this one.
 - New test: `it('leaves no recommended flag undecided')`. Every key of `CURRENTLY_RECOMMENDED_FLAGS` is in a batch, in `REJECTED_FLAGS`, or in `PRE_EXISTING_FLAGS` (the four flags `cdk.json` already set before this plan: move it from `feature-flags.test.ts` to `flag-decisions.ts` and export it).
 - In the Step 5 diff, each `after:` value must equal the `before:` value with `{"Fn::Join":["",["arn:",{"Ref":"AWS::Partition"},…]]}` resolved to `arn:aws…`, and no other text changed. The agent checks this by eye on the printed JSON and quotes the four before/after pairs in the PR description.
 - #10's topic policy line is included (owner-approved on re-review, 2026-12-03). Any other extra line (for example from #6 or #14) means stop and get explicit approval.
@@ -526,8 +526,8 @@ aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$releas
 ### Part B evidence (2026-12-03, recorded by the orchestrator)
 
 - **B0:** `PortfolioStack` `UPDATE_COMPLETE` (last updated by the media release), `FreezeAssets=false`. Update-handler actions: `AWS::IAM::Role` lists `UpdateRole`, `UpdateRoleDescription` and `DeleteRolePermissionsBoundary`, which the execution policy doesn't grant; none applies to an identical boundary with unchanged description and session duration. `AWS::IAM::Policy` needs only `PutRolePolicy`/`DeleteRolePolicy` (granted); `AWS::SNS::TopicPolicy` needs `sns:SetTopicAttributes` (granted by `AlarmTopic`). The Git Bash `node` alias (winpty) can't read a pipe; the working form saves each schema to a file and calls `node.exe`.
-- **B1:** run `47205574546`, commit `<pre-purge commit>`, assembly SHA-256 `9c4e32e04f3f39a24848474146484bd3badca1151fc0303226dc747372d361b9`; `PortfolioSynthFixture` count `0`. First release built by `pnpm check` then strict `pnpm synth`.
-- **B2:** `exit=0`; change set `arn:aws:cloudformation:us-east-1:<account>:changeSet/portfolio-<pre-purge commit>-47205574546-a8090149/2e60fb60-1c6a-4b1d-8529-0becfd86f385`. Only the two site assets and the template were published.
+- **B1:** run `47205574546`, commit `797aa3dee3343ea76d3940a2e83d02284f0a8951`, assembly SHA-256 `9c4e32e04f3f39a24848474146484bd3badca1151fc0303226dc747372d361b9`; `PortfolioSynthFixture` count `0`. First release built by `pnpm check` then strict `pnpm synth`.
+- **B2:** `exit=0`; change set `arn:aws:cloudformation:us-east-1:<account>:changeSet/portfolio-797aa3dee334-47205574546-a8090149/2e60fb60-1c6a-4b1d-8529-0becfd86f385`. Only the two site assets and the template were published.
 - **B3 (deviation, accepted):** the change set had **two** rows, `Modify Custom::CDKBucketDeployment` `SiteDeployShell…` and `SiteDeployStatic…` (Conditional, `SourceObjectKeys` only), and **none** of the four partition-literal rows. The release template did contain the literal ARNs at all four paths. CloudFormation resolves static pseudo-parameters (`AWS::Partition`) before comparing (`"Evaluation":"Static"`), so a value-identical rewrite is not a change: executing stores the new template and makes no IAM or SNS call. The owner accepted the two-row change set as a strict subset of the approved six.
 - **B4:** the first freeze attempt failed with `Templates with a size greater than 51,200 bytes must be deployed via an S3 Bucket` (`get-template` pretty-prints); `release:verify` correctly refused ("asset freeze is not in effect"). Minified to 22,148 bytes, the toolkit update succeeded and verify printed "Verified 6 frozen objects … and 6 change-set asset references". B4 and B7 now minify.
 - **B5:** executed the reviewed ARN; the table matched B3; `stack-update-complete`.

@@ -41,7 +41,7 @@ publication checklist and the recorded OIDC subject are in the last section of t
 | #   | Question                                                                                                                                                            | Recommendation                                                                                                                                                                                                                                                                                                                                                                                                                 | Needed by |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------- |
 | Q1  | How to publish: (A) flip this repo public, (B) rewrite history in place and force-push, (C) new repo with filtered history, (D) new repo with one squashed commit   | **C.** A exposes three private addresses in history (see History findings). It also exposes 13 orphaned pre-rewrite commits that GitHub still serves by SHA, whose author is a personal address. B can't remove `refs/pull/1..3/head` or the orphaned commits without GitHub Support. D loses the commit trail that the audit reports cite. C keeps 14 early commit IDs unchanged (see A3) and leaves everything else private. | Part A    |
-| Q2  | Which strings to scrub with `--replace-text`                                                                                                                        | The two `@gmail.com` addresses and the `@iwamototech.ca` address found in A1, replaced with `owner@example.com`, `sender@example.com` and `contact@example.com`. Also drop `.pnpm-store/` (an 8 KB index and a worktree symlink committed in `<pre-purge commit>`). Keep author identities as they are (`19CWI <>`), because a mailmap would change every commit ID.                                                           | Part A    |
+| Q2  | Which strings to scrub with `--replace-text`                                                                                                                        | The two `@gmail.com` addresses and the `@iwamototech.ca` address found in A1, replaced with `owner@example.com`, `sender@example.com` and `contact@example.com`. Also drop `.pnpm-store/` (an 8 KB index and a worktree symlink committed in `1d71e9b`). Keep author identities as they are (`19CWI <>`), because a mailmap would change every commit ID.                                                                      | Part A    |
 | Q3  | Publish `docs/security-audits/` and `docs/superpowers/plans/`?                                                                                                      | **Yes.** They contain no credentials, every finding is remediated, and they demonstrate the practice the repo exists to show. They name the old site bucket, one Lambda request ID and `my-first-configuration-set`; none of these grants access.                                                                                                                                                                              | Part A    |
 | Q4  | What happens to the current repo                                                                                                                                    | Rename it to `my-portfolio-private-archive` and archive it (reversible). Don't delete it: its run logs and PR history are the deployment record for 2026-12-01.                                                                                                                                                                                                                                                                | Part A    |
 | Q5  | Public artifacts and logs show the AWS account ID (release assembly ARNs), hosted zone ID, bucket names and change-set ARNs                                         | Accept them. None is a credential, and AWS IAM and the toolkit's scoping are the boundary. Cut artifact retention to 1 day in `release-build.yml` and the CD workflows.                                                                                                                                                                                                                                                        | Part C    |
@@ -57,7 +57,7 @@ publication checklist and the recorded OIDC subject are in the last section of t
 
 ### Decisions (2026-12-04, owner; recorded by the orchestrator)
 
-From the 2026-12-04 re-evaluation after merging `main` (`<pre-purge commit>`). The owner answered "defaults", so each takes the recommendation. Q1–Q14 above are still open unless a decision below settles them.
+From the 2026-12-04 re-evaluation after merging `main` (`3e48f87`). The owner answered "defaults", so each takes the recommendation. Q1–Q14 above are still open unless a decision below settles them.
 
 1. **Q-A, state bucket:** in `PortfolioToolkit`, behind the parameter `TerraformState` (default `false`) and the condition `TerraformStateEnabled`. It's deployed with Part F's roles in the single G4 toolkit update, and its compact size is measured against the 51,200-byte limit.
 2. **Q-B, where Terraform plans run:** on `main` only. The reviewer reads the `main` plan before approving `apply`. PRs get the credential-free `fmt`/`validate`/`tflint` only. No `StringLike` trust exception.
@@ -76,7 +76,7 @@ From the 2026-12-04 re-evaluation after merging `main` (`<pre-purge commit>`). T
 
 ### Decisions (2026-12-07, owner, after A1; recorded by the orchestrator)
 
-15. **Q2 extended: five addresses, not three.** A1 found two more addresses on the site domain, a `contact@` and a five-letter role-word address, in the history of `docs/superpowers/plans/2026-12-02-ses-domain-identity.md` (`<pre-purge commit>..<pre-purge commit>`; current `main` has neither). Both join `replacements.txt`, as `mailbox@example.com` and `alias@example.com`. Every affected commit already comes after the first changed commit (`<pre-purge commit>`), so this changes no extra commit IDs. The domain `noreply@` address A1 also found in that file is Q2's third address and is already replaced everywhere.
+15. **Q2 extended: five addresses, not three.** A1 found two more addresses on the site domain, a `contact@` and a five-letter role-word address, in the history of `docs/superpowers/plans/2026-12-02-ses-domain-identity.md` (`9e21673..d22b650`; current `main` has neither). Both join `replacements.txt`, as `mailbox@example.com` and `alias@example.com`. Every affected commit already comes after the first changed commit (`7cf802c`), so this changes no extra commit IDs. The domain `noreply@` address A1 also found in that file is Q2's third address and is already replaced everywhere.
 16. **gitleaks baseline: six expected hits, no beacon token.** gitleaks 8.30.1 doesn't flag the beacon token. It flags six `generic-api-key` values that are kept: the fixture token in `frontend/src/test/buildBootOrder.test.ts:8`, `frontend/src/test/cloudflareAnalytics.test.ts:6` and `docs/superpowers/plans/2026-12-02-csp-and-access-logs.md:274`, and the three public Easy DKIM tokens in `infra/bootstrap/policy.test.mjs:709-711`. Every gitleaks check in this plan (A3 Step 5, the A4 validation, A4b Step 2) expects exactly these six, matched by rule, path and line, because the rewrite changes their commit IDs. Any other hit means stop.
 17. **Q5 reversed for the AWS account ID: it is never publicly visible** (owner, 2026-12-07). Q5 still accepts the hosted zone ID, bucket names and change-set ARNs, but each of those that embeds the account ID is masked with it. A1 found the ID in no commit (all 203 published commits, the root stash and the 16 orphaned commits: 0), in no PR, issue or run metadata, and in exactly two places. It's in 176 step-header env echoes across the logs of the 12 `deploy.yml` "Build release artifact" runs. It's also in all 11 unexpired `portfolio-assembly-*` artifacts (`manifest.json`, `PortfolioStack.assets.json`, `PortfolioStack.template.json`, `tree.json`). So:
     - **A4 Step 5 deletes those 12 runs**, with their logs and artifacts, plus any later run whose log or artifact holds the ID (rescanned there). The plan's links to run `47429787494` (Decision 5, the CSP plan) stay as plain IDs; the recorded fixture is in the repo.
@@ -100,7 +100,7 @@ An independent agent reviewed the plan before merge. Every finding was addressed
 | M2  | I4's no-op and freeze checks were mixed in one run                                                              | A `has-changes` output skips `execute` on a no-op. The freeze is tested on a separate, reversible change                                                                                      |
 | M3  | Terraform guard allowed creates and updates, `allow-destroy` bypassed the type check, and no-op rows counted    | Actionable-only rows, an exact import-only mode for K6, and a destroy override applied inside the guard rather than skipping it                                                               |
 
-### Re-review of `<pre-purge commit>` (2026-12-05)
+### Re-review of `b0364ab` (2026-12-05)
 
 The re-review confirmed findings 3 and 5, M1 and M2 fixed, and raised five more, all addressed:
 
@@ -112,7 +112,7 @@ The re-review confirmed findings 3 and 5, M1 and M2 fixed, and raised five more,
 | R4  | The writer checks had a check-then-write race                                                                | One `prod-write` concurrency group with `queue: max` on every production-writing job, released before the chained jobs. The freshness check stays                                           |
 | RM  | K6's post-import run would trip `--import-only`, and `list-object-versions` shows historical locks           | The import block and flag are removed before the no-op run. The lock check is `head-object` on the current `.tflock` (expect 404)                                                           |
 
-### Third review, of `<pre-purge commit>` (2026-12-05)
+### Third review, of `ab436be` (2026-12-05)
 
 The shared queue (R4) and the Terraform post-import sequence (RM) were confirmed. Four more findings, all addressed:
 
@@ -123,7 +123,7 @@ The shared queue (R4) and the Terraform post-import sequence (RM) were confirmed
 | T3  | An older infra run can reverse a newer infra release; the re-plan check looked at component paths only | The re-plan check always uses the `infra` paths, which include infra, frontend and backend inputs, and it repeats on every re-run                                                  |
 | T4  | Pointers in commit and annotated tag messages that have no new ID survive the rewrite                  | Discovery and verification include both message types, and `--replace-message` replaces unmapped IDs (orphaned, PR-head)                                                           |
 
-### Fourth review, of `<pre-purge commit>` (2026-12-05)
+### Fourth review, of `c3293f0` (2026-12-05)
 
 The atomic push and the failing superseded chain were confirmed. Three more findings, all addressed:
 
@@ -133,7 +133,7 @@ The atomic push and the failing superseded chain were confirmed. Three more find
 | F2  | A3's scan rejected the unchanged commit IDs that Step 7 keeps on purpose                          | The scan covers only commit-map rows that changed or were removed, plus the orphaned and PR-head pointers                                                                                                                                                                                                |
 | F3  | The freshness paths left out shared root build inputs                                             | `SHARED_PATHS` (C1's shared inputs, minus the CI-only files) are in both components' freshness paths and CD `push` paths, with an equality test and a root-only test                                                                                                                                     |
 
-### Fifth review, of `<pre-purge commit>` (2026-12-05)
+### Fifth review, of `b18bbfe` (2026-12-05)
 
 The unchanged-SHA scan and the shared build inputs were confirmed. Two findings and two gaps remained, all addressed:
 
@@ -144,7 +144,7 @@ The unchanged-SHA scan and the shared build inputs were confirmed. Two findings 
 | V3  | `ChangeSetId` is optional, so the stack's provenance could stay unknown                            | No stack commit at all. The reference is the run's own commit, trusted only after a successful execute or an empty change set. The frontend edge is checked against the live CSP and routes. Both jobs fetch full history                   |
 | V4  | `complete` could pass after a required execute failed                                              | `complete` first fails when the plan had changes and `execute` didn't succeed                                                                                                                                                               |
 
-### Sixth review, of `<pre-purge commit>` (2026-12-05)
+### Sixth review, of `2f343df` (2026-12-05)
 
 The reviewer confirmed the configuration-free state, the dropped `ChangeSetId` and the execute requirement, and asked for one fix plus one rollout case:
 
@@ -153,7 +153,7 @@ The reviewer confirmed the configuration-free state, the dropped `ChangeSetId` a
 | S1  | A build-variable change after a docs-only commit could pass: the digest was compared only when the live commit equalled the run's | The digest is compared whenever the live record is at or behind the run's commit, which replaces the Git path rule. Fixture tests, plus a live I4 case that rejects the changed build and then restores |
 | S2  | A backend retry can find its version already published while `live` never moved                                                   | `publish-version` after the code update, with the returned version (new or reused) verified by `CodeSha256` before the smoke test. Tests for reuse and mismatch, and an H3 retry after a rollback       |
 
-### Seventh review, of `<pre-purge commit>` (2026-12-07)
+### Seventh review, of `b8d24de` (2026-12-07)
 
 The frontend digest fix was confirmed, and the design stands. Three rollout corrections:
 
@@ -167,7 +167,7 @@ The frontend digest fix was confirmed, and the design stands. Three rollout corr
 
 Values are deliberately not reproduced. The commands in A1 print locations only.
 
-**A1 rerun (2026-12-07, at `<pre-purge commit>`).** These counts replace the 2026-12-02 ones where they
+**A1 rerun (2026-12-07, at `96fc035`).** These counts replace the 2026-12-02 ones where they
 differ; the bullets below keep the original findings.
 
 | Item                                                      | 2026-12-07                                                                                                       |
@@ -197,20 +197,20 @@ variable), and gitleaks doesn't flag it.
   zone ID was the fixture `Z0123456789ABCDEFGHIJ`. GitHub had 0 repository and 0 `prod` environment
   secrets.
 - **Private email addresses in content.** Two `@gmail.com` addresses are in `.env.example`,
-  `README.md` and `infra/test/portfolio-stack.test.ts`, from `<pre-purge commit>` until `<pre-purge commit>` removed them.
-  One `@iwamototech.ca` address is in `infra/cdk.json`, from `<pre-purge commit>` until `<pre-purge commit>`. Both are
+  `README.md` and `infra/test/portfolio-stack.test.ts`, from `7cf802c` until `4273b17` removed them.
+  One `@iwamototech.ca` address is in `infra/cdk.json`, from `d42b710` until `4273b17`. Both are
   reachable from `main`.
-- **Orphaned commits on GitHub.** The 3 failed `Deploy` runs reference `<orphaned commit>` and `<orphaned commit>`.
-  Walking their parents through the API finds 13 commits that aren't in local history:
-  `<orphaned commit> → <orphaned commit> → <orphaned commit> → <orphaned commit> → <orphaned commit> → <orphaned commit> → <orphaned commit> → <orphaned commit> → <orphaned commit> → <orphaned commit> → <orphaned commit> → <orphaned commit> → <orphaned commit>`
-  (a root commit). This is the pre-rewrite copy of the history. Its author and committer email is a
-  personal `@gmail.com` address, and `<orphaned commit>`/`<orphaned commit>` contain the same private addresses.
-  GitHub serves them by SHA, and they would become public with the repo. **A1 (2026-12-07) found
-  16, not 13:** `<orphaned commit>` and `<orphaned commit>` are merges, and their second parents add `<orphaned commit> → <orphaned commit>`
-  (joining at `<orphaned commit>`) and `<orphaned commit>` (joining at `<orphaned commit>`). The three have the same personal
-  author and committer and no address in their patches. All 16 return HTTP 200.
-- **Pull-request refs.** `refs/pull/1/head` (`<pre-purge commit>`), `refs/pull/2/head` (`<pre-purge commit>`) and
-  `refs/pull/3/head` (`<pre-purge commit>`) existed on 2026-12-02; later PRs added more (18 on 2026-12-07).
+- **Orphaned commits on GitHub.** The 3 failed `Deploy` runs reference two commits in the
+  pre-rewrite chain. Walking their parents through the API finds a 13-commit linear chain, ending in
+  a root commit, that isn't in local history. This is the pre-rewrite copy of the history. Its
+  author and committer email is a personal `@gmail.com` address, and two of its commits contain the
+  same private addresses. GitHub serves them by SHA, and they would become public with the repo.
+  **A1 (2026-12-07) found 16, not 13:** two commits in the chain are merges, and their second
+  parents add three more pre-rewrite commits that join the chain further down. The three have the
+  same personal author and committer and no address in their patches. All 16 commits of the
+  pre-rewrite chain return HTTP 200.
+- **Pull-request refs.** `refs/pull/1/head` (`16f3169`), `refs/pull/2/head` (`9afedc7`) and
+  `refs/pull/3/head` (`66f6ef0`) existed on 2026-12-02; later PRs added more (18 on 2026-12-07).
   Users can't delete them.
 - **Branches and tags.** On 2026-12-02 the remote had only `main` and no tags. A1 rechecks
   (`git ls-remote origin`).
@@ -321,7 +321,7 @@ Decision 18 records the owner's choice: keep the repo private for now.
     when the inline application policy (9,126 of 10,240 resolved characters on 2026-12-04) can't
     keep a 500-character margin.
 - The ruleset's required check is `context: "CI result"`, `integration_id: 15368` (the GitHub
-  Actions app, confirmed on the `verify` check run of `<pre-purge commit>`). Until Part C lands it is
+  Actions app, confirmed on the `verify` check run of `66f6ef0`). Until Part C lands it is
   `verify`.
 - Every `uses:` is a full 40-hex SHA with a same-line `# vX.Y.Z` comment. This is already enforced
   for `ci.yml`/`deploy.yml` and extends to every workflow file.
@@ -661,7 +661,7 @@ Merges before A3 Step 0, so the purge carries it and no later run prints the ID.
       marker). Print `path:changed-line-count` only, never line content. Any other difference means
       stop.
 - [ ] **Step 7: Record the commit map.** Confirm that `acac00a` through `329b1c9` (the 14 commits
-      before `<pre-purge commit>`) map to themselves. Write the old→new table, abbreviated to 7 hex, for every
+      before `d42b710`) map to themselves. Write the old→new table, abbreviated to 7 hex, for every
       SHA cited in `docs/` (find them with the backtick-delimited 7–40-hex pattern) to
       `<scratch>/purge/sha-map.md`, and copy it to the private operator folder
       `~/portfolio-releases/publication-cicd/` (never committed). A5 uses it.
@@ -761,7 +761,7 @@ clone reintroduces the history: Step 7 exists to make that impossible.
 - [ ] **Step 3: PR diffs.** For each PR,
       `gh api repos/19CWI/my-portfolio/pulls/<n>/files --jq '.[].patch'` through the masked grep.
       Record how many PRs still show an address (expected: those whose commits predate
-      `<pre-purge commit>`).
+      `4273b17`).
 - [ ] **Step 4: Count the pointers.** Every pre-purge workflow run shows its old `head_sha` in the
       public Actions history. Count them (`gh run list --limit 1000 --json headSha` against the
       commit map's old IDs), count only.
