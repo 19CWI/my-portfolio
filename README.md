@@ -210,9 +210,12 @@ that change set. Pull requests targeting `main` run CI.
    | `PORTFOLIO_VALIDATION`                                    | `false` (`true` targets the validation stack)                                                                             |
    | `MESSAGES_BUCKET`                                         | Leave empty, or `pnpm dev` sends real email using `OWNER_EMAIL`                                                           |
 
-The repository variables `PORTFOLIO_AWS_ACCOUNT`, `HOSTED_ZONE_ID`, `VITE_SITE_URL` and
-`VITE_CF_ANALYTICS_TOKEN` must be set (`gh variable list`). `PORTFOLIO_BOOTSTRAP_QUALIFIER` is optional and defaults to `portfolio`. The
-workflows use no secrets.
+`PORTFOLIO_AWS_ACCOUNT` is the one repository secret (`gh secret list`): GitHub masks secrets in
+logs, not variables, and the account ID is never shown publicly. Set
+`PORTFOLIO_VALIDATION_AWS_ACCOUNT` as a secret too, only for validation releases. The repository
+variables `HOSTED_ZONE_ID`, `VITE_SITE_URL`, `VITE_CF_ANALYTICS_TOKEN` and
+`PORTFOLIO_RELEASE_AGE_RECIPIENT` (the owner's age public key) must be set (`gh variable list`).
+`PORTFOLIO_BOOTSTRAP_QUALIFIER` is optional and defaults to `portfolio`.
 
 ### Releasing
 
@@ -222,7 +225,10 @@ variants. Otherwise those images return 404. A sync is idempotent: rerunning it 
 missing or changed, which also completes a sync that stopped part-way.
 
 1. **Build.** Run the release workflow from `main`. It has read-only repository permissions and
-   runs `pnpm check`, then a strict `pnpm synth`, before packaging. [Release workflow](.github/workflows/deploy.yml)
+   runs `pnpm check`, then a strict `pnpm synth`, before packaging. The assembly holds the account
+   ID, so the workflow uploads it only as `release.tar.age`, encrypted to
+   `PORTFOLIO_RELEASE_AGE_RECIPIENT`. Decrypt it with the matching identity, kept outside the repo
+   and backed up offline. [Release workflow](.github/workflows/deploy.yml)
 
    ```sh
    gh workflow run deploy.yml --ref main -f target=production -f expire-messages=true
@@ -233,6 +239,10 @@ missing or changed, which also completes a sync that stopped part-way.
    assembly_sha256=$(gh run view "$run_id" --log | grep -o 'Assembly SHA-256: [a-f0-9]\{64\}' | head -1 | cut -d' ' -f3)
    release_dir=~/portfolio-releases/$run_id
    gh run download "$run_id" -n "portfolio-assembly-$commit" -D "$release_dir"
+   age -d -i ~/portfolio-releases/release-age-identity.txt -o "$release_dir.tar" "$release_dir/release.tar.age"
+   rm "$release_dir/release.tar.age"
+   tar -xf "$release_dir.tar" -C "$release_dir"
+   rm "$release_dir.tar"
    ```
 
 2. **Prepare** with the prepare role. Review the commit and dependency changes first.
