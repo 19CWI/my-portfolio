@@ -41,7 +41,7 @@ publication checklist and the recorded OIDC subject are in the last section of t
 | #   | Question                                                                                                                                                            | Recommendation                                                                                                                                                                                                                                                                                                                                                                                                                 | Needed by |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------- |
 | Q1  | How to publish: (A) flip this repo public, (B) rewrite history in place and force-push, (C) new repo with filtered history, (D) new repo with one squashed commit   | **C.** A exposes three private addresses in history (see History findings). It also exposes 13 orphaned pre-rewrite commits that GitHub still serves by SHA, whose author is a personal address. B can't remove `refs/pull/1..3/head` or the orphaned commits without GitHub Support. D loses the commit trail that the audit reports cite. C keeps 14 early commit IDs unchanged (see A3) and leaves everything else private. | Part A    |
-| Q2  | Which strings to scrub with `--replace-text`                                                                                                                        | The two `@gmail.com` addresses and the `@iwamototech.ca` address found in A1, replaced with `owner@example.com`, `sender@example.com` and `contact@example.com`. Also drop `.pnpm-store/` (an 8 KB index and a worktree symlink committed in `<pre-purge commit>`). Keep author identities as they are (`19CWI <>`), because a mailmap would change every commit ID.                                                                      | Part A    |
+| Q2  | Which strings to scrub with `--replace-text`                                                                                                                        | The two `@gmail.com` addresses and the `@iwamototech.ca` address found in A1, replaced with `owner@example.com`, `sender@example.com` and `contact@example.com`. Also drop `.pnpm-store/` (an 8 KB index and a worktree symlink committed in `<pre-purge commit>`). Keep author identities as they are (`19CWI <>`), because a mailmap would change every commit ID.                                                           | Part A    |
 | Q3  | Publish `docs/security-audits/` and `docs/superpowers/plans/`?                                                                                                      | **Yes.** They contain no credentials, every finding is remediated, and they demonstrate the practice the repo exists to show. They name the old site bucket, one Lambda request ID and `my-first-configuration-set`; none of these grants access.                                                                                                                                                                              | Part A    |
 | Q4  | What happens to the current repo                                                                                                                                    | Rename it to `my-portfolio-private-archive` and archive it (reversible). Don't delete it: its run logs and PR history are the deployment record for 2026-12-01.                                                                                                                                                                                                                                                                | Part A    |
 | Q5  | Public artifacts and logs show the AWS account ID (release assembly ARNs), hosted zone ID, bucket names and change-set ARNs                                         | Accept them. None is a credential, and AWS IAM and the toolkit's scoping are the boundary. Cut artifact retention to 1 day in `release-build.yml` and the CD workflows.                                                                                                                                                                                                                                                        | Part C    |
@@ -82,6 +82,8 @@ From the 2026-12-04 re-evaluation after merging `main` (`<pre-purge commit>`). T
     - **A4 Step 5 deletes those 12 runs**, with their logs and artifacts, plus any later run whose log or artifact holds the ID (rescanned there). The plan's links to run `47429787494` (Decision 5, the CSP plan) stay as plain IDs; the recorded fixture is in the repo.
     - **Task A2b keeps it out from then on**, and merges before A3 Step 0. The account ID becomes the repository secret `PORTFOLIO_AWS_ACCOUNT`, which GitHub masks in logs, replacing the variable. The release assembly can't drop the ID while synth targets a real account, and any signed-in user can download a public repo's artifacts. So every artifact that holds an assembly is age-encrypted to the owner's public key, and the operator decrypts locally (owner's choice over private S3 upload and environment-agnostic synth).
     - **CD (Parts F–I, K) follows the same rule.** Every workflow reads `secrets.PORTFOLIO_AWS_ACCOUNT`, never a variable. Every `configure-aws-credentials` step sets `mask-aws-account-id: true` (default `false`). Reusable calls pass the secret explicitly, not with `secrets: inherit`. Every artifact carrying an assembly or change-set data is age-encrypted, and the jobs that decrypt it get the identity from the environment secret `PORTFOLIO_RELEASE_AGE_IDENTITY` in `prod-plan` and `prod`. The first run of each new workflow is scanned for the ID (count only, expected 0) before it counts as done.
+
+18. **Decision 12's residual exposure: keep the repo private for now** (owner, 2026-12-07, after A4b). The purge cleaned `main`, but the 20 read-only PR refs still point at pre-purge commits, so the full old history (both gmail addresses and the three domain addresses) stays fetchable through `refs/pull/*/head`, and one PR diff still shows addresses. Garbage collection can't help while those refs exist; only GitHub Support (removing the PR refs and cached commits) or a new repository would finish the removal. A6 (G2) does not run. Work that needs a public repo waits: B1 secret scanning, B2 ruleset and C3, B4 environments, and therefore Parts F–I and K5/K6. Parts C1/C2, D, E and K1/K2 need no public repo and can land. The owner revisits Support, a new repository, or accepting, before any G2.
 
 ## Independent plan review (2026-12-05)
 
@@ -219,6 +221,39 @@ variable), and gitleaks doesn't flag it.
   `repo:19CWI@70977642/my-portfolio@1478693279` (immutable format). Rulesets return HTTP 403
   "Upgrade to GitHub Pro or make this repository public". Since then the repository variable
   `VITE_CF_ANALYTICS_TOKEN` was added (2026-12-04).
+
+## Purge record and residual exposure (2026-12-07)
+
+**Done:** A1, A2b (PR #20; verification run masked and encrypted), A3, A4 (G1) and A4b. A2 is
+still open (operator).
+
+- **Rewrite:** 193 of 207 commits changed; the 14 before `bf4f868` kept their IDs. Replacements:
+  the five addresses (Q2, Decision 15), an account-ID guard (no hits), 117 commit pointers (101
+  `<pre-purge commit>`, 16 `<orphaned commit>`; no PR-head pointers, because every PR head is on
+  `main` and was remapped), and `.pnpm-store/` (4 paths). Only those lines changed (A3 Step 6).
+- **G1 push:** atomic, leased; `main` forced to the purged history and all 17 stale branches
+  deleted (A1's 15 plus `docs/publication-a1-findings` and `ci/mask-account-encrypt-release`).
+  The remote now has only `main` and 20 PR refs; no tags, forks, releases or wiki.
+- **A4 Step 5:** the 12 release-build runs that showed the account ID were deleted.
+- **A4 Step 7:** all 12 worktrees were backed up (none had unique commits or changes) and removed.
+  The root checkout was backed up (`TODO.md`, the stash, local-only files) and **reset in place**
+  rather than moved and re-cloned, because Windows won't move a folder an editor holds open. The
+  reset removed every other branch, the stash and the reflogs and pruned all unreachable objects;
+  the pre-purge commits are gone from it. Backups are in the private operator folder.
+- **Fresh clone of new `main`:** 0 addresses in address form, 0 account IDs, exactly Decision 16's
+  six gitleaks hits, 0 old pointers.
+
+**Residual exposure (A4b, aggregates only; details in the private report):**
+
+- All 20 PR refs still point at their pre-purge commits; the old history behind them, with the
+  addresses, is fetchable by anyone with read access.
+- 1 of 20 PR diffs still shows personal email addresses; 0 show the account ID.
+- All 6 sampled old commits (3 changed, 3 orphaned) still return HTTP 200 by SHA.
+- Every remaining pre-purge workflow run lists an old commit ID (50 before A4 Step 5's deletions).
+- Code search wasn't indexed yet; recheck before any G2.
+- Data type: personal email addresses.
+
+Decision 18 records the owner's choice: keep the repo private for now.
 
 ## Repo facts that differ from the ROADMAP
 
@@ -606,7 +641,8 @@ Merges before A3 Step 0, so the purge carries it and no later run prints the ID.
 - [ ] **Step 5: Prove it clean.** Run gitleaks over all refs of the mirror
       (`gitleaks git --log-opts="--all" --redact --no-banner -f json -r <scratch>/purge/gitleaks.json <scratch>/purge/repo.git`).
       Expected: exactly Decision 16's six hits (rule, path and line). Then the masked greps:
-      zero `@gmail.com` and zero `@iwamototech.ca` hits, and zero occurrences of the account ID
+      zero addresses in address form (a local part before `@gmail.com` or `@iwamototech.ca`; prose
+      that names only the domain, such as "the two `@gmail.com` addresses", is expected), and zero occurrences of the account ID
       (read from the private scratch file A1 left, never printed), on `git grep -I -e … $(git rev-list --all)`,
       and no `.pnpm-store` path in `git log --all --name-only`. Then the pointer scan over everything
       to be published: blobs of `git rev-list --branches --tags`, commit messages
@@ -720,7 +756,8 @@ clone reintroduces the history: Step 7 exists to make that impossible.
       (HTTP 200). This is why Decision 12 exists. Record each result.
 - [ ] **Step 2: New `main` is clean.** A fresh clone plus gitleaks and the masked greps: no address
       and no gitleaks hit beyond Decision 16's six. Once code search indexes the push,
-      also `gh search code --repo 19CWI/my-portfolio '@gmail.com'` (count only).
+      also `gh search code --repo 19CWI/my-portfolio '@gmail.com'`, and check that every match is
+      domain-only prose, not an address (count only).
 - [ ] **Step 3: PR diffs.** For each PR,
       `gh api repos/19CWI/my-portfolio/pulls/<n>/files --jq '.[].patch'` through the masked grep.
       Record how many PRs still show an address (expected: those whose commits predate
