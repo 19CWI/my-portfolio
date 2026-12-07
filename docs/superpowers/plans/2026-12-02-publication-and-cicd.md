@@ -142,6 +142,16 @@ The reviewer confirmed the configuration-free state, the dropped `ChangeSetId` a
 | S1  | A build-variable change after a docs-only commit could pass: the digest was compared only when the live commit equalled the run's | The digest is compared whenever the live record is at or behind the run's commit, which replaces the Git path rule. Fixture tests, plus a live I4 case that rejects the changed build and then restores |
 | S2  | A backend retry can find its version already published while `live` never moved                                                   | `publish-version` after the code update, with the returned version (new or reused) verified by `CodeSha256` before the smoke test. Tests for reuse and mismatch, and an H3 retry after a rollback       |
 
+### Seventh review, of `<pre-purge commit>` (2026-12-07)
+
+The frontend digest fix was confirmed, and the design stands. Three rollout corrections:
+
+| #   | Finding                                                                                       | Resolution                                                                                                                                                                             |
+| --- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| W1  | The backend retry trusted an undocumented `PublishVersion` response and checked only the code | The response is a hint only. The version is found by reading it back, and promoted only if code and configuration both match `$LATEST`. The rollback-and-retry is a gate before Part I |
+| W2  | The live guard test dispatched a branch, which can't reach the guard                          | G1's real removal change set becomes a fixture, replayed through a new `guard` CLI without executing. A workflow test proves the tripped guard fails the job                           |
+| W3  | Ordering put K3 after F4, and F1's plan-role test contradicted its read permissions           | K3 ships with F1, and the plan role gets an exact-allowlist test                                                                                                                       |
+
 ## History findings (read-only scan, 2026-12-02; rerun at A1)
 
 Values are deliberately not reproduced. The commands in A1 print locations only.
@@ -302,7 +312,8 @@ gitleaks may still report it. A1 and A3 record it by fingerprint, not value, as 
 6. **Part H** needs F4 and G2b (the freshness guard). Its first backend-bearing release records the post-H1 change-set shape as
    an I1 fixture.
 7. **Part I** needs G and H (it chains `cd-frontend` and `cd-backend`).
-8. **K3–K6** need F4. K6 (G5) needs G2, B4-style `cloudflare`/`cloudflare-plan` environments and
+8. **K3 ships with F1** in the one G4 toolkit update, which precedes F4 (seventh review). **K4–K6**
+   need F4. K6 (G5) needs G2, B4-style `cloudflare`/`cloudflare-plan` environments and
    the token-scope check from Decision 9. K is independent of G, H and I.
 9. **Part J** closes out last.
 
@@ -1075,8 +1086,13 @@ function configuration`. (`gh-backend` already has these actions for its deploy.
   - `no GitHub role trust uses StringLike, ForAnyValue or ForAllValues`.
   - `the frontend role cannot write or delete media` (Deny statement on `/assets/*`, no `s3:*`).
   - `the backend role reaches only the contact function and its versions`.
-  - `the infra roles can only assume the matching toolkit role` (plan → prepare, execute → execute;
-    no other actions).
+  - `the infra execute role can only assume the toolkit execute role` (no other actions).
+  - `the infra plan role has exactly its allowlist` (seventh review): `sts:AssumeRole` on the
+    prepare role; `cloudformation:DescribeStacks` and `cloudformation:DescribeStackResource` on
+    `stackArn`; `lambda:GetAlias` on the contact function patterns; `cloudfront:GetFunction`
+    on the spa-rewrite function; and `s3:GetObject` on `site('/_release/*')`. Nothing else, and
+    in particular no `lambda:GetFunction*` or `lambda:ListVersionsByFunction`. The test compares
+    the full set of action and resource pairs, so any addition fails it.
   - `toolkit roles keep their operator and add the pipeline principal only when enabled`, and the
     statement keeps `noExternalId`.
   - `GitHub resources exist only under the GitHubDeploy condition`.
@@ -1206,7 +1222,9 @@ Precondition: F4 is done, and the CSP plan's Part C has enforced the CSP (on or 
       `AWS::IAM::Policy`. Paste the list into the PR.
 - [ ] **Step 5:** Run the full gate and commit `feat(infra): leave site uploads to the frontend pipeline`.
 
-**Rollout (operator):** Use the operator release (Global Constraints). `BucketDeployment` keeps
+**Rollout (operator):** Use the operator release (Global Constraints). Save the change set's
+`describe-change-set` JSON for I4's guard replay (ARNs and values elided by the agent before it is
+committed as a fixture). `BucketDeployment` keeps
 objects on delete (`retainOnDelete` defaults to true), so the live site is unaffected. Expect the
 removals from Step 4, plus `Modify` on nothing else. Any `Replacement: True` means stop. Keep
 `InvokeDeploymentProvider`/`DeploymentLayers` in the execution policy until this release is
@@ -1459,12 +1477,23 @@ fixture.
   2. `get-alias live`.
   3. `update-function-code --zip-file fileb://…` (no `--publish`), then `wait function-updated-v2`.
   4. `publish-version`. Lambda publishes a new version only when the code or configuration
-     changed since the last version, and otherwise returns the latest existing one (sixth review).
-     So a retry after a run that published but never moved `live` gets back the version it
-     already published, and `reused` is true when the returned version existed before this call.
-  5. **Verify the version, new or reused:** its `CodeSha256` must equal the base64 SHA-256 of the
-     zip. Otherwise it throws "Published version <n> doesn't hold this build", and `live` is
-     untouched.
+     changed since the last version. AWS doesn't document what the response holds when nothing
+     changed (seventh review), so the response is only a hint.
+  5. **Find and verify the version independently** (seventh review). Read `$LATEST` with
+     `get-function-configuration`. The candidate is the response's `Version` if it's numeric,
+     and otherwise the highest version from `list-versions-by-function`. Read the candidate with
+     `get-function-configuration --qualifier <n>`. Promote it only if **both** hold:
+     - its `CodeSha256` equals the base64 SHA-256 of the zip and `$LATEST`'s `CodeSha256`;
+     - its configuration equals `$LATEST`'s: `Environment`, `MemorySize`, `Timeout`, `Role`,
+       `Runtime`, `Handler`, `Architectures`, `Layers`, `LoggingConfig`, `Description` and
+       `EphemeralStorage`.
+
+     If the candidate fails, check the other versions newest first and take the first one that
+     passes. `reused` is true when that version existed before step 4. If none passes, it throws
+     "No published version holds this build and configuration", and `live` is untouched. The
+     comparison happens in memory: `gh-backend` already has these read actions, its job is behind
+     the `prod` reviewer, and no configuration value is printed (see the no-print test).
+
   6. `invoke --qualifier <version> --cli-binary-format raw-in-base64-out`, then `assertSmoke`.
   7. `update-alias --function-version <version> --description "commit <sha> verified <iso-time>"`
      (`<sha>` from `GITHUB_SHA`, `<iso-time>` taken after step 4). A reused version whose
@@ -1481,13 +1510,17 @@ fixture.
 - [ ] **Step 1: Failing tests:**
   - `it('records the commit on the alias')`: `update-alias` carries `--description commit <sha> verified <time>`,
     with a time no earlier than the `publish-version` call,
-  - `it('reuses a verified version when nothing changed')`: `publish-version` returns version 8,
-    which already exists, while `live` is on 7. The call verifies 8's `CodeSha256`, smoke-tests 8,
-    and moves `live` to 8, with `reused: true`.
-  - `it('refuses a returned version that holds another build')`: a `CodeSha256` mismatch throws
-    before `invoke`, with no `update-alias`.
     and `rollback` sets `--description "rollback to <version>"`. That has no commit, so I1b reports
     the backend as pending until a forward deploy. A rollback is a deliberate incomplete state.
+  - `it('reuses a verified version when nothing changed')`: `publish-version` returns version 8,
+    which already exists, while `live` is on 7. Version 8's code and configuration both match.
+    The call smoke-tests 8 and moves `live` to 8, with `reused: true`.
+  - `it('does not trust the publish response')`: `publish-version` returns `$LATEST`, or a
+    version whose configuration differs. The call finds the matching version by listing, or
+    throws when none matches.
+  - `it('refuses a version with another build or configuration')`: a `CodeSha256` mismatch, and
+    separately an `Environment` mismatch, each throw before `invoke`, with no `update-alias`.
+    The thrown message names the field only, never its value.
   - `it('never prints a configuration response')`: `update-function-code`, `publish-version` and
     `get-alias` responses are captured and parsed for `Version`, `CodeSha256` and
     `FunctionVersion` only. A stubbed response whose
@@ -1514,7 +1547,8 @@ fixture.
 
 **Verification (operator):** dispatch, approve, watch. `aws lambda get-alias --function-name <fn> --name live --profile admin`
 shows the new version. One live form submission yields one email. Then dispatch with
-`rollback-to=<previous>` and confirm the alias moved back. Then **re-run the original deploy run**
+`rollback-to=<previous>` and confirm the alias moved back. Then, as a **gate before Part I**
+(seventh review), **re-run the original deploy run**
 (same commit, same zip). This is the retry case where the desired version already exists but
 `live` isn't on it (sixth review). Expected: the summary says "reused version <n>", no new
 version appears (`aws lambda list-versions-by-function --function-name <fn> --profile admin --query 'Versions[].Version'`,
@@ -1577,6 +1611,8 @@ template, ARNs and values elided)
   - `prepareContext` rejects the wrong workflow ref, a non-main ref and a missing flag.
     `cdkPrepareArgs` in pipeline mode contains no `--parameters`.
   - The existing `inspectChangeSet` tests stay green (exit code 2 behavior unchanged for operators).
+  - `guard <file>` CLI: trips on `change-set-g1-removals.json` with exactly its `Remove` rows, and is
+    clean on the 11-row contact-code fixture. It makes no AWS call.
 - [ ] **Steps 2–4:** Fail, implement, pass.
 - [ ] **Step 5:** Commit `feat(release): guard change sets and allow prepare from the infra pipeline`.
 
@@ -1883,8 +1919,19 @@ blocked until hydration. Pages still render. No transitional retained-hash list.
    - The case where C can't deploy directly (a new route) is covered by G2's
      `refuses to deploy a route the live viewer function does not know` test and by the re-plan
      path. It isn't staged live, to avoid publishing a test page.
-3. **Guard.** Dispatch a branch with a deliberate removal. Expected: the plan stops with the guard
-   message, and nothing executes.
+3. **Guard** (seventh review). A branch dispatch can't reach the guard: `prod-plan` and
+   `prepareContext` admit only `main`, so it would only test branch denial (already proved in F4).
+   Instead, replay a real change set that holds removals, without executing anything.
+   - G1's operator release removes the `BucketDeployment` resources. Its rollout saves
+     `describe-change-set` as `scripts/fixtures/change-set-g1-removals.json` (ARNs and values
+     elided).
+   - I1 adds a CLI `node scripts/prepare-release.mjs guard <describe-change-set.json>` that runs
+     `guardChangeSet` and prints the reasons. A test expects that fixture to trip with exactly
+     the recorded `Remove` rows.
+   - The workflow test (I4 Step 1) proves that `guard == 'tripped'` fails the plan job unless
+     `allow-guarded-changes`.
+   - Live: after G1's release, the operator runs the guard CLI on the saved JSON. Expected: it
+     trips with the removals, and nothing is created or executed.
 
 **Known failure modes:**
 
