@@ -1,6 +1,8 @@
 # CSP, access logging, and analytics follow-up security review
 
-December 4, 2026 · `main` at `<pre-purge commit>` → `worktree-csp-logging` at `<pre-purge commit>`
+Commit IDs updated after the 2026-12 history purge; the findings are unchanged.
+
+December 4, 2026 · `main` at `77d8e22a15863c552f7ab5644b2a59722ddeb234` → `worktree-csp-logging` at `5268d1609b50680d1011dcd0aa2cfb8f256945d7`
 
 ## Executive summary
 
@@ -13,16 +15,16 @@ December 4, 2026 · `main` at `<pre-purge commit>` → `worktree-csp-logging` at
 | Medium | 1 |
 | Low | 2 |
 
-The cumulative diff against `main` is 44 files, 3,549 additions and 103 deletions. This follow-up reviewed all 19 files changed since `<pre-purge commit>` and reused the prior review for the unchanged parts of the diff. The follow-up range contains seven commits, 692 additions and 99 deletions, including the original report. [Original security review](PORTFOLIO_CSP_LOGGING_DIFFERENTIAL_REVIEW_2026-12-04.md)
+The cumulative diff against `main` is 44 files, 3,549 additions and 103 deletions. This follow-up reviewed all 19 files changed since `6d77fd7` and reused the prior review for the unchanged parts of the diff. The follow-up range contains seven commits, 692 additions and 99 deletions, including the original report. [Original security review](PORTFOLIO_CSP_LOGGING_DIFFERENTIAL_REVIEW_2026-12-04.md)
 
 ## Disposition of the original findings
 
 | Prior finding | Status | Evidence |
 | --- | --- | --- |
-| M-01 · Account/region-wide delivery management | Fixed after toolkit narrowing. First-release exposure remains under L-F2. | `<pre-purge commit>` scopes read, delete, and tag actions to `LogDeliveryId` and scopes update to that ID plus the named source and destination. The only unconditional `delivery:*` statement is for create, which also requires the named source and destination. Negative tests exercise an unrelated delivery against the rendered policy with a physical ID. [Policy](../../infra/bootstrap/portfolio-site-edge-policy.json#L56-L103) · [Tests](../../infra/bootstrap/policy.test.mjs#L1180-L1211) · [AWS Logs authorization](https://docs.aws.amazon.com/service-authorization/latest/reference/list_logs.html) |
-| M-02 · Beacon has access to the contact document | Partially mitigated and remains open. | `<pre-purge commit>` strips the canonical tag at prerender, makes both Contact navigation links reload the document, and adds a client-side guard. The guard uses the live script element as evidence of the code that ran. See M-02 below. [Prerender](../../frontend/src/entry-server.tsx#L62-L80) · [Navigation](../../frontend/src/components/navigation/Navigation.tsx#L51-L58) |
-| L-01 · Raw log rows shared before screening | Sharing procedure corrected. New runbook defect under L-F1. | `<pre-purge commit>` directs the operator to keep raw rows on their machine and share screening counts, redacted key prefixes, and bucket-policy evidence. The screening helper is specified for rollout and remains to be implemented and tested. [B8 screening procedure](../superpowers/plans/2026-12-02-csp-and-access-logs.md#L767-L795) |
-| L-02 · Unrelated outbound origin accepted by gate | Fixed for the configured beacon. | `<pre-purge commit>` recognizes the beacon's origin and path and requires `https://cloudflareinsights.com`. Tests reject an unrelated origin through both the checker and the live-header CLI. [Checker](../../scripts/csp-coverage.mjs#L66-L110) · [Tests](../../scripts/csp-coverage.test.mjs#L112-L140) |
+| M-01 · Account/region-wide delivery management | Fixed after toolkit narrowing. First-release exposure remains under L-F2. | `dc0911e` scopes read, delete, and tag actions to `LogDeliveryId` and scopes update to that ID plus the named source and destination. The only unconditional `delivery:*` statement is for create, which also requires the named source and destination. Negative tests exercise an unrelated delivery against the rendered policy with a physical ID. [Policy](../../infra/bootstrap/portfolio-site-edge-policy.json#L56-L103) · [Tests](../../infra/bootstrap/policy.test.mjs#L1180-L1211) · [AWS Logs authorization](https://docs.aws.amazon.com/service-authorization/latest/reference/list_logs.html) |
+| M-02 · Beacon has access to the contact document | Partially mitigated and remains open. | `0e10eb6` strips the canonical tag at prerender, makes both Contact navigation links reload the document, and adds a client-side guard. The guard uses the live script element as evidence of the code that ran. See M-02 below. [Prerender](../../frontend/src/entry-server.tsx#L62-L80) · [Navigation](../../frontend/src/components/navigation/Navigation.tsx#L51-L58) |
+| L-01 · Raw log rows shared before screening | Sharing procedure corrected. New runbook defect under L-F1. | `5268d16` directs the operator to keep raw rows on their machine and share screening counts, redacted key prefixes, and bucket-policy evidence. The screening helper is specified for rollout and remains to be implemented and tested. [B8 screening procedure](../superpowers/plans/2026-12-02-csp-and-access-logs.md#L767-L795) |
+| L-02 · Unrelated outbound origin accepted by gate | Fixed for the configured beacon. | `3562d8b` recognizes the beacon's origin and path and requires `https://cloudflareinsights.com`. Tests reject an unrelated origin through both the checker and the live-header CLI. [Checker](../../scripts/csp-coverage.mjs#L66-L110) · [Tests](../../scripts/csp-coverage.test.mjs#L112-L140) |
 
 ## Open findings
 
@@ -53,7 +55,7 @@ Once the application stack completes and the operator verifies the newly created
 | Production-like build with a synthetic analytics token | Fresh build emitted five HTML documents. The shell, About, Experience, and Projects contained the beacon. Contact omitted it. A fresh CDK fixture synth and CSP check passed for that build. |
 | Git whitespace | `git diff --check main` passed. |
 
-The prior formatting and infra hook issues are addressed by `<pre-purge commit>` and `<pre-purge commit>`. The full gate reused the existing backend build cache. Live CloudFront routing, vended-log handler permissions, the real bucket policy and field set, and browser behavior with the actual vendor script remain rollout checks.
+The prior formatting and infra hook issues are addressed by `8487aed` and `20fc351`. The full gate reused the existing backend build cache. Live CloudFront routing, vended-log handler permissions, the real bucket policy and field set, and browser behavior with the actual vendor script remain rollout checks.
 
 ## Blast radius and methodology
 

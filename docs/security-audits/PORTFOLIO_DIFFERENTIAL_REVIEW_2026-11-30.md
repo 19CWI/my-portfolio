@@ -1,6 +1,8 @@
 # Portfolio differential security review
 
-Reviewed November 30, 2026 · `main` at `<pre-purge commit>`
+Commit IDs updated after the 2026-12 history purge; the findings are unchanged.
+
+Reviewed November 30, 2026 · `main` at `a015fc9`
 
 ## Executive summary
 
@@ -17,7 +19,7 @@ Reviewed November 30, 2026 · `main` at `<pre-purge commit>`
 
 ## Scope and Git baseline
 
-Three parallel subagents reviewed the backend and shared validation, the frontend, and infrastructure and CI/CD. The lead reviewer checked cross-component flows, verified source and history for reported findings, and ran the existing test suites. The starting checkout was clean. `main` and local `origin/main` both pointed to `<pre-purge commit>`. With no PR or base ref supplied, the audit used `acac00a`, the initial working implementation, for the repository-wide comparison and the parents of security-relevant commits for targeted comparisons. The audit also inspected controls inherited from the initial commit.
+Three parallel subagents reviewed the backend and shared validation, the frontend, and infrastructure and CI/CD. The lead reviewer checked cross-component flows, verified source and history for reported findings, and ran the existing test suites. The starting checkout was clean. `main` and local `origin/main` both pointed to `a015fc9`. With no PR or base ref supplied, the audit used `acac00a`, the initial working implementation, for the repository-wide comparison and the parents of security-relevant commits for targeted comparisons. The audit also inspected controls inherited from the initial commit.
 
 | Surface | Tracked paths at HEAD | Changed paths since baseline | Security review focus |
 | --- | ---: | ---: | --- |
@@ -34,8 +36,8 @@ The full repository diff spans 16 commits and 87 paths, including root documenta
 | `07cf6eb` | Introduced Turborepo and routed workflow verification and deployment through its tasks. |
 | `f67aa78`, `c5002bc` | Prerendered content pages and taught CloudFront to serve the emitted pages at their clean URLs. |
 | `329b1c9` | Switched backend packaging and test transforms to SWC and Rolldown. Source comparison found that decorator metadata and the shared request validation path were preserved. |
-| `<pre-purge commit>` | Added support for existing SES identities and repo-root environment configuration. |
-| `<pre-purge commit>` | Changed the checked-in auto-reply setting from `false` to `true`, updated production CDK configuration, and refactored the asset sync invocation. |
+| `7cf802c` | Added support for existing SES identities and repo-root environment configuration. |
+| `a015fc9` | Changed the checked-in auto-reply setting from `false` to `true`, updated production CDK configuration, and refactored the asset sync invocation. |
 
 ## Findings
 
@@ -51,7 +53,7 @@ The full repository diff spans 16 commits and 87 paths, including root documenta
 
 **Medium · High confidence in source. Arbitrary external delivery requires SES production access, a verified sender, and the feature enabled in the effective deploy configuration.** The public contact route checks address syntax, persists the message, and can send the submitted name and free-form message to the supplied mailbox from the portfolio's configured SES sender. The honeypot and shared stage throttle provide no mailbox ownership or per-recipient checks. The result can be unsolicited branded email, disclosure to a mistyped recipient, delivery quota consumption, and sender reputation damage. A GitHub repository variable can override the checked-in default. [CDK default](../../infra/cdk.json#L13) · [Config precedence](../../infra/lib/config.ts#L67-L73) · [Public route](../../infra/lib/portfolio-stack.ts#L38-L49) · [Address schema](../../packages/shared/src/index.ts#L13-L23) · [Mail branch](../../backend/apps/contact/src/contact.service.ts#L54-L69) · [Reply template](../../backend/apps/contact/src/emails.ts#L22-L39) · [SES sandbox and production access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html)
 
-**History and reach.** The optional send path dates to `acac00a`. `<pre-purge commit>` enabled it by default. One production controller calls `submit`, and one service call site builds the visitor reply. An accepted request can make one S3 write and two SES send attempts. The service tests assert the honeypot behavior and the enabled reply's recipient list. The infrastructure tests use a fixture with replies disabled, leaving the checked-in default untested. [Service tests](../../backend/apps/contact/src/contact.service.spec.ts#L38-L75) · [Infra fixture](../../infra/test/portfolio-stack.test.ts#L13-L23)
+**History and reach.** The optional send path dates to `acac00a`. `a015fc9` enabled it by default. One production controller calls `submit`, and one service call site builds the visitor reply. An accepted request can make one S3 write and two SES send attempts. The service tests assert the honeypot behavior and the enabled reply's recipient list. The infrastructure tests use a fixture with replies disabled, leaving the checked-in default untested. [Service tests](../../backend/apps/contact/src/contact.service.spec.ts#L38-L75) · [Infra fixture](../../infra/test/portfolio-stack.test.ts#L13-L23)
 
 **Remediation.** Restore the disabled default and verify the deployed setting. If visitor acknowledgments are required, use fixed content, verify recipient ownership before sending submitted text, and apply source and destination abuse controls before sending. Assert the checked-in default and test that rejected submissions cause no S3 or SES side effects.
 
@@ -87,13 +89,13 @@ The full repository diff spans 16 commits and 87 paths, including root documenta
 
 **Low · High confidence in the script and AWS CLI behavior.** The operator-run sync publishes the local media tree to a public CloudFront prefix and excludes only the README. The AWS CLI follows local symlinks by default, so a link under `assets/` can cause files outside the public media tree to be published. The relevant prerequisite is a link in the operator's source tree and a credentialed sync. The tracked tree contains only the media README. [Asset sync](../../scripts/assets-sync.mjs#L57-L75) · [CloudFront asset route](../../infra/lib/constructs/static-site.ts#L145-L153) · [AWS CLI symlink default](https://docs.aws.amazon.com/cli/latest/reference/s3/sync.html#options)
 
-**History, reach, and remediation.** One manual `assets:sync` entry point and one public destination prefix. The behavior is inherited from `acac00a` and persists in the `<pre-purge commit>` refactor. The script also prunes destination files by default, so a partial local media tree can remove deployed content. Disable symlink following and use an explicit public-file manifest or validated staging directory. Make pruning opt-in and reject empty-source pruning. Assert upload arguments and inclusion rules using a stubbed CLI. [Root scripts](../../package.json#L16-L21) · [Media publishing instructions](../../assets/README.md#L1-L6)
+**History, reach, and remediation.** One manual `assets:sync` entry point and one public destination prefix. The behavior is inherited from `acac00a` and persists in the `a015fc9` refactor. The script also prunes destination files by default, so a partial local media tree can remove deployed content. Disable symlink following and use an explicit public-file manifest or validated staging directory. Make pruning opt-in and reject empty-source pruning. Assert upload arguments and inclusion rules using a stubbed CLI. [Root scripts](../../package.json#L16-L21) · [Media publishing instructions](../../assets/README.md#L1-L6)
 
 ### L-04 · The local contact listener can expose developer-backed AWS side effects
 
 **Low · High confidence in configuration.** The development backend listens without an explicit hostname. On a reachable workstation with the optional `MESSAGES_BUCKET` mode enabled and AWS credentials available, peers can reach a contact handler using developer credentials outside the deployed API Gateway throttle. Default console mode performs no AWS calls. [Local listener](../../backend/libs/common/src/bootstrap.ts#L47-L51) · [Mode selection](../../backend/apps/contact/src/contact.config.ts#L21-L39) · [Adapter wiring](../../backend/apps/contact/src/contact.module.ts#L18-L31)
 
-**History, reach, and remediation.** One local listener and one POST route, with the listener inherited from `acac00a`. `<pre-purge commit>` added repo-root `.env` loading to the local runner. Bind to loopback by default and require an explicit network bind for shared development. Assert the default bind and the separate cloud-adapter opt-in. [Dev runner](../../backend/scripts/dev.mjs#L8-L13)
+**History, reach, and remediation.** One local listener and one POST route, with the listener inherited from `acac00a`. `7cf802c` added repo-root `.env` loading to the local runner. Bind to loopback by default and require an explicit network bind for shared development. Assert the default bind and the separate cloud-adapter opt-in. [Dev runner](../../backend/scripts/dev.mjs#L8-L13)
 
 ## Test coverage and blast radius
 
