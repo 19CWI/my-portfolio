@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 
 const read = (path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
@@ -19,8 +19,107 @@ test('manual releases are main-only, publish artifacts and have no AWS access', 
   assert.match(source, /contents: read/);
   assert.doesNotMatch(
     source,
-    /id-token:|secrets\.|configure-aws-credentials|\bcdk deploy\b|\bdeploy-aws\b|\benvironment:/,
+    /id-token:|configure-aws-credentials|\bcdk deploy\b|\bdeploy-aws\b|\benvironment:/,
   );
+});
+
+test('release builds read the account IDs from secrets, which logs mask, never from variables', () => {
+  const source = workflow('deploy');
+  assert.deepEqual([...new Set(source.match(/secrets\.\w+/g))].toSorted(), [
+    'secrets.PORTFOLIO_AWS_ACCOUNT',
+    'secrets.PORTFOLIO_VALIDATION_AWS_ACCOUNT',
+  ]);
+  assert.match(
+    source,
+    /^ {6}PRODUCTION_AWS_ACCOUNT: \$\{\{ secrets\.PORTFOLIO_AWS_ACCOUNT \}\}\r?$/m,
+  );
+  assert.match(
+    source,
+    /^ {6}VALIDATION_AWS_ACCOUNT: \$\{\{ secrets\.PORTFOLIO_VALIDATION_AWS_ACCOUNT \}\}\r?$/m,
+  );
+  assert.match(source, /Set the PORTFOLIO_AWS_ACCOUNT or PORTFOLIO_VALIDATION_AWS_ACCOUNT secret/);
+  for (const name of readdirSync(new URL('../.github/workflows/', import.meta.url))) {
+    const text = readFileSync(new URL('../.github/workflows/' + name, import.meta.url), 'utf8');
+    assert.doesNotMatch(text, /vars\.PORTFOLIO_(?:VALIDATION_)?AWS_ACCOUNT\b/, name);
+  }
+});
+
+const workflowStep = (source, name) =>
+  source.match(
+    new RegExp('^ {6}- name: ' + name + '\\r?\\n([\\s\\S]*?)(?=^ {6}- |(?![\\s\\S]))', 'm'),
+  )?.[1];
+
+test('release builds upload only the age-encrypted release, never the plaintext assembly', () => {
+  const source = workflow('deploy');
+  const install = workflowStep(source, 'Install age');
+  assert.ok(install, 'missing the "Install age" step');
+  // The age v1.4.0 release tarball, pinned by the SHA-256 of the GitHub release asset. Release
+  // assets don't change, whereas Ubuntu's pockets drop superseded builds.
+  const url =
+    'https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz';
+  const sha256 = '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd';
+  const download = install.indexOf('curl -fsSL --retry 3 -o "$archive" ' + url);
+  const check = install.indexOf('echo "' + sha256 + '  $archive" | sha256sum -c -');
+  const extract = install.indexOf('tar -xzf "$archive" -C "$RUNNER_TEMP"');
+  assert.match(install, /set -euo pipefail/);
+  assert.match(install, /^ {10}archive="\$RUNNER_TEMP\/age-v1\.4\.0-linux-amd64\.tar\.gz"\r?$/m);
+  assert.ok(
+    download >= 0 && download < check && check < extract,
+    'download, check the SHA-256, then extract',
+  );
+  assert.match(install, /echo "\$RUNNER_TEMP\/age" >> "\$GITHUB_PATH"/);
+  assert.doesNotMatch(source, /apt-get|sudo /);
+
+  const encrypt = workflowStep(source, 'Encrypt the release');
+  assert.ok(encrypt, 'missing the "Encrypt the release" step');
+  assert.match(
+    encrypt,
+    /^ {10}AGE_RECIPIENT: \$\{\{ vars\.PORTFOLIO_RELEASE_AGE_RECIPIENT \}\}\r?$/m,
+  );
+  const script = encrypt.slice(encrypt.indexOf('run: |'));
+  assert.ok(script.startsWith('run: |'), 'the encrypt step runs a script');
+  assert.doesNotMatch(script, /\$\{\{/, 'the recipient reaches the script through env only');
+  assert.match(script, /set -euo pipefail/);
+  assert.match(script, /if \[\[ ! "\$AGE_RECIPIENT" =~ \^age1\[0-9a-z\]\+\$ \]\]; then/);
+  assert.match(script, /Set the PORTFOLIO_RELEASE_AGE_RECIPIENT variable/);
+  assert.match(script, /exit 1/);
+  assert.match(script, /printf '%s\\n' "\$AGE_RECIPIENT" > "\$recipient_file"/);
+  // tar of "." carries hidden files, so the upload needs no include-hidden-files.
+  assert.match(script, /tar -C release -cf - \. \| age -R "\$recipient_file" -o release\.tar\.age/);
+
+  const pack = source.indexOf('release-assembly.mjs create infra/cdk.out release');
+  const installAt = source.indexOf('- name: Install age');
+  const encryptAt = source.indexOf('- name: Encrypt the release');
+  const upload = source.indexOf('actions/upload-artifact@');
+  assert.ok(
+    pack >= 0 && pack < installAt && installAt < encryptAt && encryptAt < upload,
+    'package, install age, encrypt, then upload',
+  );
+  assert.deepEqual(source.match(/^ {10}path: .*$/gm), ['          path: release.tar.age']);
+  assert.doesNotMatch(source, /include-hidden-files/);
+  // The plaintext assembly's digest is still logged for release:prepare to check.
+  assert.match(read('scripts/release-assembly.mjs'), /Assembly SHA-256: /);
+});
+
+test('the README decrypts the release before prepare and names the account ID as the one secret', () => {
+  const readme = read('README.md');
+  const commands = [
+    'gh run download "$run_id" -n "portfolio-assembly-$commit" -D "$release_dir"',
+    'age -d -i ~/portfolio-releases/release-age-identity.txt -o "$release_dir.tar" "$release_dir/release.tar.age"',
+    'rm "$release_dir/release.tar.age"',
+    'tar -xf "$release_dir.tar" -C "$release_dir"',
+    'rm "$release_dir.tar"',
+  ];
+  let at = 0;
+  for (const command of commands) {
+    const next = readme.indexOf(command, at);
+    assert.ok(next >= at, 'README Releasing step 1 is missing, or misorders: ' + command);
+    at = next + command.length;
+  }
+  assert.ok(at < readme.indexOf('pnpm release:prepare "$release_dir"'), 'decrypt before prepare');
+  assert.match(readme, /`PORTFOLIO_RELEASE_AGE_RECIPIENT`/);
+  assert.match(readme, /`PORTFOLIO_AWS_ACCOUNT` is the one repository secret/);
+  assert.doesNotMatch(readme, /workflows use no secrets/);
 });
 
 test('CI runs only on pull requests targeting main and both workflows use full action commit SHAs', () => {
