@@ -40,10 +40,16 @@ launch content and post-launch operations.
    changes only through pull requests, required CI status checks, no force pushes, and bypass for
    admins only. Then add the GitHub profile and repository links (`TODO(content)` in `site.ts` and
    `projects.ts`).
+   **Status (2026-12-07):** the history is purged, but the repository stays private for now (old
+   history is still reachable through read-only PR refs). It has no ruleset: rulesets return HTTP
+   403 on a private free repository. The `main` ruleset, requiring `CI result`, must be created
+   immediately when the repository goes public, before anything else merges (or before, with
+   GitHub Pro).
 9. 📋 **Per-component CI/CD.** The goal is to demonstrate CI/CD practice in the public repo. This
    needs #8 first: environment protection and rulesets are free only for public repositories.
    - **CI:** path-filtered checks per component (frontend, backend, infra, tooling), plus one
-     always-reported summary job that the ruleset requires.
+     always-reported summary job that the ruleset requires. Landed (2026-12-07); `CI result` is
+     reported on every PR but isn't required until the ruleset exists (#8).
    - **Frontend CD:** build, sync the site bucket, invalidate CloudFront. The stack stops uploading
      site files (`BucketDeployment`) and only defines the bucket and distribution.
    - **Backend CD:** upload new Lambda code for each existing service and publish a version. Smoke-test
