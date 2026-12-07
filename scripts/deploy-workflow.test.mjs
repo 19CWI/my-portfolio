@@ -122,7 +122,7 @@ test('the README decrypts the release before prepare and names the account ID as
   assert.doesNotMatch(readme, /workflows use no secrets/);
 });
 
-test('CI runs only on pull requests targeting main and both workflows use full action commit SHAs', () => {
+test('CI runs only on pull requests targeting main', () => {
   const ci = workflow('ci');
   const triggers = ci.match(/^on:\r?\n([\s\S]*?)^permissions:/m)[1];
   assert.deepEqual(
@@ -131,11 +131,128 @@ test('CI runs only on pull requests targeting main and both workflows use full a
   );
   assert.match(triggers, /^    branches: \[main\]\s*$/m);
   assert.doesNotMatch(ci, /branches-ignore:|pull_request_target|secrets\.|id-token:/);
-  assert.match(ci, /run: pnpm check/);
-  for (const source of [ci, workflow('deploy')]) {
-    const actions = source.match(/uses: [^\s]+/g);
-    assert.ok(actions.length >= 3);
-    for (const action of actions) assert.match(action, /@[0-9a-f]{40}$/);
+  assert.match(
+    jobBlock(ci, 'repo'),
+    /^ {6}- run: pnpm lint && pnpm format:check && pnpm test:tools\r?$/m,
+  );
+});
+
+const jobIds = (source) =>
+  [...source.slice(source.search(/^jobs:/m)).matchAll(/^ {2}([\w-]+):\r?$/gm)].map(
+    (match) => match[1],
+  );
+function jobBlock(source, id) {
+  const jobs = source.slice(source.search(/^jobs:/m));
+  const block = jobs.match(new RegExp('^ {2}' + id + ':\\r?\\n((?:(?: {4}.*)?\\r?\\n)*)', 'm'));
+  assert.ok(block, 'missing job ' + id);
+  return block[1];
+}
+
+test('CI reports one always-run result that needs every other job', () => {
+  const ci = workflow('ci');
+  const summary = jobBlock(ci, 'summary');
+  assert.match(summary, /^ {4}name: CI result\r?$/m);
+  assert.match(summary, /^ {4}if: always\(\)\r?$/m);
+  const needs = summary.match(/^ {4}needs: \[([^\]]*)\]\r?$/m);
+  assert.ok(needs, 'summary needs a one-line needs list');
+  assert.deepEqual(
+    needs[1]
+      .split(',')
+      .map((id) => id.trim())
+      .toSorted(),
+    jobIds(ci)
+      .filter((id) => id !== 'summary')
+      .toSorted(),
+  );
+  assert.match(summary, /^ {10}NEEDS: \$\{\{ toJSON\(needs\) \}\}\r?$/m);
+  assert.match(summary, /^ {8}run: node scripts\/ci-changes\.mjs summary\r?$/m);
+});
+
+test('component jobs run only when their component changed', () => {
+  const ci = workflow('ci');
+  const ids = jobIds(ci);
+  for (const id of ['changes', 'repo', 'frontend', 'backend', 'infra', 'summary']) {
+    assert.ok(ids.includes(id), 'missing job ' + id);
+  }
+  // terraform joins with Task K1/K2; whenever it exists it follows the same rule.
+  for (const id of ['frontend', 'backend', 'infra', 'terraform'].filter((job) =>
+    ids.includes(job),
+  )) {
+    const block = jobBlock(ci, id);
+    assert.match(block, /^ {4}needs: changes\r?$/m, id);
+    assert.match(
+      block,
+      new RegExp('^ {4}if: needs\\.changes\\.outputs\\.' + id + " == 'true'\\r?$", 'm'),
+      id,
+    );
+  }
+  assert.doesNotMatch(jobBlock(ci, 'repo'), /^ {4}if:/m);
+  assert.doesNotMatch(ci, /^\s*paths(?:-ignore)?:/m);
+  const changes = jobBlock(ci, 'changes');
+  assert.match(
+    changes,
+    /run: node scripts\/ci-changes\.mjs changes "\$BASE_SHA" "\$HEAD_SHA"\r?$/m,
+  );
+  assert.match(changes, /^ {10}BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \}\}\r?$/m);
+  assert.match(changes, /^ {10}HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}\r?$/m);
+  for (const id of ['frontend', 'backend', 'infra', 'terraform']) {
+    assert.match(
+      changes,
+      new RegExp('^ {6}' + id + ': \\$\\{\\{ steps\\.\\w+\\.outputs\\.' + id + ' \\}\\}\\r?$', 'm'),
+      id,
+    );
+  }
+});
+
+test('CI stays read-only', () => {
+  const ci = workflow('ci');
+  assert.match(ci, /^permissions:\r?\n {2}contents: read\r?\n(?! )/m);
+  assert.doesNotMatch(ci, /id-token|secrets\.|pull_request_target|environment:/);
+  const checkouts = ci.match(/uses: actions\/checkout@[^\n]*\n(?: {8}with:\n(?: {10}.*\n)+)?/g);
+  assert.ok(checkouts.length >= jobIds(ci).length - 1, 'every job but summary checks out');
+  for (const checkout of checkouts) assert.match(checkout, /^ {10}persist-credentials: false$/m);
+  assert.match(jobBlock(ci, 'changes'), /^ {10}fetch-depth: 0\r?$/m);
+});
+
+test('the infra job runs the check-only synth and the CSP coverage check', () => {
+  const infra = jobBlock(workflow('ci'), 'infra');
+  const synth = infra.search(
+    /run: pnpm turbo run typecheck test synth:check --filter=@portfolio\/infra\r?$/m,
+  );
+  const coverage = infra.search(/run: pnpm test:csp\r?$/m);
+  assert.ok(synth >= 0 && synth < coverage, 'synth:check, then test:csp');
+  // Decision 10: synth:check pins the fixture account and zone itself.
+  assert.doesNotMatch(infra, /^\s+env:/m);
+});
+
+test('the app jobs build their package and its dependencies', () => {
+  const ci = workflow('ci');
+  for (const app of ['frontend', 'backend']) {
+    assert.match(
+      jobBlock(ci, app),
+      new RegExp(
+        'run: pnpm turbo run typecheck test build --filter=@portfolio/' + app + '\\.\\.\\.\\r?$',
+        'm',
+      ),
+      app,
+    );
+  }
+});
+
+test('every workflow pins every action to a full commit SHA with its exact version', () => {
+  const directory = new URL('../.github/workflows/', import.meta.url);
+  const files = readdirSync(directory).filter((name) => /\.ya?ml$/.test(name));
+  assert.ok(files.length >= 2);
+  for (const name of files) {
+    const source = readFileSync(new URL(name, directory), 'utf8');
+    const uses = source.match(/^\s*(?:- )?uses: .*$/gm) ?? [];
+    for (const line of uses) {
+      assert.match(
+        line,
+        /uses: [\w.-]+\/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+\r?$/,
+        name + ': ' + line.trim(),
+      );
+    }
   }
 });
 

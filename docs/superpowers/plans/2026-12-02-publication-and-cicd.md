@@ -813,8 +813,16 @@ this plan.
       orphaned ones, must return HTTP 404 before Step 1 below.
 - [ ] **Branch, if the owner chose to keep the repo private:** stop here. Parts B onward that need
       a public repo wait.
+- [ ] **Step 0: Have the `main` ruleset ready.** The repo is still private (Decision 18), so it has
+      no ruleset: on the free plan, rulesets and branch protection return HTTP 403 until the repo
+      is public. Part C has already landed, so `CI result` exists. Write B2's ruleset body in
+      advance with `"context": "CI result"` (C3 is folded into B2), and freeze merges and pushes
+      from here until Step 3.
 - [ ] **Step 1:** `gh repo edit 19CWI/my-portfolio --visibility public --accept-visibility-change-consequences`.
 - [ ] **Step 2:** `gh api repos/19CWI/my-portfolio --jq .visibility`. Expected: `public`.
+- [ ] **Step 3: Immediately create the ruleset and turn on the protections** (B2, then B1) before
+      anything else merges, so `main` is never public without it. If the owner upgrades to GitHub
+      Pro first, B2 can instead be created while the repo is still private, before Step 1.
 
 ---
 
@@ -1037,6 +1045,11 @@ done
       `ci: run checks per changed component behind one required result`.
 
 ### Task C3 (operator): switch the required check, then merge
+
+**Status (2026-12-07):** C1 and C2 landed while the repo is private (Decision 18). No ruleset
+exists yet (HTTP 403 on a private free repo), so there is no `verify` check to switch from. C3 is
+folded into B2: the ruleset is created with `CI result` as its required check, right after A6
+makes the repo public (A6 Step 3).
 
 - [ ] **Step 1:** Open the Part C PR and wait until `gh pr checks <n>` lists `CI result  pass`.
       `verify` won't appear, so the PR is blocked; that's expected.
