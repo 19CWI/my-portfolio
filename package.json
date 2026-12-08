@@ -29,8 +29,8 @@
   "devDependencies": {
     "@lhci/cli": "^0.16.1",
     "@typescript/native": "npm:typescript@^7.0.2",
-    "oxlint": "^1.95.0",
-    "prettier": "^3.10.1",
+    "oxlint": "^1.96.0",
+    "prettier": "^3.10.2",
     "sharp": "^0.35.6",
     "turbo": "^2.11.13",
     "typescript": "npm:@typescript/typescript6@^6.0.2"
