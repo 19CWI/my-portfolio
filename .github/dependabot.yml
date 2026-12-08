@@ -1,0 +1,42 @@
+# Version updates only. Security updates and alerts are repository settings (Part B1).
+# Every Dependabot PR runs CI like any other and must pass `CI result`: lockfile and package.json
+# changes run the frontend, backend and infra jobs, and workflow changes run everything that
+# scripts/ci-changes.mjs maps them to. CI needs no secrets, so Dependabot's read-only token is enough.
+# scripts/dependency-pins.test.mjs checks this file and the reviewed CDK CLI pin.
+version: 2
+updates:
+  - package-ecosystem: 'npm'
+    directory: '/'
+    schedule:
+      interval: 'weekly'
+    # At least pnpm's minimumReleaseAge (1 day by default, non-strict), so Dependabot never
+    # proposes a version pnpm would silently swap for an older one.
+    cooldown:
+      default-days: 3
+    groups:
+      npm-minor-patch:
+        patterns:
+          - '*'
+        update-types:
+          - 'minor'
+          - 'patch'
+    ignore:
+      # The TS 6/7 alias pair changes only by hand (README › Notes & decisions).
+      - dependency-name: 'typescript'
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@typescript/native'
+        update-types: ['version-update:semver-major']
+
+  # Updates the full-SHA pins and their same-line `# vX.Y.Z` comments.
+  - package-ecosystem: 'github-actions'
+    directory: '/'
+    schedule:
+      interval: 'weekly'
+    cooldown:
+      default-days: 3
+    groups:
+      github-actions:
+        patterns:
+          - '*'
+
+  # The terraform ecosystem joins with terraform/ (Task K1, Decision 3).
