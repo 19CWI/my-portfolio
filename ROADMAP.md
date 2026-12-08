@@ -34,22 +34,25 @@ launch content and post-launch operations.
 
 ### P2 — Before making the repository public
 
-7. 📋 **Review the history for secrets and personal data.** Check every commit, branch and tag to be
+7. ✅ **Review the history for secrets and personal data.** Check every commit, branch and tag to be
    published, rotate anything exposed, and decide whether to publish the audit report and plan.
-8. 📋 **After publication:** enable secret scanning and push protection. Add a `main` ruleset:
+   Done 2026-12-08: the history was purged (account ID and addresses), nothing needed rotation, and
+   the residual exposure through read-only PR refs and orphaned commits (personal addresses only)
+   was accepted
+   ([plan](docs/superpowers/plans/2026-12-02-publication-and-cicd.md), Decision 19).
+8. 🔜 **After publication:** enable secret scanning and push protection. Add a `main` ruleset:
    changes only through pull requests, required CI status checks, no force pushes, and bypass for
    admins only. Then add the GitHub profile and repository links (`TODO(content)` in `site.ts` and
    `projects.ts`).
-   **Status (2026-12-07):** the history is purged, but the repository stays private for now (old
-   history is still reachable through read-only PR refs). It has no ruleset: rulesets return HTTP
-   403 on a private free repository. The `main` ruleset, requiring `CI result`, must be created
-   immediately when the repository goes public, before anything else merges (or before, with
-   GitHub Pro).
+   **Status (2026-12-08):** public. Secret scanning, push protection, Dependabot alerts and required
+   SHA pinning are on. The `main` ruleset requires pull requests, `CI result` and signed commits,
+   and blocks force pushes and deletion, with admin bypass only through pull requests. Left: the
+   GitHub links in `site.ts` and `projects.ts`.
 9. 📋 **Per-component CI/CD.** The goal is to demonstrate CI/CD practice in the public repo. This
    needs #8 first: environment protection and rulesets are free only for public repositories.
    - **CI:** path-filtered checks per component (frontend, backend, infra, tooling), plus one
      always-reported summary job that the ruleset requires. Landed (2026-12-07); `CI result` is
-     reported on every PR but isn't required until the ruleset exists (#8).
+     required by the `main` ruleset since 2026-12-08.
    - **Frontend CD:** build, sync the site bucket, invalidate CloudFront. The stack stops uploading
      site files (`BucketDeployment`) and only defines the bucket and distribution.
    - **Backend CD:** upload new Lambda code for each existing service and publish a version. Smoke-test
