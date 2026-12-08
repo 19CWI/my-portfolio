@@ -1489,7 +1489,7 @@ Review finding 5: a `workflow_dispatch` workflow must exist on the default branc
 dispatched, and a denial alone doesn't prove the subject template is right. So the probes land on
 `main` first, and the check includes one success through the real trust.
 
-- [ ] **Step 1 (agent):** One PR adds two `workflow_dispatch`-only probe workflows with the same
+- [x] **Step 1 (agent):** One PR adds two `workflow_dispatch`-only probe workflows with the same
       single job: `environment: prod`, job-level `permissions: { id-token: write, contents: read }`,
       then 1. a pinned `actions/github-script` step that calls `core.getIDToken('sts.amazonaws.com')`,
       decodes the payload and prints only `sub`, `job_workflow_ref`, `ref` and `environment`
@@ -1501,23 +1501,41 @@ dispatched, and a denial alone doesn't prove the subject template is right. So t
       can write anything: the only AWS call is `sts`. The every-workflow SHA-pin test from C2
       covers both, and both follow the Global Constraints `id-token` rule.
 
-- [ ] **Step 2 (operator):** Merge it.
-- [ ] **Step 3 (operator), success through the real trust:** `gh workflow run cd-frontend.yml --ref main`,
+- [x] **Step 2 (operator):** Merge it.
+- [x] **Step 3 (operator), success through the real trust:** `gh workflow run cd-frontend.yml --ref main`,
       approve `prod`. Expected: `assumed-role/portfolio-portfolio-gh-frontend/…`, and the printed
       `sub` equals, character for character, the `sub` in
       `aws iam get-role --role-name portfolio-portfolio-gh-frontend --profile admin --query Role.AssumeRolePolicyDocument`.
-- [ ] **Step 4 (operator), wrong workflow:** `gh workflow run oidc-probe.yml --ref main`, approve.
+- [x] **Step 4 (operator), wrong workflow:** `gh workflow run oidc-probe.yml --ref main`, approve.
       Expected: `Not authorized to perform sts:AssumeRoleWithWebIdentity`, and the printed `sub`
       differs from Step 3's only in the workflow file name. Together with Step 3, this proves
       `job_workflow_ref` pinning rather than a template that fails for every workflow.
-- [ ] **Step 5 (operator), wrong branch:** `git push origin main:refs/heads/probe/branch-check`, then
+- [x] **Step 5 (operator), wrong branch:** `git push origin main:refs/heads/probe/branch-check`, then
       `gh workflow run cd-frontend.yml --ref probe/branch-check`. Expected: the job is rejected by
       the `prod` branch policy before any step runs (no claims printed). Then
       `git push origin --delete probe/branch-check` (created in this step).
-- [ ] **Step 6 (agent):** Delete `oidc-probe.yml` in a follow-up PR. The placeholder `cd-frontend.yml`
+- [x] **Step 6 (agent):** Delete `oidc-probe.yml` in a follow-up PR. The placeholder `cd-frontend.yml`
       stays until G3 replaces it. If Step 4 or Step 5 unexpectedly succeeds, or Step 3 fails,
       **stop**: follow the error protocol, and look at the role's trust document first. G-, H-, I-
       and K-parts don't start until Steps 3–5 are as expected.
+
+**Result (2026-12-08, Part F complete):** the probes merged in PR #36.
+
+- **Step 3, success (run 48177521406):** the printed `sub` equals the live `gh-frontend` trust
+  `sub` character for character:
+  `repo:19CWI@70977642/my-portfolio@1478693279:environment:prod:job_workflow_ref:19CWI/my-portfolio/.github/workflows/cd-frontend.yml@refs/heads/main`.
+  `workflow_ref` equals `job_workflow_ref` (direct dispatch), `ref` is `refs/heads/main`,
+  `event_name` is `workflow_dispatch`, and the caller is
+  `assumed-role/portfolio-portfolio-gh-frontend/GitHubActions` (account masked). This settles the
+  F1 question: `job_workflow_ref` keeps its name form under the immutable subject.
+- **Step 4, wrong workflow (run 48177886304):** the `sub` differs from Step 3's only in
+  `oidc-probe.yml`. All 12 attempts got `Not authorized to perform sts:AssumeRoleWithWebIdentity`
+  and the caller-identity step never ran, which proves `job_workflow_ref` pinning.
+- **Step 5, wrong branch (run 48178595436):** the job ran zero steps and printed no claims. The
+  annotation says the branch "is not allowed to deploy to prod due to environment protection
+  rules". The branch was deleted afterwards.
+- **Step 6:** `oidc-probe.yml` is deleted, and its test now asserts the file is absent.
+  `cd-frontend.yml` stays as the placeholder until G3.
 
 ---
 

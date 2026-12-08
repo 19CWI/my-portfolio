@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 
 const read = (path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
@@ -375,11 +375,11 @@ test('pnpm check ends with the CSP coverage check over the check-only synth', ()
   );
 });
 
-// F4: two direct-dispatch probes with one identical job. cd-frontend.yml is the name gh-frontend
-// trusts (a placeholder until G3); oidc-probe.yml is a name it doesn't trust.
-test('the OIDC probes read only the token claims and the caller identity of gh-frontend', () => {
-  const jobs = [];
-  for (const name of ['cd-frontend', 'oidc-probe']) {
+// F4: cd-frontend.yml is the name gh-frontend trusts, a direct-dispatch probe until G3 replaces it.
+// The untrusted-name probe (oidc-probe.yml) was deleted after its denial (F4 Step 6).
+test('the OIDC probe reads only the token claims and the caller identity of gh-frontend', () => {
+  assert.ok(!existsSync(new URL('../.github/workflows/oidc-probe.yml', import.meta.url)));
+  for (const name of ['cd-frontend']) {
     const source = workflow(name);
     const triggers = source.match(/^on:\r?\n([\s\S]*?)^permissions:/m)?.[1];
     assert.ok(triggers, name + ': on, then permissions');
@@ -393,7 +393,6 @@ test('the OIDC probes read only the token claims and the caller identity of gh-f
 
     assert.deepEqual(jobIds(source), ['probe'], name);
     const job = jobBlock(source, 'probe');
-    jobs.push(job);
     // No `if: github.ref == …`: the prod environment's branch policy must be what rejects another
     // branch (Step 5).
     assert.doesNotMatch(job, /^ {4}if:/m, name);
@@ -456,5 +455,4 @@ test('the OIDC probes read only the token claims and the caller identity of gh-f
       name,
     );
   }
-  assert.equal(jobs[0], jobs[1], 'both probes run the same job');
 });
