@@ -10,11 +10,10 @@ export const projects: Project[] = [
     highlights: [
       'Private S3 bucket served exclusively through CloudFront with Origin Access Control.',
       'Contact form backed by a NestJS service on AWS Lambda with SES notifications.',
-      'Infrastructure defined in AWS CDK and deployed via GitHub Actions with OIDC.',
+      'Infrastructure defined in AWS CDK; released through a reviewed change-set workflow.',
     ],
     technologies: ['React', 'Tailwind CSS', 'NestJS', 'AWS CDK', 'Turborepo'],
-    // TODO(content): add the source repository link once the repo is public.
-    links: [],
+    links: [{ label: 'Source', href: 'https://github.com/19CWI/my-portfolio' }],
     images: [],
   },
   {

@@ -12,7 +12,7 @@ export const site: SiteConfig = {
     height: 630,
   },
   socials: [
-    // TODO(content): add GitHub profile link
+    { label: 'GitHub', href: 'https://github.com/19CWI' },
     { label: 'LinkedIn', href: 'https://www.linkedin.com/in/christopher-iwamoto' },
   ],
 };

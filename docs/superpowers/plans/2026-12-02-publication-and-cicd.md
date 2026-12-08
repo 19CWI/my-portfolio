@@ -871,12 +871,12 @@ JSON
 - [x] **Step 2 (agent reads back):** `gh api repos/19CWI/my-portfolio --jq .security_and_analysis`
       should show both statuses `enabled`. `gh api repos/19CWI/my-portfolio/actions/permissions`
       should show `"sha_pinning_required":true`.
-- [ ] **Step 3 (operator, UI):** Settings › Actions › General › "Approval for running fork pull
+- [x] **Step 3 (operator, UI):** Settings › Actions › General › "Approval for running fork pull
       request workflows from contributors" › **Require approval for all external contributors**.
 
 **Result (2026-12-08):** secret scanning and push protection are `enabled`, Dependabot alerts are
-on, `sha_pinning_required` is `true`, and the default workflow token is read-only. Step 3 (UI) is
-the operator's to confirm. Dependabot alert #1 (moderate, `glob` ≤ 14.0.5) is dev-only, through
+on, `sha_pinning_required` is `true`, and the default workflow token is read-only. Step 3 is set:
+`actions/permissions/fork-pr-contributor-approval` returns `all_external_contributors`. Dependabot alert #1 (moderate, `glob` ≤ 14.0.5) is dev-only, through
 `@lhci/cli` → `chrome-launcher@0.13.4` → `rimraf@3` → `glob@7.2.3`. The affected pattern (braces in
 `root`/`cwd` with an absolute `ignore`) isn't used, so it waits for an `@lhci/cli` update.
 
@@ -973,19 +973,26 @@ JSON
   `frontend/src/components/seo/PageMeta.test.tsx` already derives `sameAs` from `site.socials` and
   needs no change.
 
-- [ ] **Step 1:** Write the failing test. Render `<Footer />`, then
+- [x] **Step 1:** Write the failing test. Render `<Footer />`, then
       `expect(screen.getByRole('link', { name: /github/i })).toHaveAttribute('href', 'https://github.com/19CWI')`.
-- [ ] **Step 2:** `pnpm --filter @portfolio/frontend test` should fail on that test only.
-- [ ] **Step 3:** Make the content edits.
-- [ ] **Step 4:** `pnpm --filter @portfolio/frontend test` should pass, and
+- [x] **Step 2:** `pnpm --filter @portfolio/frontend test` should fail on that test only.
+- [x] **Step 3:** Make the content edits.
+- [x] **Step 4:** `pnpm --filter @portfolio/frontend test` should pass, and
       `grep -rn 'TODO(content)' frontend/src` should print nothing.
 - [ ] **Step 5:** Run the full gate, then commit
       `feat(content): link the GitHub profile and the portfolio source`. Open a PR and confirm the
       required `verify` check gates it.
 
+**Result (2026-12-08):**
+
+- The footer and socials link `https://github.com/19CWI`, so `PersonJsonLd`'s `sameAs` includes it.
+- The portfolio project links its source, and the highlight uses the interim wording.
+- The new Footer test failed first (148/149), then all 149 passed, and no `TODO(content)` is left.
+- The required check is `CI result`, not `verify` (C3, folded into B2).
+
 ### Task B4 (operator): environments and OIDC subject template
 
-- [ ] **Step 1:** Run:
+- [x] **Step 1:** Run:
 
 ```sh
 gh api -X PUT repos/19CWI/my-portfolio/actions/oidc/customization/sub --input - <<'JSON'
@@ -1001,13 +1008,26 @@ JSON
 done
 ```
 
-- [ ] **Step 2 (agent reads back):** `gh api repos/19CWI/my-portfolio/actions/oidc/customization/sub`
+- [x] **Step 2 (agent reads back):** `gh api repos/19CWI/my-portfolio/actions/oidc/customization/sub`
       should show `use_default: false` and the three keys. For `prod` and `cloudflare`,
       `gh api repos/19CWI/my-portfolio/environments/<env> --jq '.protection_rules[].type'` should
       list `required_reviewers` and `branch_policy`. For every environment,
       `.../environments/<env>/deployment-branch-policies --jq '.branch_policies[].name'` should print
       `main`. If `can_admins_bypass` returns a 422, drop it from the body and untick "Allow
       administrators to bypass" in Settings › Environments for `prod` and `cloudflare`.
+
+**Result (2026-12-08):**
+
+- **Subject template:** `use_default: false` with `repo`, `context` and `job_workflow_ref`.
+  `use_immutable_subject` stays `true`, so `sub_claim_prefix` is
+  `repo:19CWI@70977642/my-portfolio@1478693279`. That's F3's `GitHubSubjectPrefix`, and it matches
+  F1's parameter pattern.
+- **Environments:**
+  - `prod` and `cloudflare`: `required_reviewers` (`19CWI`) and `branch_policy`.
+  - `prod-plan` and `cloudflare-plan`: `branch_policy` only.
+  - All four allow only `main` and have `can_admins_bypass: false`. The 422 fallback wasn't needed.
+- `prod` already existed (protected-branches policy, no reviewers, admin bypass on), and the PUT
+  replaced those settings.
 
 ---
 
