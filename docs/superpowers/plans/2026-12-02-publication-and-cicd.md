@@ -831,16 +831,20 @@ this plan.
       orphaned ones, must return HTTP 404 before Step 1 below.
 - [ ] **Branch, if the owner chose to keep the repo private:** stop here. Parts B onward that need
       a public repo wait.
-- [ ] **Step 0: Have the `main` ruleset ready.** The repo is still private (Decision 18), so it has
+- [x] **Step 0: Have the `main` ruleset ready.** The repo is still private (Decision 18), so it has
       no ruleset: on the free plan, rulesets and branch protection return HTTP 403 until the repo
       is public. Part C has already landed, so `CI result` exists. Write B2's ruleset body in
       advance with `"context": "CI result"` (C3 is folded into B2), and freeze merges and pushes
       from here until Step 3.
-- [ ] **Step 1:** `gh repo edit 19CWI/my-portfolio --visibility public --accept-visibility-change-consequences`.
-- [ ] **Step 2:** `gh api repos/19CWI/my-portfolio --jq .visibility`. Expected: `public`.
-- [ ] **Step 3: Immediately create the ruleset and turn on the protections** (B2, then B1) before
+- [x] **Step 1:** `gh repo edit 19CWI/my-portfolio --visibility public --accept-visibility-change-consequences`.
+- [x] **Step 2:** `gh api repos/19CWI/my-portfolio --jq .visibility`. Expected: `public`.
+- [x] **Step 3: Immediately create the ruleset and turn on the protections** (B2, then B1) before
       anything else merges, so `main` is never public without it. If the owner upgrades to GitHub
       Pro first, B2 can instead be created while the repo is still private, before Step 1.
+
+**Result (2026-12-08):** public under Decision 19, with no open PRs. Before the switch, the 10
+merged or superseded branches were deleted and `delete_branch_on_merge` was turned on. B2 and B1
+followed immediately (records below).
 
 ---
 
@@ -848,7 +852,7 @@ this plan.
 
 ### Task B1 (operator): secret scanning, push protection, Dependabot alerts, SHA pinning
 
-- [ ] **Step 1:** Run:
+- [x] **Step 1:** Run:
 
 ```sh
 gh api -X PATCH repos/19CWI/my-portfolio --input - <<'JSON'
@@ -864,15 +868,21 @@ gh api -X PUT repos/19CWI/my-portfolio/actions/permissions/workflow --input - <<
 JSON
 ```
 
-- [ ] **Step 2 (agent reads back):** `gh api repos/19CWI/my-portfolio --jq .security_and_analysis`
+- [x] **Step 2 (agent reads back):** `gh api repos/19CWI/my-portfolio --jq .security_and_analysis`
       should show both statuses `enabled`. `gh api repos/19CWI/my-portfolio/actions/permissions`
       should show `"sha_pinning_required":true`.
 - [ ] **Step 3 (operator, UI):** Settings › Actions › General › "Approval for running fork pull
       request workflows from contributors" › **Require approval for all external contributors**.
 
+**Result (2026-12-08):** secret scanning and push protection are `enabled`, Dependabot alerts are
+on, `sha_pinning_required` is `true`, and the default workflow token is read-only. Step 3 (UI) is
+the operator's to confirm. Dependabot alert #1 (moderate, `glob` ≤ 14.0.5) is dev-only, through
+`@lhci/cli` → `chrome-launcher@0.13.4` → `rimraf@3` → `glob@7.2.3`. The affected pattern (braces in
+`root`/`cwd` with an absolute `ignore`) isn't used, so it waits for an `@lhci/cli` update.
+
 ### Task B2 (operator): `main` ruleset
 
-- [ ] **Step 1:** Run:
+- [x] **Step 1:** Run:
 
 ```sh
 gh api -X POST repos/19CWI/my-portfolio/rulesets --input - <<'JSON'
@@ -897,13 +907,56 @@ gh api -X POST repos/19CWI/my-portfolio/rulesets --input - <<'JSON'
 JSON
 ```
 
-- [ ] **Step 2 (agent):** `gh api repos/19CWI/my-portfolio/rulesets --jq '.[] | {id,name,enforcement}'`.
+- [x] **Step 2 (agent):** `gh api repos/19CWI/my-portfolio/rulesets --jq '.[] | {id,name,enforcement}'`.
       Record the `id` here, because C3 updates it. Then
       `gh api repos/19CWI/my-portfolio/rules/branches/main --jq '.[].type'` should list `deletion`,
       `non_fast_forward`, `pull_request` and `required_status_checks`.
-- [ ] **Step 3 (operator):** Prove it: `git push origin HEAD:main` from a scratch commit must be
+- [x] **Step 3 (operator):** Prove it: `git push origin HEAD:main` from a scratch commit must be
       rejected with `GH013`. Delete the scratch commit locally afterwards (`git reset --soft HEAD~1`
       on a throwaway branch only).
+
+**Result (2026-12-08): ruleset `28538172`.**
+
+- **An existing ruleset was updated, not created.** The owner had created a `main` ruleset on
+  2026-12-01, unenforced while the repo was private, so Step 1's POST returned 422 ("Name must be
+  unique"). It is stricter than the body above:
+  - rules: `deletion`, `non_fast_forward`, `creation`, `update`, `required_signatures`,
+    `pull_request` (dismiss stale reviews, resolve threads, last-push approval) and
+    `code_quality` (errors);
+  - `strict_required_status_checks_policy: true`.
+
+  A PUT kept all of that and changed two things: the admin bypass went from `always` to
+  `pull_request`, and the required checks went from none to `CI result` (`integration_id` 15368).
+  The pre-update body is in the private operator folder.
+
+- **Proof:**
+  - The first scratch push ran before the PUT, while the bypass was `always`, so it was
+    _bypassed_. It left the empty, unsigned commit `dbf1614` ("test: ruleset must reject this
+    push") on `main`. It stays: removing it would need a force-push.
+  - After the PUT, the same push was rejected with `GH013`, listing the protected ref,
+    pull-request, `CI result` and signature rules. `current_user_can_bypass` is
+    `pull_requests_only`.
+- **Signed commits.** `required_signatures` blocks PRs with unsigned commits, squash included,
+  because GitHub checks the commits its test merge introduces. Commits in this repo are therefore
+  signed with an SSH signing key added to the owner's account as a signing key, through the web UI
+  with no new token scope. Repo-local config: `gpg.format ssh`, `commit.gpgsign true`, and
+  `user.email` set to the account's GitHub noreply address (verification needs a verified email,
+  and noreply keeps the personal address private). Dependabot's commits are signed by GitHub.
+- **Second update, after this record's own PR (#33) was blocked.** Its merge box said "Cannot
+  update this protected ref" (the `update` rule makes every merge, the admin's included, a bypass)
+  and "New changes require approval from someone other than the last pusher". GitHub never lets an
+  author approve their own PR, and the agent pushes with the owner's account, so on a solo repo
+  last-push approval blocks every PR. The owner chose to require that approval from contributors
+  only:
+  - `main` (`28538172`) lost `update`, and its `pull_request` rule now has
+    `require_last_push_approval` and `require_extra_approval_for_unattributed_changes` set to
+    `false`. The admin bypass stays `pull_request`.
+  - A new ruleset, `main-contributor-review` (`29048273`), on `~DEFAULT_BRANCH`, holds the same
+    `pull_request` rule with both approvals `true`. The admin role is `exempt`: its rules aren't
+    run for admins, and no bypass entry is written. `main` itself is not exempt, so a direct push
+    stays blocked, and a bypass, when used, is audited.
+  - Result: #33 became `CLEAN` without a bypass. Real approval of the agent's PRs needs a separate
+    identity (ROADMAP #23).
 
 ### Task B3 (agent): GitHub links in content
 
@@ -1063,6 +1116,9 @@ done
       `ci: run checks per changed component behind one required result`.
 
 ### Task C3 (operator): switch the required check, then merge
+
+**Done (2026-12-08):** B2's update made `CI result` the required check, and the PR that records it
+is Step 4's docs-only PR.
 
 **Status (2026-12-07):** C1 and C2 landed while the repo is private (Decision 18). No ruleset
 exists yet (HTTP 403 on a private free repo), so there is no `verify` check to switch from. C3 is
