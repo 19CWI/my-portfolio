@@ -942,6 +942,21 @@ JSON
   with no new token scope. Repo-local config: `gpg.format ssh`, `commit.gpgsign true`, and
   `user.email` set to the account's GitHub noreply address (verification needs a verified email,
   and noreply keeps the personal address private). Dependabot's commits are signed by GitHub.
+- **Second update, after this record's own PR (#33) was blocked.** Its merge box said "Cannot
+  update this protected ref" (the `update` rule makes every merge, the admin's included, a bypass)
+  and "New changes require approval from someone other than the last pusher". GitHub never lets an
+  author approve their own PR, and the agent pushes with the owner's account, so on a solo repo
+  last-push approval blocks every PR. The owner chose to require that approval from contributors
+  only:
+  - `main` (`28538172`) lost `update`, and its `pull_request` rule now has
+    `require_last_push_approval` and `require_extra_approval_for_unattributed_changes` set to
+    `false`. The admin bypass stays `pull_request`.
+  - A new ruleset, `main-contributor-review` (`29048273`), on `~DEFAULT_BRANCH`, holds the same
+    `pull_request` rule with both approvals `true`. The admin role is `exempt`: its rules aren't
+    run for admins, and no bypass entry is written. `main` itself is not exempt, so a direct push
+    stays blocked, and a bypass, when used, is audited.
+  - Result: #33 became `CLEAN` without a bypass. Real approval of the agent's PRs needs a separate
+    identity (ROADMAP #23).
 
 ### Task B3 (agent): GitHub links in content
 

@@ -46,7 +46,8 @@ launch content and post-launch operations.
    `projects.ts`).
    **Status (2026-12-08):** public. Secret scanning, push protection, Dependabot alerts and required
    SHA pinning are on. The `main` ruleset requires pull requests, `CI result` and signed commits,
-   and blocks force pushes and deletion, with admin bypass only through pull requests. Left: the
+   and blocks force pushes and deletion, with admin bypass only through pull requests; a second
+   ruleset requires contributors' latest push to be approved (admins exempt). Left: the
    GitHub links in `site.ts` and `projects.ts`.
 9. 📋 **Per-component CI/CD.** The goal is to demonstrate CI/CD practice in the public repo. This
    needs #8 first: environment protection and rulesets are free only for public repositories.
@@ -132,6 +133,16 @@ launch content and post-launch operations.
     the imported Web Analytics site, and a `terraform` CI job with no credentials). Next is the
     state bucket and Terraform roles in `PortfolioToolkit`
     ([plan](docs/superpowers/plans/2026-12-02-publication-and-cicd.md), Part K3 onward).
+
+23. 📋 **A separate GitHub identity for the coding agent, so its PRs get real reviews.** GitHub
+    never lets a PR's author approve it, and the agent pushes with the owner's account, so its PRs
+    count as the owner's own and can only merge without approval. Today admins are `exempt` from the
+    `main-contributor-review` ruleset, and `main` still requires PRs, `CI result` and signed commits.
+    Give the agent its own identity: a machine-user account or a GitHub App installed on this repo,
+    with its own SSH signing key and a locally stored token. Then require one approval for everyone
+    in `main`, so the owner approves the agent's PRs as a normal review, and keep the admin
+    `pull_request` bypass for the owner's own PRs. Attribution also becomes accurate: the agent's
+    commits and PRs stop appearing as the owner's.
 
 Phase 3 ideas below stay unranked until they're needed.
 
