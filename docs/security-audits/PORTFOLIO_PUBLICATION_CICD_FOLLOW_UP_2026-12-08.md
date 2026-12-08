@@ -1,0 +1,37 @@
+# Portfolio publication and CI/CD security review follow-up
+
+**Review date** December 8, 2026
+
+**Comparison** `94e2d4a` through `0010b174e157d13a04b6b4acf24db74352704ed7` on `feat/toolkit-github-roles`. The branch merge base remains `ecefd28`. [Original differential review](PORTFOLIO_PUBLICATION_CICD_DIFFERENTIAL_REVIEW_2026-12-08.md)
+
+## Recommendation
+
+Approve the opt-in toolkit change. The branch still contains only the credential-free release and pull-request CI workflows. Keep M-01 as a blocker for production infrastructure CD, verify the exact site-bucket grants in AWS before enabling frontend CD, and cover the intended reusable calls in the rollout verification. This follow-up found one new low-severity inconsistency in the rollout plan.
+
+## Dispositions
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| M-01 · Change-set parameters | Open. Deferral to I1/I4 is acceptable for this branch. | I1 requires validating the target stack and checking that the four contact and SES parameters retain their existing values. It calls for validation-account evidence about `NoEcho` and a test that rejects an unexpected parameter with matching template and assets. I4 blocks execution unless verification passes for the exact ARN and keeps the freeze active through rollback. The existing operator command still selects only resource changes. [I1](../superpowers/plans/2026-12-02-publication-and-cicd.md#L1869-L1878) · [I4](../superpowers/plans/2026-12-02-publication-and-cicd.md#L2032-L2036) · [Operator review](../../README.md#L266-L281) |
+| L-01 · Wildcard bucket scope | Partly fixed. The same-account wildcard remains open until G3. | `f465cfd` adds `aws:ResourceAccount` to all four site-bucket allows across the two roles. The frontend media deny remains unconditional. The tests pin both properties. [Frontend policy](../../infra/bootstrap/toolkit.mjs#L134-L144) · [Plan policy](../../infra/bootstrap/toolkit.mjs#L162-L169) · [Regression test](../../infra/bootstrap/policy.test.mjs#L1401-L1424) · [AWS resource account condition](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html#condition-keys-resourceaccount) |
+| L-02 · Retained state bucket transport policy | Closed in the template. | `f465cfd` adds `DeletionPolicy: Retain` and `UpdateReplacePolicy: Retain` to the bucket policy, alongside the bucket's existing lifecycle settings. The test asserts both attributes and the TLS deny. [Bucket policy](../../infra/bootstrap/toolkit.mjs#L580-L598) · [Regression test](../../infra/bootstrap/policy.test.mjs#L1665-L1683) · [AWS bucket policy lifecycle](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-s3-bucketpolicy.html) |
+| README wording | Resolved. | The two H-01 summaries describe the available toolkit roles and name the steps for proving controls as the workflows roll out. [Root README](../../README.md#L548-L556) · [Toolkit README](../../infra/bootstrap/README.md#L191-L199) |
+| Reusable workflow verification | Open. | The added F4 note describes direct dispatch. G3, H3, and I4 also plan for two reusable CD workflows. See F-01 below. [F4](../superpowers/plans/2026-12-02-publication-and-cicd.md#L1455-L1460) · [I4 callers](../superpowers/plans/2026-12-02-publication-and-cicd.md#L2106-L2118) |
+
+For M-01, a pair of masked values establishes only that AWS redacted both. The execute-side check needs positive evidence that the change set carries forward the existing values, and it should refuse execution when the evidence is missing or ambiguous. Pending I1, operator approval still depends on reviewing the parameter inputs for the exact ARN in addition to the resource changes. [CloudFormation parameter response](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_Parameter.html) · [NoEcho behavior](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/parameters-section-structure.html)
+
+For L-01, G3 now requires the exact bucket parameter and a negative test before merge. The branch plan should also place the reviewed `PortfolioToolkit` update and verification of the two live role policies before the first G3 production deploy. Merging the narrowed template does not update those policies, and G3's workflow can run on a push to `main` or a manual dispatch. [G3 requirement and triggers](../superpowers/plans/2026-12-02-publication-and-cicd.md#L1624-L1643) · [G3 verification](../superpowers/plans/2026-12-02-publication-and-cicd.md#L1688-L1696) · [How toolkit changes take effect](../../README.md#L319-L324)
+
+## New finding
+
+### F-01 · F4's identity check omits the reusable calls already in the rollout plan
+
+**Low. High source confidence. Rollout verification gap.** The new note in `0010b17` says that none of the CD workflows is reusable and instructs the probe to expect the top-level workflow as `job_workflow_ref`. That is appropriate for the current direct-dispatch probe. G3 and H3 explicitly give both component workflows `workflow_call`, and I4 invokes them from `cd-infra.yml`. In that configuration, GitHub identifies the component as the called workflow in `job_workflow_ref`. The caller and its `main` ref are a separate part of the run context. Two component role assumptions are affected. The existing I4 smoke test runs both chains but does not record the caller and called-workflow claims. [F4 note and probe](../superpowers/plans/2026-12-02-publication-and-cicd.md#L1455-L1486) · [Component triggers](../superpowers/plans/2026-12-02-publication-and-cicd.md#L1638-L1662) · [Infra caller jobs](../superpowers/plans/2026-12-02-publication-and-cicd.md#L2106-L2118) · [Existing chain smoke test](../superpowers/plans/2026-12-02-publication-and-cicd.md#L2198-L2214) · [GitHub OIDC claims](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-with-reusable-workflows)
+
+Keep F4's direct-dispatch check. In I4, add a claim and role verification for both chains from `cd-infra.yml` on `main`. Check the caller's workflow and event context independently of the called workflow reference, the `prod` environment, and the exact AWS subject. Record only the relevant claims and the assumed role, keeping the token out of logs. [GitHub environment branch rules](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#deployment-branches-and-tags)
+
+## Verification and scope
+
+The follow-up covered all six files changed by `f465cfd` and `0010b17`, including the committed original review, with 193 additions and 16 deletions. All **196 tooling tests** passed independently. Repository-wide Oxlint and Prettier checks passed, and the generated compact toolkit measured **44,813 bytes**. Git reported signatures on all four branch commits with unknown local key trust. `git diff --check` flagged only two intentional Markdown hard breaks in the committed original audit. The other five changed files passed that check.
+
+The implementer's gate result was reproduced with pinned pnpm **11.23.0**. `pnpm check` exited successfully, with 196 tooling tests, 10 successful Turbo tasks from cache, and the CSP coverage check. The initial sandboxed attempt hit registry signature verification, and a fallback run started recreating the worktree's dependency directories. The dependencies were restored from the frozen lockfile using the existing store before rerunning the gate. Live GitHub environment settings, token claims, and deployed AWS policies remain unverified.

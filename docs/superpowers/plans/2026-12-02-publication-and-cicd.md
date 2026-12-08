@@ -195,7 +195,11 @@ Dispositions:
   tested.
 - **README tense. Amended.** The H-01 paragraph now separates what exists (per-pipeline roles,
   exact subjects, environment reviewers) from what arrives with each pipeline.
-- **Reusable-workflow callers. Added to F4.**
+- **Reusable-workflow callers. Added to F4, then corrected.** The follow-up review
+  ([report](../../security-audits/PORTFOLIO_PUBLICATION_CICD_FOLLOW_UP_2026-12-08.md), approving
+  `0010b17`) found that the F4 note wrongly called every CD workflow direct (F-01, low). F4 stays
+  a direct-dispatch probe, and I4 now verifies both `cd-infra.yml` chains. The follow-up also
+  required G3's toolkit update and live policy read-back before G3's deploying workflow merges.
 - **Gate not run by the reviewer (pnpm release not fetchable there). Not a finding.** `pnpm check`
   passes here after the fixes.
 
@@ -1454,10 +1458,13 @@ refusing the size means the F1 size test was wrong; stop.
 
 ### Task F4 (operator + agent): prove the trust boundary before any CD exists
 
-**Review 2026-12-08:** `job_workflow_ref` names the _called_ workflow, and an environment's branch
-rule checks the run's `GITHUB_REF` separately. None of our CD workflows is reusable. Step 3's
-printed claims must show `job_workflow_ref` equal to the top-level workflow, with no reusable
-caller. Any future reusable workflow gets its own F4-style probe.
+**Review 2026-12-08 (corrected by the follow-up, F-01):** `job_workflow_ref` names the _called_
+workflow, and an environment's branch rule checks the run's `GITHUB_REF` separately. F4 probes
+only **direct dispatch**: Step 3's printed claims must show `job_workflow_ref` equal to the
+dispatched workflow. `cd-frontend.yml` and `cd-backend.yml` are also reusable (`workflow_call`, G3
+and H3), and `cd-infra.yml` calls both (I4). Because the trust pins the called file, any workflow
+on `main` running in `prod` that calls them would assume their roles. I4 verifies those two
+chains (see its review note).
 
 Review finding 5: a `workflow_dispatch` workflow must exist on the default branch before it can be
 dispatched, and a denial alone doesn't prove the subject template is right. So the probes land on
@@ -1627,6 +1634,11 @@ executed. Task G4 removes them.
 bucket's exact physical name. Scope `gh-frontend`'s and `gh-infra-plan`'s site grants to it,
 keeping `aws:ResourceAccount` and the unconditioned `assets/*` Deny. Test that a second bucket
 matching `SiteBucketPattern` isn't covered.
+
+Merging the template changes nothing live, and G3's workflow runs on push to `main`. So the
+reviewed `PortfolioToolkit` update with that parameter is executed, and both live role policies
+are read back with `aws iam get-role-policy`, **before** the PR that adds G3's deploying workflow
+merges.
 
 **Files:**
 
@@ -2034,6 +2046,18 @@ The pipeline keeps the asset freeze, so there is no unfrozen verification mode.
 **Review 2026-12-08 (M-01):** the execute job doesn't run `execute-change-set` unless I1's
 parameter-aware `release:verify` passes for the exact ARN from the plan job, with the freeze
 active through execution and rollback.
+
+**Follow-up review 2026-12-08 (F-01):** I4's first production run on `main` also verifies both
+chained calls, `cd-infra.yml` → `cd-frontend.yml` and `cd-infra.yml` → `cd-backend.yml`. For each
+chained job, print only these claims (never the token):
+
+- `job_workflow_ref`: the called file `@refs/heads/main`;
+- `workflow_ref` (the caller): `cd-infra.yml@refs/heads/main`;
+- `event_name`, `ref` (`refs/heads/main`) and `environment` (`prod`);
+- the assumed role ARN.
+
+The `sub` must equal the role's trust `sub` character for character. Any mismatch stops before a
+deploy step.
 
 **Files:**
 
