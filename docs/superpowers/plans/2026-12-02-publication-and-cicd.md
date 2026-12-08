@@ -172,6 +172,33 @@ The frontend digest fix was confirmed, and the design stands. Three rollout corr
 | W2  | The live guard test dispatched a branch, which can't reach the guard                          | G1's real removal change set becomes a fixture, replayed through a new `guard` CLI without executing. A workflow test proves the tripped guard fails the job                           |
 | W3  | Ordering put K3 after F4, and F1's plan-role test contradicted its read permissions           | K3 ships with F1, and the plan role gets an exact-allowlist test                                                                                                                       |
 
+### Differential security review of the F1 branch (2026-12-08)
+
+[Report](../../security-audits/PORTFOLIO_PUBLICATION_CICD_DIFFERENTIAL_REVIEW_2026-12-08.md) of
+`ead8082..94e2d4a`: overall Medium, with conditional approval of the opt-in toolkit change.
+Dispositions:
+
+- **M-01 (medium), `release:verify` doesn't check change-set parameters. Deferred to I1/I4, where
+  it blocks.** The gap needs a pipeline that can prepare and execute. No `cd-infra.yml` exists. One
+  can only reach `main` through the ruleset, and executing needs `gh-infra-execute` behind `prod`
+  approval. A correct check also depends on how `DescribeChangeSet` reports previous and `NoEcho`
+  values, which needs a live account. The same gap exists on today's operator path (README step 3
+  reviews `Changes` only), so I1 also adds a masked parameter check to the operator procedure. I1
+  and I4 carry the requirement below.
+- **L-01 (low), site grants use `SiteBucketPattern`. Amended in part (`f465cfd`).** Every
+  site-bucket Allow in `gh-frontend` and `gh-infra-plan` requires `aws:ResourceAccount` =
+  `${AWS::AccountId}`. The `assets/*` Deny stays unconditioned. Narrowing to the exact bucket
+  needs a new parameter (the CloudFormation role keeps the wildcard for bucket replacement), so it
+  moves to G3.
+- **L-02 (low), retained state bucket loses its TLS policy. Amended (`f465cfd`).**
+  `TerraformStateBucketPolicy` has `DeletionPolicy` and `UpdateReplacePolicy: Retain`, and both are
+  tested.
+- **README tense. Amended.** The H-01 paragraph now separates what exists (per-pipeline roles,
+  exact subjects, environment reviewers) from what arrives with each pipeline.
+- **Reusable-workflow callers. Added to F4.**
+- **Gate not run by the reviewer (pnpm release not fetchable there). Not a finding.** `pnpm check`
+  passes here after the fixes.
+
 ## History findings (read-only scan, 2026-12-02; rerun at A1)
 
 Values are deliberately not reproduced. The commands in A1 print locations only.
@@ -1427,6 +1454,11 @@ refusing the size means the F1 size test was wrong; stop.
 
 ### Task F4 (operator + agent): prove the trust boundary before any CD exists
 
+**Review 2026-12-08:** `job_workflow_ref` names the _called_ workflow, and an environment's branch
+rule checks the run's `GITHUB_REF` separately. None of our CD workflows is reusable. Step 3's
+printed claims must show `job_workflow_ref` equal to the top-level workflow, with no reusable
+caller. Any future reusable workflow gets its own F4-style probe.
+
 Review finding 5: a `workflow_dispatch` workflow must exist on the default branch before it can be
 dispatched, and a denial alone doesn't prove the subject template is right. So the probes land on
 `main` first, and the check includes one success through the real trust.
@@ -1590,6 +1622,11 @@ executed. Task G4 removes them.
 - [ ] **Steps 2–4:** Fail, implement, pass. Commit `feat(cd): skip deploys that a later commit supersedes`.
 
 ### Task G3: `cd-frontend.yml`
+
+**Review 2026-12-08 (L-01, deferred):** before G3 merges, add a toolkit parameter for the site
+bucket's exact physical name. Scope `gh-frontend`'s and `gh-infra-plan`'s site grants to it,
+keeping `aws:ResourceAccount` and the unconditioned `assets/*` Deny. Test that a second bucket
+matching `SiteBucketPattern` isn't covered.
 
 **Files:**
 
@@ -1831,6 +1868,14 @@ which prints only the version numbers), the smoke test passes, and `live` is bac
 
 ### Task I1: guard and pipeline mode in `prepare-release.mjs`
 
+**Review 2026-12-08 (M-01, blocking for I4):** `release:verify` must also verify the change set's
+stack and parameter inputs. On a pipeline update, `OwnerEmail`, `SenderEmail` and both SES
+identity flags must equal the live stack's values (previous values), compared without printing
+them. Any parameter change goes only through a reviewed operator release. First confirm in the
+validation account how `DescribeChangeSet` reports previous and `NoEcho` values. Add a regression
+test: matching template, matching frozen assets, one unexpected parameter, so verify must fail.
+Also add a masked parameter comparison to README step 3's operator review.
+
 **Files:** `scripts/prepare-release.mjs`, `scripts/deploy-assembly.test.mjs` and the fixture
 `scripts/fixtures/change-set-contact-code.json` (the 11-row shape; logical IDs from today's
 template, ARNs and values elided)
@@ -1985,6 +2030,10 @@ The pipeline keeps the asset freeze, so there is no unfrozen verification mode.
       setup step 3. Commit `feat(release): fetch the reviewed CDK CLI by lockfile integrity`.
 
 ### Task I4: reusable release build and `cd-infra.yml`
+
+**Review 2026-12-08 (M-01):** the execute job doesn't run `execute-change-set` unless I1's
+parameter-aware `release:verify` passes for the exact ARN from the plan job, with the freeze
+active through execution and rollback.
 
 **Files:**
 
