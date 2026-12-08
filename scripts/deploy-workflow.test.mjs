@@ -222,6 +222,29 @@ test('the lighthouse job runs on frontend changes and reports into CI result', (
   assert.match(upload, /^ {10}retention-days: 1\r?$/m);
 });
 
+test('the terraform CI job needs no credentials', () => {
+  const ci = workflow('ci');
+  const terraform = jobBlock(ci, 'terraform');
+  assert.match(terraform, /^ {4}needs: changes\r?$/m);
+  assert.match(terraform, /^ {4}if: needs\.changes\.outputs\.terraform == 'true'\r?$/m);
+  assert.match(jobBlock(ci, 'summary'), /^ {4}needs: \[[^\]]*\bterraform\b[^\]]*\]\r?$/m);
+  // The CLI version comes from terraform/.terraform-version; no wrapper, so exit codes are plain.
+  assert.match(terraform, /hashicorp\/setup-terraform@/);
+  assert.match(terraform, /^ {10}terraform_version: \$\{\{ steps\.\w+\.outputs\.version \}\}\r?$/m);
+  assert.match(terraform, /^ {10}terraform_wrapper: false\r?$/m);
+  const steps = [
+    /run: terraform -chdir=terraform fmt -check -recursive\r?$/m,
+    /run: terraform -chdir=terraform init -backend=false -lockfile=readonly\r?$/m,
+    /run: terraform -chdir=terraform validate\r?$/m,
+    /run: tflint --chdir=terraform\r?$/m,
+  ].map((step) => terraform.search(step));
+  assert.ok(
+    steps.every((index, i) => index >= 0 && (i === 0 || index > steps[i - 1])),
+    'fmt, init without a backend, validate, then tflint',
+  );
+  assert.doesNotMatch(terraform, /environment:|id-token|secrets\.|^ {4}env:|^ {8}env:|plan|apply/m);
+});
+
 test('CI stays read-only', () => {
   const ci = workflow('ci');
   assert.match(ci, /^permissions:\r?\n {2}contents: read\r?\n(?! )/m);

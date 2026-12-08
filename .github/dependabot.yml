@@ -39,4 +39,11 @@ updates:
         patterns:
           - '*'
 
-  # The terraform ecosystem joins with terraform/ (Task K1, Decision 3).
+  # The Cloudflare provider and its lock file (Decision 3). Dependabot's docs list Terraform support
+  # up to 1.15.x; if its first run errors, drop this entry and bump the provider by hand.
+  - package-ecosystem: 'terraform'
+    directory: '/terraform'
+    schedule:
+      interval: 'weekly'
+    cooldown:
+      default-days: 3

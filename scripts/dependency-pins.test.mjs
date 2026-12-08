@@ -26,7 +26,7 @@ describe('dependency pins', () => {
     for (const version of cited) assert.equal(version, CDK_CLI_VERSION);
   });
 
-  it('Dependabot watches npm and actions weekly with a cooldown', () => {
+  it('Dependabot watches npm, actions and Terraform weekly with a cooldown', () => {
     // Prettier writes single quotes; compare with double quotes.
     const source = read('.github/dependabot.yml').replaceAll("'", '"');
     assert.match(source, /^version: 2\r?$/m);
@@ -35,9 +35,10 @@ describe('dependency pins', () => {
     const minutes = Number(workspace.match(/^minimumReleaseAge: (\d+)\r?$/m)?.[1] ?? 1440);
     const minimumDays = Math.ceil(minutes / 1440);
 
-    for (const name of ['npm', 'github-actions']) {
+    const directories = { npm: '/', 'github-actions': '/', terraform: '/terraform' };
+    for (const [name, directory] of Object.entries(directories)) {
       const entry = ecosystem(source, name);
-      assert.match(entry, /^ {4}directory: "\/"\r?$/m, name);
+      assert.ok(entry.includes(`\n    directory: "${directory}"\n`), name + ' directory');
       assert.match(entry, /^ {6}interval: "weekly"\r?$/m, name);
       const days = Number(entry.match(/^ {4}cooldown:\r?\n {6}default-days: (\d+)\r?$/m)?.[1]);
       assert.ok(days >= minimumDays && days <= 90, name + ' cooldown.default-days');
@@ -62,7 +63,11 @@ describe('dependency pins', () => {
 
     const actions = ecosystem(source, 'github-actions');
     assert.match(actions, /^ {6}github-actions:\r?\n {8}patterns:\r?\n {10}- "\*"\r?$/m);
-    // K1 adds the terraform ecosystem with terraform/ (Decision 3).
-    assert.doesNotMatch(source, /package-ecosystem: "terraform"/);
+    // Decision 3: Dependabot's docs list Terraform support up to 1.15.x; if its first run errors,
+    // drop the terraform entry and bump the provider by hand.
+    assert.deepEqual(
+      [...source.matchAll(/^ {2}- package-ecosystem: "([\w-]+)"/gm)].map((match) => match[1]),
+      ['npm', 'github-actions', 'terraform'],
+    );
   });
 });
