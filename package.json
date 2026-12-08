@@ -5,7 +5,7 @@
   "description": "Professional portfolio monorepo: React SPA (S3 + CloudFront), NestJS Lambda services, AWS CDK infrastructure.",
   "packageManager": "pnpm@11.23.0",
   "engines": {
-    "node": ">=24"
+    "node": ">=26"
   },
   "scripts": {
     "dev": "turbo run dev",

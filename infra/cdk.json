@@ -1,5 +1,5 @@
 {
-  "app": "npx tsx bin/app.ts",
+  "app": "node --import tsx bin/app.ts",
   "watch": {
     "include": ["bin/**", "lib/**"],
     "exclude": ["test/**", "cdk.out/**", "node_modules/**"]
