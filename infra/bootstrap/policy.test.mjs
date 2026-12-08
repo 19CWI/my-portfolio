@@ -1269,6 +1269,8 @@ const githubValues = {
   GitHubSubjectPrefix: 'repo:19CWI@70977642/my-portfolio@1478693279',
   GitHubRepository: '19CWI/my-portfolio',
 };
+// SiteBucketPattern is a prefix wildcard, so pipeline site grants also require this account's bucket.
+const siteAccount = { StringEquals: { 'aws:ResourceAccount': { Ref: 'AWS::AccountId' } } };
 const trust = (name) => resources[name].Properties.AssumeRolePolicyDocument.Statement;
 const resourceText = (value) => value?.['Fn::Sub'] ?? value;
 /** Every `<action> <resource>` pair one effect grants, sorted, with Fn::Sub strings unwrapped. */
@@ -1395,6 +1397,33 @@ test('the frontend role cannot write or delete media', () => {
   assert.ok(!actions('GitHubFrontendRole').some((action) => action === 's3:*' || action === '*'));
 });
 
+/** Whether a statement names the site bucket or its objects. */
+const onSite = ({ Resource }) =>
+  [Resource].flat().some((value) => resourceText(value).includes('${SiteBucketPattern}'));
+
+test('pipeline site-bucket grants reach only buckets this account owns', () => {
+  for (const name of ['GitHubFrontendRole', 'GitHubInfraPlanRole']) {
+    const grants = statements(name).filter(
+      (statement) => statement.Effect === 'Allow' && onSite(statement),
+    );
+    assert.ok(grants.length > 0, name);
+    for (const grant of grants)
+      assert.deepEqual(grant.Condition, siteAccount, `${name}: ${grant.Action}`);
+  }
+  assert.equal(
+    statements('GitHubFrontendRole')
+      .filter(({ Effect }) => Effect === 'Allow')
+      .filter(onSite).length,
+    3,
+  );
+  // A Deny stays as broad as possible: the media deny has no condition.
+  const [mediaDeny, ...otherDenies] = statements('GitHubFrontendRole').filter(
+    ({ Effect }) => Effect === 'Deny',
+  );
+  assert.equal(otherDenies.length, 0);
+  assert.ok(!Object.hasOwn(mediaDeny, 'Condition'));
+});
+
 test('the backend role reaches only the contact function and its versions', () => {
   const lambda = [
     'lambda:GetAlias',
@@ -1438,7 +1467,11 @@ test('the infra plan role has exactly its allowlist', () => {
       `s3:GetObject ${siteSub('/_release/*')}`,
     ].toSorted(),
   );
-  assert.ok(statements('GitHubInfraPlanRole').every(({ Condition }) => !Condition));
+  // Only the site-bucket read carries a condition: the bucket must be this account's.
+  assert.deepEqual(
+    statements('GitHubInfraPlanRole').map(({ Condition }) => Condition ?? null),
+    [null, null, null, null, siteAccount],
+  );
 });
 
 test('no plan or execute role can read the contact function configuration', () => {
@@ -1631,6 +1664,9 @@ test('the state bucket is private, versioned, encrypted, SSL-only and retained',
   });
   const policy = resources.TerraformStateBucketPolicy;
   assert.equal(policy.Type, 'AWS::S3::BucketPolicy');
+  // Removing or disabling the Terraform resources keeps the bucket, so it keeps its SSL-only policy.
+  assert.equal(policy.DeletionPolicy, 'Retain');
+  assert.equal(policy.UpdateReplacePolicy, 'Retain');
   assert.deepEqual(policy.Properties.Bucket, { Ref: 'TerraformStateBucket' });
   assert.deepEqual(policy.Properties.PolicyDocument.Statement, [
     {

@@ -91,7 +91,9 @@ const readStack = allow(
   ],
   stackArn,
 );
-const assetAccount = { StringEquals: { 'aws:ResourceAccount': ref('AWS::AccountId') } };
+// Buckets this account owns. SiteBucketPattern is a prefix wildcard, so pipeline site grants use it too.
+const ownAccount = { StringEquals: { 'aws:ResourceAccount': ref('AWS::AccountId') } };
+const assetAccount = ownAccount;
 const assetRead = [
   allow(['s3:GetBucketLocation', 's3:ListBucket'], assetBucket, assetAccount),
   allow(['s3:GetObject', 's3:GetObjectVersion'], assetObjects, assetAccount),
@@ -132,9 +134,10 @@ const execution = [
 // Only gh-backend may read the contact function configuration: its Environment holds the addresses.
 const describeStack = allow('cloudformation:DescribeStacks', stackArn);
 const githubFrontend = [
-  allow('s3:ListBucket', site()),
-  allow('s3:PutObject', site('/*')),
-  allow('s3:DeleteObject', site('/static/*')),
+  allow('s3:ListBucket', site(), ownAccount),
+  allow('s3:PutObject', site('/*'), ownAccount),
+  allow('s3:DeleteObject', site('/static/*'), ownAccount),
+  // A Deny stays as broad as possible, so the media deny has no account condition.
   { Effect: 'Deny', Action: ['s3:PutObject*', 's3:DeleteObject*'], Resource: site('/assets/*') },
   allow(['cloudfront:CreateInvalidation', 'cloudfront:GetInvalidation'], distribution),
   allow(['cloudfront:GetFunction', 'cloudfront:DescribeFunction'], spaRewrite),
@@ -162,7 +165,7 @@ const githubInfraPlan = [
   allow(['cloudformation:DescribeStacks', 'cloudformation:DescribeStackResource'], stackArn),
   allow('lambda:GetAlias', contactFunction),
   allow('cloudfront:GetFunction', spaRewrite),
-  allow('s3:GetObject', site('/_release/*')),
+  allow('s3:GetObject', site('/_release/*'), ownAccount),
 ];
 const githubInfraExecute = [allow('sts:AssumeRole', roleArn(executeRole))];
 // The S3 backend: plan runs with -lock=false; apply also writes the state and its .tflock object.
@@ -577,6 +580,9 @@ export const toolkit = {
     TerraformStateBucketPolicy: {
       Type: 'AWS::S3::BucketPolicy',
       Condition: 'TerraformStateEnabled',
+      // Kept with the retained bucket, so the bucket never loses its SSL-only deny.
+      DeletionPolicy: 'Retain',
+      UpdateReplacePolicy: 'Retain',
       Properties: {
         Bucket: ref('TerraformStateBucket'),
         PolicyDocument: document([
