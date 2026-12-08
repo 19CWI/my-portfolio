@@ -887,6 +887,21 @@ PR #16 (Zod `jitless`, the contact reload guard, prepare via `AWS_PROFILE`), rel
 - **Browser (hard reload, every page and `www`):** **no console output at all**, so the Zod violation is gone. One contact message produced exactly one email (the updated Lambda works).
 - **Part C soak:** starts 2026-12-04 with this release. G3 can be evaluated on or after **2026-12-11**, if no release in between changes the inline script, an external origin or inline styles.
 
+### Soak recheck (2026-12-08, recorded by the orchestrator)
+
+The Node 26 release (run `48126116706`, commit `3b39622`) landed inside the soak, so G3 condition 2
+needed the B8 browser checks again.
+
+- **Release checks:** that run's `pnpm check` (including `pnpm test:csp`) and strict-synth coverage
+  step both passed, and it's the only release since `d1878393`.
+- **Frontend changes since `d1878393`:** only `dc14c88` (B3: GitHub profile and source links, plain
+  `href`s). No inline script, external resource origin or inline style. It isn't live yet; the
+  enforcing release ships it.
+- **Live header:** `Content-Security-Policy-Report-Only` with the unchanged policy, no enforcing
+  header. It covers a local production build of `main` (`csp-coverage` exit 0).
+- **Operator browser (every route and `www`):** no console output on any page, `beacon.min.js`
+  `200`, and one contact message produced exactly one email.
+
 ---
 
 ## Part C — Enforce the CSP
