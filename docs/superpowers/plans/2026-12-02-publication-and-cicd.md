@@ -172,6 +172,37 @@ The frontend digest fix was confirmed, and the design stands. Three rollout corr
 | W2  | The live guard test dispatched a branch, which can't reach the guard                          | G1's real removal change set becomes a fixture, replayed through a new `guard` CLI without executing. A workflow test proves the tripped guard fails the job                           |
 | W3  | Ordering put K3 after F4, and F1's plan-role test contradicted its read permissions           | K3 ships with F1, and the plan role gets an exact-allowlist test                                                                                                                       |
 
+### Differential security review of the F1 branch (2026-12-08)
+
+[Report](../../security-audits/PORTFOLIO_PUBLICATION_CICD_DIFFERENTIAL_REVIEW_2026-12-08.md) of
+`ead8082..94e2d4a`: overall Medium, with conditional approval of the opt-in toolkit change.
+Dispositions:
+
+- **M-01 (medium), `release:verify` doesn't check change-set parameters. Deferred to I1/I4, where
+  it blocks.** The gap needs a pipeline that can prepare and execute. No `cd-infra.yml` exists. One
+  can only reach `main` through the ruleset, and executing needs `gh-infra-execute` behind `prod`
+  approval. A correct check also depends on how `DescribeChangeSet` reports previous and `NoEcho`
+  values, which needs a live account. The same gap exists on today's operator path (README step 3
+  reviews `Changes` only), so I1 also adds a masked parameter check to the operator procedure. I1
+  and I4 carry the requirement below.
+- **L-01 (low), site grants use `SiteBucketPattern`. Amended in part (`f465cfd`).** Every
+  site-bucket Allow in `gh-frontend` and `gh-infra-plan` requires `aws:ResourceAccount` =
+  `${AWS::AccountId}`. The `assets/*` Deny stays unconditioned. Narrowing to the exact bucket
+  needs a new parameter (the CloudFormation role keeps the wildcard for bucket replacement), so it
+  moves to G3.
+- **L-02 (low), retained state bucket loses its TLS policy. Amended (`f465cfd`).**
+  `TerraformStateBucketPolicy` has `DeletionPolicy` and `UpdateReplacePolicy: Retain`, and both are
+  tested.
+- **README tense. Amended.** The H-01 paragraph now separates what exists (per-pipeline roles,
+  exact subjects, environment reviewers) from what arrives with each pipeline.
+- **Reusable-workflow callers. Added to F4, then corrected.** The follow-up review
+  ([report](../../security-audits/PORTFOLIO_PUBLICATION_CICD_FOLLOW_UP_2026-12-08.md), approving
+  `0010b17`) found that the F4 note wrongly called every CD workflow direct (F-01, low). F4 stays
+  a direct-dispatch probe, and I4 now verifies both `cd-infra.yml` chains. The follow-up also
+  required G3's toolkit update and live policy read-back before G3's deploying workflow merges.
+- **Gate not run by the reviewer (pnpm release not fetchable there). Not a finding.** `pnpm check`
+  passes here after the fixes.
+
 ## History findings (read-only scan, 2026-12-02; rerun at A1)
 
 Values are deliberately not reproduced. The commands in A1 print locations only.
@@ -1256,9 +1287,25 @@ action (`docker://`) isn't updated by Dependabot; don't add one.
 
 ### Task F0 (operator, read-only): handler permissions for the new Lambda resources
 
-- [ ] Run the operational-alarms plan's Task 0 Step 1 loop for `AWS::Lambda::Version`,
+- [x] Run the operational-alarms plan's Task 0 Step 1 loop for `AWS::Lambda::Version`,
       `AWS::Lambda::Alias`, `AWS::Lambda::Url` and `AWS::Lambda::Permission` (admin, us-east-1),
       and paste the output. H1 uses it.
+
+**Result (2026-12-08, operator, `describe-type` in us-east-1):**
+
+| Type                      | create                                                                                                                                                                                                                               | read                                                                                                                    | update                                                                                                                                                                                                                                                                                           | delete                                       |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
+| `AWS::Lambda::Version`    | `GetFunctionConfiguration`, `GetProvisionedConcurrencyConfig`, `GetRuntimeManagementConfig`, `ListVersionsByFunction`, `PublishVersion`, `PutFunctionScalingConfig`, `PutProvisionedConcurrencyConfig`, `PutRuntimeManagementConfig` | `GetFunctionConfiguration`, `GetFunctionScalingConfig`, `GetProvisionedConcurrencyConfig`, `GetRuntimeManagementConfig` | `GetFunctionConfiguration`, `PutFunctionScalingConfig`                                                                                                                                                                                                                                           | `DeleteFunction`, `GetFunctionConfiguration` |
+| `AWS::Lambda::Alias`      | `CreateAlias`, `GetProvisionedConcurrencyConfig`, `PutProvisionedConcurrencyConfig`                                                                                                                                                  | `GetAlias`, `GetProvisionedConcurrencyConfig`                                                                           | `GetAlias`, `UpdateAlias`, `GetProvisionedConcurrencyConfig`, `PutProvisionedConcurrencyConfig`, `DeleteProvisionedConcurrencyConfig`, `codedeploy:CreateDeployment`, `codedeploy:GetDeployment`, `codedeploy:GetDeploymentConfig`, `codedeploy:GetDeploymentGroup`, `codedeploy:StopDeployment` | `DeleteAlias`, `GetAlias`                    |
+| `AWS::Lambda::Url`        | `CreateFunctionUrlConfig`                                                                                                                                                                                                            | `GetFunctionUrlConfig`                                                                                                  | `UpdateFunctionUrlConfig`                                                                                                                                                                                                                                                                        | `DeleteFunctionUrlConfig`                    |
+| `AWS::Lambda::Permission` | `AddPermission`                                                                                                                                                                                                                      | `GetPolicy`                                                                                                             | absent (replace-only)                                                                                                                                                                                                                                                                            | `RemovePermission`                           |
+
+All actions are `lambda:` unless prefixed. Notes for H1:
+
+- The provisioned-concurrency, scaling and runtime-management actions appear in the handler lists, but they are exercised only when the template sets those properties. The stack sets none.
+- The `codedeploy:` actions are needed only for an alias `RoutingConfig` or CodeDeploy traffic shifting. Neither is used.
+- `AWS::Lambda::Version` delete calls `lambda:DeleteFunction` on the version's qualified ARN. Scope it to `function:${AppStackName}-ContactFunction*:*`, never the unqualified function.
+- `AWS::Lambda::Url` and `AWS::Lambda::Permission` already exist in the stack (the IAM-only contact origin). Check whether the execution policy already covers them before adding anything.
 
 ### Task F1: GitHub deploy roles in `PortfolioToolkit`
 
@@ -1361,12 +1408,23 @@ function configuration`. (`gh-backend` already has these actions for its deploy.
       five names, and every `TerraformStateEnabled` resource is one of K3's four.
 - [ ] **Step 5:** Run the full gate and commit `feat(toolkit): add GitHub OIDC deploy roles scoped per pipeline (H-01 relaxation)`.
 
+**Result (2026-12-08, `ead8082`, with K3):**
+
+- **Tests:** 21 new or extended tests, written first, and test:tools passes at 195/195. Mutation checks fail the tests as expected.
+- **Template:** compact size goes from 31,403 to **44,444 bytes**, against a limit of 51,200. The largest inline policy is `gh-frontend` at 1,081 characters, against 10,240.
+- **Deviations:**
+  - `GitHubOidcProvider` has condition `CreateGitHubOidc` = `And(GitHubDeploy, CreateGitHubOidcProvider = true)`, because a resource takes only one condition.
+  - Each role's `Federated` principal is `Fn::If [CreateGitHubOidc, Ref GitHubOidcProvider, <fixed provider ARN>]`. Both branches resolve to the same ARN, and the `Ref` orders the roles after the provider when this stack creates it.
+  - The inline policy is named `Deploy`, and the state bucket's lifecycle rule is `ExpireOldStateVersions`.
+- **Subject:** GitHub's docs say an immutable subject puts the owner and repo IDs only in the `repo` segment, even with `include_claim_keys`, so `job_workflow_ref` keeps its name form. The tests resolve every role's `sub` with B4's prefix, for example `repo:19CWI@70977642/my-portfolio@1478693279:environment:prod:job_workflow_ref:19CWI/my-portfolio/.github/workflows/cd-frontend.yml@refs/heads/main`. F4 proves this against a real token.
+- **Terraform listing:** `s3:ListBucket` with `StringEquals s3:prefix` matches HashiCorp's documented policy for a single state without workspaces. K6's real `init` confirms it.
+
 ### Task F2: record the H-01 decision
 
 **Files:** `docs/security-audits/README.md` doesn't exist and audits are kept as written, so
 change `README.md › Security reviews` and `infra/bootstrap/README.md › Previous deployment path`.
 
-- [ ] Add one paragraph. H-01 removed GitHub federation while the repo was private and had no
+- [x] Add one paragraph. H-01 removed GitHub federation while the repo was private and had no
       environment protection. After publication, federation returns with these compensating
       controls: per-pipeline roles, an exact environment and workflow subject, `prod` and
       `cloudflare` reviewers, the build kept in a separate no-OIDC job, the change-set guard, the asset
@@ -1399,6 +1457,14 @@ moving the conditional into a second trust statement (add a test for it). `write
 refusing the size means the F1 size test was wrong; stop.
 
 ### Task F4 (operator + agent): prove the trust boundary before any CD exists
+
+**Review 2026-12-08 (corrected by the follow-up, F-01):** `job_workflow_ref` names the _called_
+workflow, and an environment's branch rule checks the run's `GITHUB_REF` separately. F4 probes
+only **direct dispatch**: Step 3's printed claims must show `job_workflow_ref` equal to the
+dispatched workflow. `cd-frontend.yml` and `cd-backend.yml` are also reusable (`workflow_call`, G3
+and H3), and `cd-infra.yml` calls both (I4). Because the trust pins the called file, any workflow
+on `main` running in `prod` that calls them would assume their roles. I4 verifies those two
+chains (see its review note).
 
 Review finding 5: a `workflow_dispatch` workflow must exist on the default branch before it can be
 dispatched, and a denial alone doesn't prove the subject template is right. So the probes land on
@@ -1563,6 +1629,16 @@ executed. Task G4 removes them.
 - [ ] **Steps 2–4:** Fail, implement, pass. Commit `feat(cd): skip deploys that a later commit supersedes`.
 
 ### Task G3: `cd-frontend.yml`
+
+**Review 2026-12-08 (L-01, deferred):** before G3 merges, add a toolkit parameter for the site
+bucket's exact physical name. Scope `gh-frontend`'s and `gh-infra-plan`'s site grants to it,
+keeping `aws:ResourceAccount` and the unconditioned `assets/*` Deny. Test that a second bucket
+matching `SiteBucketPattern` isn't covered.
+
+Merging the template changes nothing live, and G3's workflow runs on push to `main`. So the
+reviewed `PortfolioToolkit` update with that parameter is executed, and both live role policies
+are read back with `aws iam get-role-policy`, **before** the PR that adds G3's deploying workflow
+merges.
 
 **Files:**
 
@@ -1804,6 +1880,14 @@ which prints only the version numbers), the smoke test passes, and `live` is bac
 
 ### Task I1: guard and pipeline mode in `prepare-release.mjs`
 
+**Review 2026-12-08 (M-01, blocking for I4):** `release:verify` must also verify the change set's
+stack and parameter inputs. On a pipeline update, `OwnerEmail`, `SenderEmail` and both SES
+identity flags must equal the live stack's values (previous values), compared without printing
+them. Any parameter change goes only through a reviewed operator release. First confirm in the
+validation account how `DescribeChangeSet` reports previous and `NoEcho` values. Add a regression
+test: matching template, matching frozen assets, one unexpected parameter, so verify must fail.
+Also add a masked parameter comparison to README step 3's operator review.
+
 **Files:** `scripts/prepare-release.mjs`, `scripts/deploy-assembly.test.mjs` and the fixture
 `scripts/fixtures/change-set-contact-code.json` (the 11-row shape; logical IDs from today's
 template, ARNs and values elided)
@@ -1958,6 +2042,22 @@ The pipeline keeps the asset freeze, so there is no unfrozen verification mode.
       setup step 3. Commit `feat(release): fetch the reviewed CDK CLI by lockfile integrity`.
 
 ### Task I4: reusable release build and `cd-infra.yml`
+
+**Review 2026-12-08 (M-01):** the execute job doesn't run `execute-change-set` unless I1's
+parameter-aware `release:verify` passes for the exact ARN from the plan job, with the freeze
+active through execution and rollback.
+
+**Follow-up review 2026-12-08 (F-01):** I4's first production run on `main` also verifies both
+chained calls, `cd-infra.yml` → `cd-frontend.yml` and `cd-infra.yml` → `cd-backend.yml`. For each
+chained job, print only these claims (never the token):
+
+- `job_workflow_ref`: the called file `@refs/heads/main`;
+- `workflow_ref` (the caller): `cd-infra.yml@refs/heads/main`;
+- `event_name`, `ref` (`refs/heads/main`) and `environment` (`prod`);
+- the assumed role ARN.
+
+The `sub` must equal the role's trust `sub` character for character. Any mismatch stops before a
+deploy step.
 
 **Files:**
 
