@@ -85,6 +85,15 @@ From the 2026-12-04 re-evaluation after merging `main` (`3e48f87`). The owner an
 
 18. **Decision 12's residual exposure: keep the repo private for now** (owner, 2026-12-07, after A4b). The purge cleaned `main`, but the 20 read-only PR refs still point at pre-purge commits, so the full old history (both gmail addresses and the three domain addresses) stays fetchable through `refs/pull/*/head`, and one PR diff still shows addresses. Garbage collection can't help while those refs exist; only GitHub Support (removing the PR refs and cached commits) or a new repository would finish the removal. A6 (G2) does not run. Work that needs a public repo waits: B1 secret scanning, B2 ruleset and C3, B4 environments, and therefore Parts F–I and K5/K6. Parts C1/C2, D, E and K1/K2 need no public repo and can land. The owner revisits Support, a new repository, or accepting, before any G2.
 
+### Decisions (2026-12-08, owner; recorded by the orchestrator)
+
+19. **Decision 12's residual exposure: accept it and make the repo public** (owner, 2026-12-08). This supersedes Decision 18. A rescan of a fresh mirror (2026-12-08, every ref including `refs/pull/*`) found:
+    - 199 commits reachable only through the 20 pre-purge PR refs. Their content holds the two `@gmail.com` addresses and the three site-domain addresses (Decision 15). PR #1's diff still shows addresses.
+    - 16 orphaned commits served by SHA, whose author and committer is the personal `@gmail.com` address.
+    - Not exposed: the account ID (0 in every reachable commit), credentials (none; only Decision 16's fixtures and K4's test sentinel), and commit metadata on refs (author emails are empty).
+
+    To remove the easiest path to old commits, the 55 workflow runs whose head commit was pre-purge or orphaned (49 and 6) were deleted. 0 remaining runs point at an old commit. Only GitHub Support could remove the PR refs, PR #1's diff and the orphaned commits. The owner may still request that later; this decision doesn't depend on it. A6 (G2) can run, with Step 0 and Step 3's immediate ruleset.
+
 ## Independent plan review (2026-12-05)
 
 An independent agent reviewed the plan before merge. Every finding was addressed in the task text:
@@ -253,7 +262,8 @@ still open (operator).
 - Code search wasn't indexed yet; recheck before any G2.
 - Data type: personal email addresses.
 
-Decision 18 records the owner's choice: keep the repo private for now.
+Decision 18 recorded the owner's first choice, keeping the repo private. Decision 19 (2026-12-08)
+supersedes it: accept the residual exposure and make the repo public.
 
 ## Repo facts that differ from the ROADMAP
 
@@ -518,17 +528,25 @@ owner decides on it before G2.
 
 ### Task A2 (operator, read-only): confirm nothing needs rotation
 
-- [ ] **Step 1:** `gh secret list -R 19CWI/my-portfolio` and `gh secret list -R 19CWI/my-portfolio --env prod`.
-      Expected: both empty.
-- [ ] **Step 2:** `aws iam list-open-id-connect-providers --profile admin --output json`. Paste the
+- [x] **Step 1:** `gh secret list -R 19CWI/my-portfolio` and `gh secret list -R 19CWI/my-portfolio --env prod`.
+      Expected: no credential. Since A2b, the identifiers it added are expected.
+- [x] **Step 2:** `aws iam list-open-id-connect-providers --profile admin --output json`. Paste the
       output. If `token.actions.githubusercontent.com` exists, also run
       `aws iam list-roles --profile admin --query "Roles[?contains(to_string(AssumeRolePolicyDocument), 'token.actions.githubusercontent.com')].RoleName"`.
       Expected: no role trusts it (the old `PortfolioGithubOidcStack` was deleted on 2026-12-01). F3
       needs the answer to set `CreateGitHubOidcProvider`.
-- [ ] **Step 3:** Confirm out loud that no AWS access key was ever exported to `.env` in a commit.
+- [x] **Step 3:** Confirm out loud that no AWS access key was ever exported to `.env` in a commit.
       The agent's scan shows none, and `.env` was never tracked (`git log --all -- .env` is empty).
       No rotation is needed unless Step 1 or 2 shows otherwise. The three addresses are personal
       data that can't be rotated, which is why the history is rewritten.
+
+**Result (2026-12-08, owner): nothing needs rotation.**
+
+- Repository secrets: only `PORTFOLIO_AWS_ACCOUNT`. The `prod` environment: `HOSTED_ZONE_ID` and
+  `PORTFOLIO_AWS_ACCOUNT`. Both are identifiers (Decision 17), and no credential is stored.
+- `OpenIDConnectProviderList` is empty, so no role can trust GitHub Actions. **F3 sets
+  `CreateGitHubOidcProvider=true`.**
+- The owner confirmed that `.env` was never committed.
 
 ### Task A2b (agent + operator): keep the AWS account ID out of logs and artifacts (Decision 17)
 
@@ -1287,7 +1305,7 @@ change `README.md › Security reviews` and `infra/bootstrap/README.md › Previ
       rollback, render with `node.exe infra/bootstrap/toolkit.mjs "$TMPDIR/toolkit-review.json"`,
       compact with `write_inline_toolkit "$TMPDIR/toolkit.json" < "$TMPDIR/toolkit-review.json"`,
       then run
-      `aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$TMPDIR/toolkit.json" --capabilities CAPABILITY_NAMED_IAM --no-execute-changeset --profile admin --region us-east-1 --parameter-overrides GitHubSubjectPrefix=<prefix> GitHubRepository=19CWI/my-portfolio CreateGitHubOidcProvider=<true if A2 Step 2 found no provider, else false> TerraformState=true`.
+      `aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$TMPDIR/toolkit.json" --capabilities CAPABILITY_NAMED_IAM --no-execute-changeset --profile admin --region us-east-1 --parameter-overrides GitHubSubjectPrefix=<prefix> GitHubRepository=19CWI/my-portfolio CreateGitHubOidcProvider=true TerraformState=true` (`true` because A2 found no OIDC provider on 2026-12-08).
       All other parameters keep their current values (`AllowWildcardIds=false`, narrowed IDs,
       `FreezeAssets=false`). Proceed only if it printed a new change-set ARN.
 - [ ] **Step 3:** `review_toolkit_change_set "$toolkit_change_set_arn"`. Expected: `Params` differ
