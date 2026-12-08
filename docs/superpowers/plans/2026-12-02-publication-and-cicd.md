@@ -85,6 +85,15 @@ From the 2026-12-04 re-evaluation after merging `main` (`3e48f87`). The owner an
 
 18. **Decision 12's residual exposure: keep the repo private for now** (owner, 2026-12-07, after A4b). The purge cleaned `main`, but the 20 read-only PR refs still point at pre-purge commits, so the full old history (both gmail addresses and the three domain addresses) stays fetchable through `refs/pull/*/head`, and one PR diff still shows addresses. Garbage collection can't help while those refs exist; only GitHub Support (removing the PR refs and cached commits) or a new repository would finish the removal. A6 (G2) does not run. Work that needs a public repo waits: B1 secret scanning, B2 ruleset and C3, B4 environments, and therefore Parts F–I and K5/K6. Parts C1/C2, D, E and K1/K2 need no public repo and can land. The owner revisits Support, a new repository, or accepting, before any G2.
 
+### Decisions (2026-12-08, owner; recorded by the orchestrator)
+
+19. **Decision 12's residual exposure: accept it and make the repo public** (owner, 2026-12-08). This supersedes Decision 18. A rescan of a fresh mirror (2026-12-08, every ref including `refs/pull/*`) found:
+    - 199 commits reachable only through the 20 pre-purge PR refs. Their content holds the two `@gmail.com` addresses and the three site-domain addresses (Decision 15). PR #1's diff still shows addresses.
+    - 16 orphaned commits served by SHA, whose author and committer is the personal `@gmail.com` address.
+    - Not exposed: the account ID (0 in every reachable commit), credentials (none; only Decision 16's fixtures and K4's test sentinel), and commit metadata on refs (author emails are empty).
+
+    To remove the easiest path to old commits, the 55 workflow runs whose head commit was pre-purge or orphaned (49 and 6) were deleted. 0 remaining runs point at an old commit. Only GitHub Support could remove the PR refs, PR #1's diff and the orphaned commits. The owner may still request that later; this decision doesn't depend on it. A6 (G2) can run, with Step 0 and Step 3's immediate ruleset.
+
 ## Independent plan review (2026-12-05)
 
 An independent agent reviewed the plan before merge. Every finding was addressed in the task text:
@@ -253,7 +262,8 @@ still open (operator).
 - Code search wasn't indexed yet; recheck before any G2.
 - Data type: personal email addresses.
 
-Decision 18 records the owner's choice: keep the repo private for now.
+Decision 18 recorded the owner's first choice, keeping the repo private. Decision 19 (2026-12-08)
+supersedes it: accept the residual exposure and make the repo public.
 
 ## Repo facts that differ from the ROADMAP
 
