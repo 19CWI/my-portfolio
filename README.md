@@ -545,6 +545,16 @@ Audit reports live in [docs/security-audits/](docs/security-audits/). The remedi
 2026-11-30 review is in [docs/superpowers/plans/](docs/superpowers/plans/2026-12-01-security-audit-remediation.md).
 Commit IDs in the reports were updated after the 2026-12 history purge; the findings are unchanged.
 
+H-01 removed GitHub federation while the repository was private and had no environment protection. Since publication (2026-12-08), federation returns deliberately, with compensating controls:
+
+- one role per pipeline (`gh-frontend`, `gh-backend`, `gh-infra-plan`, `gh-infra-execute`, `gh-tf-plan` and `gh-tf-apply`), each trusting one exact environment-and-workflow subject on `main`;
+- required reviewers on the `prod` and `cloudflare` environments;
+- the build kept in a separate job without OIDC;
+- the change-set guard, and the asset freeze kept for pipeline infra releases;
+- the Terraform plan digest.
+
+The roles are described in the [operator setup](infra/bootstrap/README.md#github-deployment-roles).
+
 ### Custom domain
 
 Set `context.portfolio.domain` to the following, with a Route 53 hosted zone already in place:

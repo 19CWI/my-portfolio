@@ -1256,9 +1256,25 @@ action (`docker://`) isn't updated by Dependabot; don't add one.
 
 ### Task F0 (operator, read-only): handler permissions for the new Lambda resources
 
-- [ ] Run the operational-alarms plan's Task 0 Step 1 loop for `AWS::Lambda::Version`,
+- [x] Run the operational-alarms plan's Task 0 Step 1 loop for `AWS::Lambda::Version`,
       `AWS::Lambda::Alias`, `AWS::Lambda::Url` and `AWS::Lambda::Permission` (admin, us-east-1),
       and paste the output. H1 uses it.
+
+**Result (2026-12-08, operator, `describe-type` in us-east-1):**
+
+| Type                      | create                                                                                                                                                                                                                               | read                                                                                                                    | update                                                                                                                                                                                                                                                                                           | delete                                       |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
+| `AWS::Lambda::Version`    | `GetFunctionConfiguration`, `GetProvisionedConcurrencyConfig`, `GetRuntimeManagementConfig`, `ListVersionsByFunction`, `PublishVersion`, `PutFunctionScalingConfig`, `PutProvisionedConcurrencyConfig`, `PutRuntimeManagementConfig` | `GetFunctionConfiguration`, `GetFunctionScalingConfig`, `GetProvisionedConcurrencyConfig`, `GetRuntimeManagementConfig` | `GetFunctionConfiguration`, `PutFunctionScalingConfig`                                                                                                                                                                                                                                           | `DeleteFunction`, `GetFunctionConfiguration` |
+| `AWS::Lambda::Alias`      | `CreateAlias`, `GetProvisionedConcurrencyConfig`, `PutProvisionedConcurrencyConfig`                                                                                                                                                  | `GetAlias`, `GetProvisionedConcurrencyConfig`                                                                           | `GetAlias`, `UpdateAlias`, `GetProvisionedConcurrencyConfig`, `PutProvisionedConcurrencyConfig`, `DeleteProvisionedConcurrencyConfig`, `codedeploy:CreateDeployment`, `codedeploy:GetDeployment`, `codedeploy:GetDeploymentConfig`, `codedeploy:GetDeploymentGroup`, `codedeploy:StopDeployment` | `DeleteAlias`, `GetAlias`                    |
+| `AWS::Lambda::Url`        | `CreateFunctionUrlConfig`                                                                                                                                                                                                            | `GetFunctionUrlConfig`                                                                                                  | `UpdateFunctionUrlConfig`                                                                                                                                                                                                                                                                        | `DeleteFunctionUrlConfig`                    |
+| `AWS::Lambda::Permission` | `AddPermission`                                                                                                                                                                                                                      | `GetPolicy`                                                                                                             | absent (replace-only)                                                                                                                                                                                                                                                                            | `RemovePermission`                           |
+
+All actions are `lambda:` unless prefixed. Notes for H1:
+
+- The provisioned-concurrency, scaling and runtime-management actions appear in the handler lists, but they are exercised only when the template sets those properties. The stack sets none.
+- The `codedeploy:` actions are needed only for an alias `RoutingConfig` or CodeDeploy traffic shifting. Neither is used.
+- `AWS::Lambda::Version` delete calls `lambda:DeleteFunction` on the version's qualified ARN. Scope it to `function:${AppStackName}-ContactFunction*:*`, never the unqualified function.
+- `AWS::Lambda::Url` and `AWS::Lambda::Permission` already exist in the stack (the IAM-only contact origin). Check whether the execution policy already covers them before adding anything.
 
 ### Task F1: GitHub deploy roles in `PortfolioToolkit`
 
@@ -1361,12 +1377,23 @@ function configuration`. (`gh-backend` already has these actions for its deploy.
       five names, and every `TerraformStateEnabled` resource is one of K3's four.
 - [ ] **Step 5:** Run the full gate and commit `feat(toolkit): add GitHub OIDC deploy roles scoped per pipeline (H-01 relaxation)`.
 
+**Result (2026-12-08, `ead8082`, with K3):**
+
+- **Tests:** 21 new or extended tests, written first, and test:tools passes at 195/195. Mutation checks fail the tests as expected.
+- **Template:** compact size goes from 31,403 to **44,444 bytes**, against a limit of 51,200. The largest inline policy is `gh-frontend` at 1,081 characters, against 10,240.
+- **Deviations:**
+  - `GitHubOidcProvider` has condition `CreateGitHubOidc` = `And(GitHubDeploy, CreateGitHubOidcProvider = true)`, because a resource takes only one condition.
+  - Each role's `Federated` principal is `Fn::If [CreateGitHubOidc, Ref GitHubOidcProvider, <fixed provider ARN>]`. Both branches resolve to the same ARN, and the `Ref` orders the roles after the provider when this stack creates it.
+  - The inline policy is named `Deploy`, and the state bucket's lifecycle rule is `ExpireOldStateVersions`.
+- **Subject:** GitHub's docs say an immutable subject puts the owner and repo IDs only in the `repo` segment, even with `include_claim_keys`, so `job_workflow_ref` keeps its name form. The tests resolve every role's `sub` with B4's prefix, for example `repo:19CWI@70977642/my-portfolio@1478693279:environment:prod:job_workflow_ref:19CWI/my-portfolio/.github/workflows/cd-frontend.yml@refs/heads/main`. F4 proves this against a real token.
+- **Terraform listing:** `s3:ListBucket` with `StringEquals s3:prefix` matches HashiCorp's documented policy for a single state without workspaces. K6's real `init` confirms it.
+
 ### Task F2: record the H-01 decision
 
 **Files:** `docs/security-audits/README.md` doesn't exist and audits are kept as written, so
 change `README.md › Security reviews` and `infra/bootstrap/README.md › Previous deployment path`.
 
-- [ ] Add one paragraph. H-01 removed GitHub federation while the repo was private and had no
+- [x] Add one paragraph. H-01 removed GitHub federation while the repo was private and had no
       environment protection. After publication, federation returns with these compensating
       controls: per-pipeline roles, an exact environment and workflow subject, `prod` and
       `cloudflare` reviewers, the build kept in a separate no-OIDC job, the change-set guard, the asset

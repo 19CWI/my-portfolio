@@ -188,6 +188,16 @@ contact origin. For any other account still on that path, do the same: delete th
 the GitHub OIDC provider if nothing else uses it, and confirm no IAM role trusts it for this
 repository.
 
+The 2026-11-30 review's H-01 finding removed GitHub federation while the repository was private and had no environment protection. Since publication (2026-12-08), federation returns deliberately, with compensating controls:
+
+- one role per pipeline (`gh-frontend`, `gh-backend`, `gh-infra-plan`, `gh-infra-execute`, `gh-tf-plan` and `gh-tf-apply`), each trusting one exact environment-and-workflow subject on `main`;
+- required reviewers on the `prod` and `cloudflare` environments;
+- the build kept in a separate job without OIDC;
+- the change-set guard, and the asset freeze kept for pipeline infra releases;
+- the Terraform plan digest.
+
+The current roles are under [GitHub deployment roles](#github-deployment-roles).
+
 ## Prepare, freeze and execute
 
 - Install the standalone CDK CLI at the exact version pinned in `infra/package.json`. Fetch that
