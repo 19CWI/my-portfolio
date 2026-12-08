@@ -23,9 +23,11 @@
     "release:prepare": "node scripts/prepare-release.mjs",
     "release:verify": "node scripts/verify-release-assets.mjs",
     "assets:sync": "node scripts/assets-sync.mjs",
-    "assets:prepare": "node scripts/assets-prepare.mjs"
+    "assets:prepare": "node scripts/assets-prepare.mjs",
+    "lighthouse": "lhci autorun --config=lighthouserc.json"
   },
   "devDependencies": {
+    "@lhci/cli": "^0.16.1",
     "@typescript/native": "npm:typescript@^7.0.2",
     "oxlint": "^1.95.0",
     "prettier": "^3.10.1",
