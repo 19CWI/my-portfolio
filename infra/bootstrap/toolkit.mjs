@@ -27,6 +27,29 @@ const assumeRole = (Principal, Condition) => ({
   Action: 'sts:AssumeRole',
   ...(Condition && { Condition }),
 });
+// GitHub OIDC trust for one environment and one workflow file on main (F1, Decision 2): StringEquals
+// on the audience and the full subject, never StringLike. The subject starts with B4's immutable
+// sub_claim_prefix. When this stack creates the provider, Ref orders the role after it.
+const githubProvider = arn('iam', 'oidc-provider/token.actions.githubusercontent.com', '');
+const federatedTrust = (env, file) => ({
+  Effect: 'Allow',
+  Principal: {
+    Federated: { 'Fn::If': ['CreateGitHubOidc', ref('GitHubOidcProvider'), githubProvider] },
+  },
+  Action: 'sts:AssumeRoleWithWebIdentity',
+  Condition: {
+    StringEquals: {
+      'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
+      'token.actions.githubusercontent.com:sub': sub(
+        '${GitHubSubjectPrefix}:environment:' +
+          env +
+          ':job_workflow_ref:${GitHubRepository}/.github/workflows/' +
+          file +
+          '@refs/heads/main',
+      ),
+    },
+  },
+});
 const role = (RoleName, trustStatements, Policies) => ({
   Type: 'AWS::IAM::Role',
   Properties: {
@@ -48,6 +71,15 @@ const stackArn = arn('cloudformation', 'stack/${AppStackName}/*');
 const site = (suffix = '') => arn('s3', '${SiteBucketPattern}' + suffix, '', '');
 const messages = arn('s3', '${MessagesBucketPattern}/messages/*', '', '');
 const distribution = arn('cloudfront', 'distribution/${DistributionId}', '');
+const spaRewrite = arn('cloudfront', 'function/${AppStackName}-spa-rewrite', '');
+const contactFunction = [
+  arn('lambda', 'function:${AppStackName}-ContactFunction*'),
+  arn('lambda', 'function:${AppStackName}-ContactFunction*:*'),
+];
+const stateName = 'portfolio-${Qualifier}-tfstate-${AWS::AccountId}-${AWS::Region}';
+const stateBucket = arn('s3', stateName, '', '');
+const stateKey = arn('s3', stateName + '/cloudflare/terraform.tfstate', '', '');
+const stateLock = arn('s3', stateName + '/cloudflare/terraform.tfstate.tflock', '', '');
 const readStack = allow(
   [
     'cloudformation:DescribeChangeSet',
@@ -87,7 +119,87 @@ const preparation = [
   allow('sts:AssumeRole', roleArn(fileRole)),
   ...assetWrite,
 ];
-const execution = [readStack, allow('cloudformation:ExecuteChangeSet', stackArn)];
+// release:verify runs in the execute session with the freeze required (Decision 14): it reads the
+// staged assets and the staging bucket policy, and can change neither.
+const execution = [
+  readStack,
+  allow('cloudformation:ExecuteChangeSet', stackArn),
+  ...assetRead,
+  allow('s3:GetBucketPolicy', assetBucket, assetAccount),
+];
+
+// Pipeline roles (F1, K3). None reaches the PortfolioToolkit stack or FreezeAssets (Decision 14).
+// Only gh-backend may read the contact function configuration: its Environment holds the addresses.
+const describeStack = allow('cloudformation:DescribeStacks', stackArn);
+const githubFrontend = [
+  allow('s3:ListBucket', site()),
+  allow('s3:PutObject', site('/*')),
+  allow('s3:DeleteObject', site('/static/*')),
+  { Effect: 'Deny', Action: ['s3:PutObject*', 's3:DeleteObject*'], Resource: site('/assets/*') },
+  allow(['cloudfront:CreateInvalidation', 'cloudfront:GetInvalidation'], distribution),
+  allow(['cloudfront:GetFunction', 'cloudfront:DescribeFunction'], spaRewrite),
+  describeStack,
+];
+const githubBackend = [
+  allow(
+    [
+      'lambda:GetFunction',
+      'lambda:GetFunctionConfiguration',
+      'lambda:UpdateFunctionCode',
+      'lambda:PublishVersion',
+      'lambda:GetAlias',
+      'lambda:UpdateAlias',
+      'lambda:InvokeFunction',
+      'lambda:ListVersionsByFunction',
+    ],
+    contactFunction,
+  ),
+  describeStack,
+];
+// I1b's deployment state, read-only. GetAlias returns the version, description and revision only.
+const githubInfraPlan = [
+  allow('sts:AssumeRole', roleArn(prepareRole)),
+  allow(['cloudformation:DescribeStacks', 'cloudformation:DescribeStackResource'], stackArn),
+  allow('lambda:GetAlias', contactFunction),
+  allow('cloudfront:GetFunction', spaRewrite),
+  allow('s3:GetObject', site('/_release/*')),
+];
+const githubInfraExecute = [allow('sts:AssumeRole', roleArn(executeRole))];
+// The S3 backend: plan runs with -lock=false; apply also writes the state and its .tflock object.
+const listState = allow('s3:ListBucket', stateBucket, {
+  StringEquals: { 's3:prefix': 'cloudflare/terraform.tfstate' },
+});
+const terraformPlan = [listState, allow('s3:GetObject', stateKey)];
+const terraformApply = [
+  listState,
+  allow(['s3:GetObject', 's3:PutObject'], stateKey),
+  allow(['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], stateLock),
+];
+const pipelineRole = (Condition, name, env, file, statements) => ({
+  Condition,
+  ...role(
+    'portfolio-${Qualifier}-' + name,
+    [federatedTrust(env, file)],
+    [policy('Deploy', statements)],
+  ),
+});
+// The operator stays first; the chaining GitHub role is added only when GitHubDeploy is on.
+const operatorTrust = (operatorArn, pipelineRoleName) =>
+  assumeRole(
+    {
+      AWS: [
+        ref(operatorArn),
+        {
+          'Fn::If': [
+            'GitHubDeploy',
+            { 'Fn::GetAtt': [pipelineRoleName, 'Arn'] },
+            ref('AWS::NoValue'),
+          ],
+        },
+      ],
+    },
+    noExternalId,
+  );
 const boundary = [
   allow(
     ['logs:CreateLogGroup', 'logs:CreateLogStream', 'logs:PutLogEvents'],
@@ -189,6 +301,19 @@ export const toolkit = {
     DomainName: stringParameter('[a-z0-9][a-z0-9.-]+', 'unused.invalid'),
     ...Object.fromEntries(dkimTokenParameters.map((name) => [name, dkimToken])),
     FreezeAssets: { Type: 'String', AllowedValues: ['true', 'false'], Default: 'false' },
+    // GitHub deployment (F1): the repo's immutable OIDC sub_claim_prefix, read from
+    // `gh api repos/<owner>/<repo>/actions/oidc/customization/sub`, never typed by hand.
+    GitHubSubjectPrefix: stringParameter(
+      'repo:[A-Za-z0-9-]+@[0-9]+/[A-Za-z0-9._-]+@[0-9]+|unused',
+      'unused',
+    ),
+    GitHubRepository: stringParameter('[A-Za-z0-9-]+/[A-Za-z0-9._-]+|unused', 'unused'),
+    CreateGitHubOidcProvider: {
+      Type: 'String',
+      AllowedValues: ['true', 'false'],
+      Default: 'false',
+    },
+    TerraformState: { Type: 'String', AllowedValues: ['true', 'false'], Default: 'false' },
   },
   Rules: {
     SeparateOperators: {
@@ -215,8 +340,38 @@ export const toolkit = {
         AssertDescription: `${name} must be a DKIM token of the domain identity, as in cdk.json portfolio.domain.dkimTokens.`,
       })),
     },
+    GitHubDeployInputs: {
+      RuleCondition: { 'Fn::Not': [{ 'Fn::Equals': [ref('GitHubSubjectPrefix'), 'unused'] }] },
+      Assertions: [
+        {
+          Assert: { 'Fn::Not': [{ 'Fn::Equals': [ref('GitHubRepository'), 'unused'] }] },
+          AssertDescription: 'Set GitHubRepository to owner/repo when GitHubSubjectPrefix is set.',
+        },
+      ],
+    },
+    TerraformStateNeedsGitHub: {
+      RuleCondition: { 'Fn::Equals': [ref('TerraformState'), 'true'] },
+      Assertions: [
+        {
+          Assert: { 'Fn::Not': [{ 'Fn::Equals': [ref('GitHubSubjectPrefix'), 'unused'] }] },
+          AssertDescription: 'Set GitHubSubjectPrefix when TerraformState is true.',
+        },
+      ],
+    },
   },
-  Conditions: { AssetsFrozen: { 'Fn::Equals': [ref('FreezeAssets'), 'true'] } },
+  Conditions: {
+    AssetsFrozen: { 'Fn::Equals': [ref('FreezeAssets'), 'true'] },
+    GitHubDeploy: { 'Fn::Not': [{ 'Fn::Equals': [ref('GitHubSubjectPrefix'), 'unused'] }] },
+    CreateGitHubOidc: {
+      'Fn::And': [
+        { Condition: 'GitHubDeploy' },
+        { 'Fn::Equals': [ref('CreateGitHubOidcProvider'), 'true'] },
+      ],
+    },
+    TerraformStateEnabled: {
+      'Fn::And': [{ Condition: 'GitHubDeploy' }, { 'Fn::Equals': [ref('TerraformState'), 'true'] }],
+    },
+  },
   Resources: {
     StagingBucket: {
       Type: 'AWS::S3::Bucket',
@@ -328,12 +483,12 @@ export const toolkit = {
     },
     PrepareRole: role(
       prepareRole,
-      [assumeRole({ AWS: ref('PrepareOperatorArn') }, noExternalId)],
+      [operatorTrust('PrepareOperatorArn', 'GitHubInfraPlanRole')],
       [policy('Prepare', preparation)],
     ),
     ExecuteRole: role(
       executeRole,
-      [assumeRole({ AWS: ref('ExecuteOperatorArn') }, noExternalId)],
+      [operatorTrust('ExecuteOperatorArn', 'GitHubInfraExecuteRole')],
       [policy('Execute', execution)],
     ),
     FilePublishingRole: role(
@@ -344,12 +499,121 @@ export const toolkit = {
       ],
       [policy('PublishFiles', assetWrite)],
     ),
+    // GitHub deployment roles (F1). Only an account without the provider sets
+    // CreateGitHubOidcProvider=true.
+    GitHubOidcProvider: {
+      Type: 'AWS::IAM::OIDCProvider',
+      Condition: 'CreateGitHubOidc',
+      Properties: {
+        Url: 'https://token.actions.githubusercontent.com',
+        ClientIdList: ['sts.amazonaws.com'],
+      },
+    },
+    GitHubFrontendRole: pipelineRole(
+      'GitHubDeploy',
+      'gh-frontend',
+      'prod',
+      'cd-frontend.yml',
+      githubFrontend,
+    ),
+    GitHubBackendRole: pipelineRole(
+      'GitHubDeploy',
+      'gh-backend',
+      'prod',
+      'cd-backend.yml',
+      githubBackend,
+    ),
+    GitHubInfraPlanRole: pipelineRole(
+      'GitHubDeploy',
+      'gh-infra-plan',
+      'prod-plan',
+      'cd-infra.yml',
+      githubInfraPlan,
+    ),
+    GitHubInfraExecuteRole: pipelineRole(
+      'GitHubDeploy',
+      'gh-infra-execute',
+      'prod',
+      'cd-infra.yml',
+      githubInfraExecute,
+    ),
+    // Terraform state for the Cloudflare component (K3).
+    TerraformStateBucket: {
+      Type: 'AWS::S3::Bucket',
+      Condition: 'TerraformStateEnabled',
+      DeletionPolicy: 'Retain',
+      UpdateReplacePolicy: 'Retain',
+      Properties: {
+        BucketName: sub(stateName),
+        BucketEncryption: {
+          ServerSideEncryptionConfiguration: [
+            { ServerSideEncryptionByDefault: { SSEAlgorithm: 'AES256' } },
+          ],
+        },
+        VersioningConfiguration: { Status: 'Enabled' },
+        LifecycleConfiguration: {
+          Rules: [
+            {
+              Id: 'ExpireOldStateVersions',
+              Status: 'Enabled',
+              NoncurrentVersionExpiration: { NoncurrentDays: 90 },
+            },
+            {
+              Id: 'AbortIncompleteMultipartUploads',
+              Status: 'Enabled',
+              AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 },
+            },
+          ],
+        },
+        OwnershipControls: { Rules: [{ ObjectOwnership: 'BucketOwnerEnforced' }] },
+        PublicAccessBlockConfiguration: {
+          BlockPublicAcls: true,
+          BlockPublicPolicy: true,
+          IgnorePublicAcls: true,
+          RestrictPublicBuckets: true,
+        },
+      },
+    },
+    TerraformStateBucketPolicy: {
+      Type: 'AWS::S3::BucketPolicy',
+      Condition: 'TerraformStateEnabled',
+      Properties: {
+        Bucket: ref('TerraformStateBucket'),
+        PolicyDocument: document([
+          {
+            Effect: 'Deny',
+            Principal: '*',
+            Action: 's3:*',
+            Resource: [stateBucket, arn('s3', stateName + '/*', '', '')],
+            Condition: { Bool: { 'aws:SecureTransport': 'false' } },
+          },
+        ]),
+      },
+    },
+    GitHubTerraformPlanRole: pipelineRole(
+      'TerraformStateEnabled',
+      'gh-tf-plan',
+      'cloudflare-plan',
+      'terraform.yml',
+      terraformPlan,
+    ),
+    GitHubTerraformApplyRole: pipelineRole(
+      'TerraformStateEnabled',
+      'gh-tf-apply',
+      'cloudflare',
+      'terraform.yml',
+      terraformApply,
+    ),
   },
   Outputs: {
     BucketName: { Value: ref('StagingBucket') },
     BootstrapVersion: { Value: BOOTSTRAP_VERSION },
     PrepareRoleArn: { Value: { 'Fn::GetAtt': ['PrepareRole', 'Arn'] } },
     ExecuteRoleArn: { Value: { 'Fn::GetAtt': ['ExecuteRole', 'Arn'] } },
+    TerraformStateBucketName: {
+      Condition: 'TerraformStateEnabled',
+      Value: ref('TerraformStateBucket'),
+    },
   },
 };
 

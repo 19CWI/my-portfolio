@@ -36,6 +36,10 @@ and asset bucket the application synthesizer expects.
 | `HostedZoneId`, `DomainName`                                                                                       | The hosted zone and domain in use.                                                                                                                                                                                                                                                                 |
 | `DkimToken1`, `DkimToken2`, `DkimToken3`                                                                           | The domain identity's Easy DKIM tokens, from `node.exe infra/bootstrap/dkim-token-overrides.mjs` (`portfolio.domain.dkimTokens` in `infra/cdk.json`). Keep the `unused` defaults only while `DomainName` is `unused.invalid`.                                                                      |
 | `FreezeAssets`                                                                                                     | Start with `false` to prepare and publish. Set `true` before inspecting and executing.                                                                                                                                                                                                             |
+| `GitHubSubjectPrefix`                                                                                              | The repo's OIDC `sub_claim_prefix` (`gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix`), never typed by hand. `unused` (the default) creates no GitHub resources. See [GitHub deployment roles](#github-deployment-roles).                                        |
+| `GitHubRepository`                                                                                                 | `owner/repo` for the workflow paths in each role's subject. Required when `GitHubSubjectPrefix` is set.                                                                                                                                                                                            |
+| `CreateGitHubOidcProvider`                                                                                         | `true` only when the account has no `token.actions.githubusercontent.com` provider; otherwise the roles trust the existing one. Defaults to `false`.                                                                                                                                               |
+| `TerraformState`                                                                                                   | `true` creates the Terraform state bucket and the two Terraform roles. Requires `GitHubSubjectPrefix`. Defaults to `false`.                                                                                                                                                                        |
 
 The toolkit does not create a general-purpose deployment or lookup role. The prepare role creates
 change sets and may assume the file-publishing role. The execute role can inspect and execute a
@@ -144,6 +148,35 @@ control, origin request policy, or ACM certificate. If provisioning needs access
 current physical ID, complete a reviewed toolkit update with `AllowWildcardIds=true` and `*`
 for the affected ID before preparing the application change set. After the release, use the
 new physical ID and return `AllowWildcardIds` to `false` through a reviewed toolkit update.
+
+## GitHub deployment roles
+
+With `GitHubSubjectPrefix` set, the toolkit creates one role per pipeline (the H-01 relaxation).
+Each trusts only `sts:AssumeRoleWithWebIdentity` from the GitHub OIDC provider, with
+`StringEquals` on the audience (`sts.amazonaws.com`) and on the full subject
+`<prefix>:environment:<env>:job_workflow_ref:<repo>/.github/workflows/<file>@refs/heads/main`. No
+role uses `StringLike`, so a pull request, another branch, another workflow or another environment
+can't assume it.
+
+| Role (`portfolio-<qualifier>-…`) | Environment and workflow           | Permissions                                                                                                                                                                                                              |
+| -------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `gh-frontend`                    | `prod`, `cd-frontend.yml`          | List the site bucket, put objects, delete `static/*`, with an explicit deny on writing or deleting `assets/*`. Create and read invalidations on the distribution, read the spa-rewrite function, describe the app stack. |
+| `gh-backend`                     | `prod`, `cd-backend.yml`           | Update, publish, alias and invoke the contact function and its versions; describe the app stack. The only GitHub role that may read the function configuration, whose environment holds the addresses.                   |
+| `gh-infra-plan`                  | `prod-plan`, `cd-infra.yml`        | Assume the prepare role. Read-only deployment state: describe the app stack and its resources, `lambda:GetAlias`, read the spa-rewrite function and `_release/*` in the site bucket.                                     |
+| `gh-infra-execute`               | `prod`, `cd-infra.yml`             | Assume the execute role, nothing else.                                                                                                                                                                                   |
+| `gh-tf-plan`                     | `cloudflare-plan`, `terraform.yml` | List and read `cloudflare/terraform.tfstate` in the state bucket (`TerraformState=true`).                                                                                                                                |
+| `gh-tf-apply`                    | `cloudflare`, `terraform.yml`      | Also write the state, and read, write and delete its `.tflock` object. Never delete the state.                                                                                                                           |
+
+The prepare and execute roles add the matching infra role as a second principal only while
+`GitHubSubjectPrefix` is set, and keep rejecting external IDs. The execute role also reads the
+staged assets and the staging bucket policy, so a pipeline release can run `release:verify` with the
+asset freeze required. No pipeline role, and neither toolkit role they chain into, can change
+`PortfolioToolkit` or `FreezeAssets` (Decision 14): toolkit updates stay with the administrator.
+
+The Terraform state bucket (`portfolio-<qualifier>-tfstate-<account>-<region>`, output
+`TerraformStateBucketName`) is private, versioned, SSE-S3 encrypted and SSL-only, keeps noncurrent
+versions for 90 days and is retained if the stack removes it. Terraform locks through its native S3
+lock file.
 
 ## Previous deployment path (retired)
 

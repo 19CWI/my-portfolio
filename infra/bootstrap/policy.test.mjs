@@ -118,8 +118,9 @@ test('CloudFront and ACM management is scoped to the ID parameters', () => {
 });
 
 test('separates prepare, execute and file publisher trust and permissions', () => {
-  assert.deepEqual(principal('PrepareRole'), { AWS: { Ref: 'PrepareOperatorArn' } });
-  assert.deepEqual(principal('ExecuteRole'), { AWS: { Ref: 'ExecuteOperatorArn' } });
+  // Each toolkit role keeps its operator first; the pipeline principal is conditional (F1).
+  assert.deepEqual(principal('PrepareRole').AWS[0], { Ref: 'PrepareOperatorArn' });
+  assert.deepEqual(principal('ExecuteRole').AWS[0], { Ref: 'ExecuteOperatorArn' });
   assert.deepEqual(principal('FilePublishingRole'), {
     AWS: { 'Fn::GetAtt': ['PrepareRole', 'Arn'] },
   });
@@ -156,10 +157,17 @@ test('separates prepare, execute and file publisher trust and permissions', () =
   for (const action of [
     'cloudformation:CreateChangeSet',
     's3:PutObject',
+    's3:PutBucketPolicy',
+    's3:DeleteBucketPolicy',
     'iam:PassRole',
     'sts:AssumeRole',
   ]) {
-    assert.ok(!actions('ExecuteRole').includes(action));
+    assert.ok(!actions('ExecuteRole').includes(action), action);
+  }
+  // The pipeline execute job runs release:verify with the freeze required (Decision 14): it reads
+  // the staged assets and the staging bucket policy, and can change neither.
+  for (const action of ['s3:GetObject', 's3:GetBucketPolicy']) {
+    assert.ok(actions('ExecuteRole').includes(action), action);
   }
   assert.ok(actions('FilePublishingRole').includes('s3:PutObject'));
   assert.ok(!actions('FilePublishingRole').includes('s3:DeleteObject'));
@@ -239,6 +247,7 @@ test('the file publishing role lets only the prepare role tag its session', () =
 test('asset bucket access is limited to buckets this account owns', () => {
   for (const policy of [
     statements('PrepareRole'),
+    statements('ExecuteRole'),
     statements('FilePublishingRole'),
     resources.WorkloadBoundary.Properties.PolicyDocument.Statement,
     statements('CloudFormationExecutionRole'),
@@ -1206,7 +1215,462 @@ test('the site-edge change leaves the workload boundary and the template size in
     createHash('sha256').update(JSON.stringify(resources.WorkloadBoundary)).digest('hex'),
     'e18871503a958ce9ade27b8abc70a1f9877d2efbd041e6c947f4deda3c995bf5',
   );
-  // CloudFormation's limit for a template sent inline (write_inline_toolkit).
+  // CloudFormation's limit for a template sent inline (write_inline_toolkit), measured with every
+  // GitHub (F1) and Terraform (K3) resource present: 31,403 bytes before F1.
+  for (const name of ['GitHubOidcProvider', ...Object.keys(githubRoles), 'TerraformStateBucket']) {
+    assert.ok(resources[name], name);
+  }
   const bytes = Buffer.byteLength(JSON.stringify(toolkit), 'utf8');
   assert.ok(bytes <= 51200, `Toolkit template is ${bytes} bytes`);
+});
+
+// F1/K3: GitHub OIDC deploy roles and the Terraform state bucket (H-01 relaxation, Decision 14).
+const partition = 'arn:${AWS::Partition}:';
+const stackSub =
+  partition + 'cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AppStackName}/*';
+const siteSub = (suffix = '') => partition + 's3:::${SiteBucketPattern}' + suffix;
+const spaRewriteSub =
+  partition + 'cloudfront::${AWS::AccountId}:function/${AppStackName}-spa-rewrite';
+const distributionSub = partition + 'cloudfront::${AWS::AccountId}:distribution/${DistributionId}';
+const contactFunctionSub =
+  partition + 'lambda:${AWS::Region}:${AWS::AccountId}:function:${AppStackName}-ContactFunction*';
+const contactSubs = [contactFunctionSub, contactFunctionSub + ':*'];
+const roleSub = (name) => partition + 'iam::${AWS::AccountId}:role/' + name;
+const githubProviderSub =
+  partition + 'iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com';
+const stateBucketSub =
+  partition + 's3:::portfolio-${Qualifier}-tfstate-${AWS::AccountId}-${AWS::Region}';
+const stateKeySub = stateBucketSub + '/cloudflare/terraform.tfstate';
+const lockKeySub = stateKeySub + '.tflock';
+const githubRoles = {
+  GitHubFrontendRole: ['gh-frontend', 'prod', 'cd-frontend.yml'],
+  GitHubBackendRole: ['gh-backend', 'prod', 'cd-backend.yml'],
+  GitHubInfraPlanRole: ['gh-infra-plan', 'prod-plan', 'cd-infra.yml'],
+  GitHubInfraExecuteRole: ['gh-infra-execute', 'prod', 'cd-infra.yml'],
+  GitHubTerraformPlanRole: ['gh-tf-plan', 'cloudflare-plan', 'terraform.yml'],
+  GitHubTerraformApplyRole: ['gh-tf-apply', 'cloudflare', 'terraform.yml'],
+};
+const githubDeployResources = [
+  'GitHubOidcProvider',
+  'GitHubFrontendRole',
+  'GitHubBackendRole',
+  'GitHubInfraPlanRole',
+  'GitHubInfraExecuteRole',
+];
+const terraformResources = [
+  'TerraformStateBucket',
+  'TerraformStateBucketPolicy',
+  'GitHubTerraformPlanRole',
+  'GitHubTerraformApplyRole',
+];
+const pipelineRoles = [...Object.keys(githubRoles), 'PrepareRole', 'ExecuteRole'];
+// B4's live immutable subject prefix (owner and repo IDs are public) and the repository.
+const githubValues = {
+  GitHubSubjectPrefix: 'repo:19CWI@70977642/my-portfolio@1478693279',
+  GitHubRepository: '19CWI/my-portfolio',
+};
+const trust = (name) => resources[name].Properties.AssumeRolePolicyDocument.Statement;
+const resourceText = (value) => value?.['Fn::Sub'] ?? value;
+/** Every `<action> <resource>` pair one effect grants, sorted, with Fn::Sub strings unwrapped. */
+const pairs = (name, effect = 'Allow') =>
+  statements(name)
+    .filter(({ Effect }) => Effect === effect)
+    .flatMap(({ Action, Resource }) =>
+      [Action]
+        .flat()
+        .flatMap((action) => [Resource].flat().map((value) => `${action} ${resourceText(value)}`)),
+    )
+    .toSorted();
+
+test('each GitHub role trusts exactly its environment and workflow', () => {
+  for (const [name, [suffix, env, file]] of Object.entries(githubRoles)) {
+    assert.ok(resources[name], name);
+    assert.deepEqual(resources[name].Properties.RoleName, {
+      'Fn::Sub': 'portfolio-${Qualifier}-' + suffix,
+    });
+    const statementsOfTrust = trust(name);
+    assert.equal(statementsOfTrust.length, 1, name);
+    const [statement] = statementsOfTrust;
+    assert.equal(statement.Effect, 'Allow', name);
+    assert.equal(statement.Action, 'sts:AssumeRoleWithWebIdentity', name);
+    // The provider ARN, through the provider resource when the toolkit creates it.
+    assert.deepEqual(
+      statement.Principal,
+      {
+        Federated: {
+          'Fn::If': [
+            'CreateGitHubOidc',
+            { Ref: 'GitHubOidcProvider' },
+            { 'Fn::Sub': githubProviderSub },
+          ],
+        },
+      },
+      name,
+    );
+    assert.deepEqual(Object.keys(statement.Condition), ['StringEquals'], name);
+    const conditions = statement.Condition.StringEquals;
+    assert.deepEqual(
+      Object.keys(conditions).toSorted(),
+      ['token.actions.githubusercontent.com:aud', 'token.actions.githubusercontent.com:sub'],
+      name,
+    );
+    assert.equal(conditions['token.actions.githubusercontent.com:aud'], 'sts.amazonaws.com', name);
+    const subject = conditions['token.actions.githubusercontent.com:sub'];
+    assert.deepEqual(
+      subject,
+      {
+        'Fn::Sub': `\${GitHubSubjectPrefix}:environment:${env}:job_workflow_ref:\${GitHubRepository}/.github/workflows/${file}@refs/heads/main`,
+      },
+      name,
+    );
+    // Resolved with B4's prefix, the subject is exactly what GitHub sends for that job.
+    assert.equal(
+      JSON.parse(resolveWith(subject, githubValues)),
+      `repo:19CWI@70977642/my-portfolio@1478693279:environment:${env}:job_workflow_ref:19CWI/my-portfolio/.github/workflows/${file}@refs/heads/main`,
+      name,
+    );
+  }
+});
+
+test('no GitHub role trust uses StringLike, ForAnyValue or ForAllValues', () => {
+  for (const name of Object.keys(githubRoles)) {
+    const text = JSON.stringify(trust(name));
+    assert.doesNotMatch(text, /StringLike|ForAnyValue|ForAllValues|\*/, name);
+  }
+});
+
+test('the GitHub subject and repository parameters accept only exact values or unused', () => {
+  const prefix = toolkit.Parameters.GitHubSubjectPrefix;
+  const repository = toolkit.Parameters.GitHubRepository;
+  for (const parameter of [prefix, repository]) {
+    assert.equal(parameter.Type, 'String');
+    assert.equal(parameter.Default, 'unused');
+  }
+  const prefixPattern = new RegExp(`^(?:${prefix.AllowedPattern})$`);
+  for (const value of [githubValues.GitHubSubjectPrefix, 'unused']) {
+    assert.ok(prefixPattern.test(value), value);
+  }
+  for (const value of [
+    '',
+    '*',
+    'repo:19CWI/my-portfolio',
+    'repo:19CWI@70977642/my-portfolio@1478693279:',
+    'repo:19CWI@70977642/my-portfolio@1478693279:environment:prod',
+    'repo:19CWI@*/my-portfolio@1478693279',
+    'repo:19CWI@70977642/my-portfolio@*',
+    'repo:19CWI@70977642/*@1478693279',
+  ]) {
+    assert.ok(!prefixPattern.test(value), JSON.stringify(value));
+  }
+  const repositoryPattern = new RegExp(`^(?:${repository.AllowedPattern})$`);
+  for (const value of ['19CWI/my-portfolio', 'unused'])
+    assert.ok(repositoryPattern.test(value), value);
+  for (const value of ['', '*', '19CWI/*', '19CWI', '19CWI/my-portfolio/x', '19CWI/my portfolio']) {
+    assert.ok(!repositoryPattern.test(value), JSON.stringify(value));
+  }
+  for (const name of ['CreateGitHubOidcProvider', 'TerraformState']) {
+    assert.deepEqual(toolkit.Parameters[name], {
+      Type: 'String',
+      AllowedValues: ['true', 'false'],
+      Default: 'false',
+    });
+  }
+});
+
+test('the frontend role cannot write or delete media', () => {
+  assert.deepEqual(pairs('GitHubFrontendRole'), [
+    `cloudformation:DescribeStacks ${stackSub}`,
+    `cloudfront:CreateInvalidation ${distributionSub}`,
+    `cloudfront:DescribeFunction ${spaRewriteSub}`,
+    `cloudfront:GetFunction ${spaRewriteSub}`,
+    `cloudfront:GetInvalidation ${distributionSub}`,
+    `s3:DeleteObject ${siteSub('/static/*')}`,
+    `s3:ListBucket ${siteSub()}`,
+    `s3:PutObject ${siteSub('/*')}`,
+  ]);
+  assert.deepEqual(pairs('GitHubFrontendRole', 'Deny'), [
+    `s3:DeleteObject* ${siteSub('/assets/*')}`,
+    `s3:PutObject* ${siteSub('/assets/*')}`,
+  ]);
+  assert.ok(!actions('GitHubFrontendRole').some((action) => action === 's3:*' || action === '*'));
+});
+
+test('the backend role reaches only the contact function and its versions', () => {
+  const lambda = [
+    'lambda:GetAlias',
+    'lambda:GetFunction',
+    'lambda:GetFunctionConfiguration',
+    'lambda:InvokeFunction',
+    'lambda:ListVersionsByFunction',
+    'lambda:PublishVersion',
+    'lambda:UpdateAlias',
+    'lambda:UpdateFunctionCode',
+  ];
+  assert.deepEqual(
+    pairs('GitHubBackendRole'),
+    [
+      `cloudformation:DescribeStacks ${stackSub}`,
+      ...lambda.flatMap((action) => contactSubs.map((value) => `${action} ${value}`)),
+    ].toSorted(),
+  );
+  assert.deepEqual(pairs('GitHubBackendRole', 'Deny'), []);
+});
+
+test('the infra execute role can only assume the toolkit execute role', () => {
+  assert.deepEqual(statements('GitHubInfraExecuteRole'), [
+    {
+      Effect: 'Allow',
+      Action: 'sts:AssumeRole',
+      Resource: { 'Fn::Sub': roleSub('portfolio-${Qualifier}-execute-${AWS::Region}') },
+    },
+  ]);
+});
+
+test('the infra plan role has exactly its allowlist', () => {
+  assert.deepEqual(
+    pairs('GitHubInfraPlanRole'),
+    [
+      `sts:AssumeRole ${roleSub('portfolio-${Qualifier}-prepare-${AWS::Region}')}`,
+      `cloudformation:DescribeStacks ${stackSub}`,
+      `cloudformation:DescribeStackResource ${stackSub}`,
+      ...contactSubs.map((value) => `lambda:GetAlias ${value}`),
+      `cloudfront:GetFunction ${spaRewriteSub}`,
+      `s3:GetObject ${siteSub('/_release/*')}`,
+    ].toSorted(),
+  );
+  assert.ok(statements('GitHubInfraPlanRole').every(({ Condition }) => !Condition));
+});
+
+test('no plan or execute role can read the contact function configuration', () => {
+  // GetFunction, GetFunctionConfiguration and ListVersionsByFunction return the Environment block,
+  // which holds the owner and sender addresses. Only gh-backend, behind the prod reviewer, has them.
+  const roles = [...pipelineRoles, 'FilePublishingRole'].filter(
+    (name) => name !== 'GitHubBackendRole',
+  );
+  for (const name of roles) {
+    for (const action of actions(name)) {
+      assert.doesNotMatch(
+        action,
+        /^lambda:(GetFunction|ListVersionsByFunction|\*|Get\*|List\*)|^\*$/,
+        `${name}: ${action}`,
+      );
+    }
+  }
+});
+
+test('toolkit roles keep their operator and add the pipeline principal only when enabled', () => {
+  for (const [name, operatorArn, pipelineRole] of [
+    ['PrepareRole', 'PrepareOperatorArn', 'GitHubInfraPlanRole'],
+    ['ExecuteRole', 'ExecuteOperatorArn', 'GitHubInfraExecuteRole'],
+  ]) {
+    const statementsOfTrust = trust(name);
+    assert.equal(statementsOfTrust.length, 1, name);
+    assert.deepEqual(statementsOfTrust[0], {
+      Effect: 'Allow',
+      Principal: {
+        AWS: [
+          { Ref: operatorArn },
+          {
+            'Fn::If': [
+              'GitHubDeploy',
+              { 'Fn::GetAtt': [pipelineRole, 'Arn'] },
+              { Ref: 'AWS::NoValue' },
+            ],
+          },
+        ],
+      },
+      Action: 'sts:AssumeRole',
+      // configure-aws-credentials sends no external ID when chaining.
+      Condition: { Null: { 'sts:ExternalId': 'true' } },
+    });
+  }
+});
+
+test('GitHub resources exist only under the GitHubDeploy condition', () => {
+  assert.deepEqual(toolkit.Conditions.GitHubDeploy, {
+    'Fn::Not': [{ 'Fn::Equals': [{ Ref: 'GitHubSubjectPrefix' }, 'unused'] }],
+  });
+  assert.deepEqual(toolkit.Conditions.CreateGitHubOidc, {
+    'Fn::And': [
+      { Condition: 'GitHubDeploy' },
+      { 'Fn::Equals': [{ Ref: 'CreateGitHubOidcProvider' }, 'true'] },
+    ],
+  });
+  const provider = resources.GitHubOidcProvider;
+  assert.equal(provider.Type, 'AWS::IAM::OIDCProvider');
+  assert.equal(provider.Condition, 'CreateGitHubOidc');
+  assert.deepEqual(provider.Properties, {
+    Url: 'https://token.actions.githubusercontent.com',
+    ClientIdList: ['sts.amazonaws.com'],
+  });
+  const conditioned = Object.entries(resources)
+    .filter(([, resource]) => ['GitHubDeploy', 'CreateGitHubOidc'].includes(resource.Condition))
+    .map(([name]) => name)
+    .toSorted();
+  assert.deepEqual(conditioned, githubDeployResources.toSorted());
+  for (const name of githubDeployResources.filter((value) => value !== 'GitHubOidcProvider')) {
+    assert.equal(resources[name].Condition, 'GitHubDeploy', name);
+  }
+  // Every reference to a GitHub resource outside it sits behind Fn::If on its condition.
+  const unconditioned = Object.entries(resources).filter(([, resource]) => !resource.Condition);
+  for (const [name, resource] of unconditioned) {
+    const text = JSON.stringify(resource).replaceAll(/\{"Fn::If":\["GitHubDeploy".*?\]\}/g, '');
+    assert.doesNotMatch(text, /GitHub|Terraform/, name);
+  }
+});
+
+test('GitHubRepository is required when GitHubSubjectPrefix is set', () => {
+  const rule = toolkit.Rules.GitHubDeployInputs;
+  assert.ok(rule, 'GitHubDeployInputs rule is required');
+  assert.deepEqual(
+    rule.Assertions.map(({ AssertDescription }) => AssertDescription),
+    ['Set GitHubRepository to owner/repo when GitHubSubjectPrefix is set.'],
+  );
+  const unset = { GitHubSubjectPrefix: 'unused', GitHubRepository: 'unused' };
+  assert.deepEqual(failedAssertions(rule, unset), []);
+  assert.equal(failedAssertions(rule, { ...githubValues, GitHubRepository: 'unused' }).length, 1);
+  assert.deepEqual(failedAssertions(rule, githubValues), []);
+});
+
+test('no pipeline role can update the toolkit or lift the freeze', () => {
+  for (const name of pipelineRoles) {
+    for (const { Action, Resource } of statements(name)) {
+      const actionList = [Action].flat();
+      if (actionList.some((action) => action.startsWith('cloudformation:'))) {
+        assert.deepEqual([Resource].flat().map(resourceText), [stackSub], name);
+      }
+      for (const action of actionList) {
+        assert.ok(!['s3:PutBucketPolicy', 's3:DeleteBucketPolicy'].includes(action), name);
+        assert.ok(!action.includes('*') || name === 'GitHubFrontendRole', `${name}: ${action}`);
+      }
+    }
+    assert.doesNotMatch(JSON.stringify(resources[name]), /PortfolioToolkit|FreezeAssets/, name);
+  }
+});
+
+test('each GitHub role inline policy stays within the IAM inline size limit', () => {
+  for (const name of Object.keys(githubRoles)) {
+    const resolved = resources[name].Properties.Policies.map(({ PolicyName, PolicyDocument }) =>
+      resolveWith({ PolicyName, PolicyDocument }, validationValues),
+    ).join('');
+    assert.ok(resolved.length <= 10240, `${name}: ${resolved.length} characters`);
+  }
+});
+
+test('the Terraform plan role reads only the state object', () => {
+  assert.deepEqual(pairs('GitHubTerraformPlanRole'), [
+    `s3:GetObject ${stateKeySub}`,
+    `s3:ListBucket ${stateBucketSub}`,
+  ]);
+  const list = statements('GitHubTerraformPlanRole').find(
+    ({ Action }) => Action === 's3:ListBucket',
+  );
+  assert.deepEqual(list.Condition, {
+    StringEquals: { 's3:prefix': 'cloudflare/terraform.tfstate' },
+  });
+  assert.doesNotMatch(JSON.stringify(resources.GitHubTerraformPlanRole), /tflock|s3:PutObject/);
+});
+
+test('the Terraform apply role writes only the state object and its lock file', () => {
+  // The S3 backend with use_lockfile: list the key, read and write the state, and read, write and
+  // delete the .tflock object. Never delete the state itself.
+  assert.deepEqual(
+    pairs('GitHubTerraformApplyRole'),
+    [
+      `s3:ListBucket ${stateBucketSub}`,
+      `s3:GetObject ${stateKeySub}`,
+      `s3:PutObject ${stateKeySub}`,
+      `s3:GetObject ${lockKeySub}`,
+      `s3:PutObject ${lockKeySub}`,
+      `s3:DeleteObject ${lockKeySub}`,
+    ].toSorted(),
+  );
+  const list = statements('GitHubTerraformApplyRole').find(
+    ({ Action }) => Action === 's3:ListBucket',
+  );
+  assert.deepEqual(list.Condition, {
+    StringEquals: { 's3:prefix': 'cloudflare/terraform.tfstate' },
+  });
+});
+
+test('the state bucket is private, versioned, encrypted, SSL-only and retained', () => {
+  const bucket = resources.TerraformStateBucket;
+  assert.equal(bucket.Type, 'AWS::S3::Bucket');
+  assert.equal(bucket.DeletionPolicy, 'Retain');
+  assert.equal(bucket.UpdateReplacePolicy, 'Retain');
+  const { Properties } = bucket;
+  assert.deepEqual(Properties.BucketName, {
+    'Fn::Sub': 'portfolio-${Qualifier}-tfstate-${AWS::AccountId}-${AWS::Region}',
+  });
+  assert.deepEqual(Properties.BucketEncryption, {
+    ServerSideEncryptionConfiguration: [
+      { ServerSideEncryptionByDefault: { SSEAlgorithm: 'AES256' } },
+    ],
+  });
+  assert.deepEqual(Properties.VersioningConfiguration, { Status: 'Enabled' });
+  assert.deepEqual(Properties.LifecycleConfiguration.Rules, [
+    {
+      Id: 'ExpireOldStateVersions',
+      Status: 'Enabled',
+      NoncurrentVersionExpiration: { NoncurrentDays: 90 },
+    },
+    {
+      Id: 'AbortIncompleteMultipartUploads',
+      Status: 'Enabled',
+      AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 },
+    },
+  ]);
+  assert.deepEqual(Properties.OwnershipControls, {
+    Rules: [{ ObjectOwnership: 'BucketOwnerEnforced' }],
+  });
+  assert.deepEqual(Properties.PublicAccessBlockConfiguration, {
+    BlockPublicAcls: true,
+    BlockPublicPolicy: true,
+    IgnorePublicAcls: true,
+    RestrictPublicBuckets: true,
+  });
+  const policy = resources.TerraformStateBucketPolicy;
+  assert.equal(policy.Type, 'AWS::S3::BucketPolicy');
+  assert.deepEqual(policy.Properties.Bucket, { Ref: 'TerraformStateBucket' });
+  assert.deepEqual(policy.Properties.PolicyDocument.Statement, [
+    {
+      Effect: 'Deny',
+      Principal: '*',
+      Action: 's3:*',
+      Resource: [{ 'Fn::Sub': stateBucketSub }, { 'Fn::Sub': stateBucketSub + '/*' }],
+      Condition: { Bool: { 'aws:SecureTransport': 'false' } },
+    },
+  ]);
+  assert.deepEqual(toolkit.Outputs.TerraformStateBucketName, {
+    Condition: 'TerraformStateEnabled',
+    Value: { Ref: 'TerraformStateBucket' },
+  });
+});
+
+test('Terraform resources exist only under TerraformStateEnabled', () => {
+  assert.deepEqual(toolkit.Conditions.TerraformStateEnabled, {
+    'Fn::And': [
+      { Condition: 'GitHubDeploy' },
+      { 'Fn::Equals': [{ Ref: 'TerraformState' }, 'true'] },
+    ],
+  });
+  const conditioned = Object.entries(resources)
+    .filter(([, resource]) => resource.Condition === 'TerraformStateEnabled')
+    .map(([name]) => name)
+    .toSorted();
+  assert.deepEqual(conditioned, terraformResources.toSorted());
+});
+
+test('TerraformState requires the GitHub subject prefix', () => {
+  const rule = toolkit.Rules.TerraformStateNeedsGitHub;
+  assert.ok(rule, 'TerraformStateNeedsGitHub rule is required');
+  assert.deepEqual(
+    failedAssertions(rule, { TerraformState: 'false', GitHubSubjectPrefix: 'unused' }),
+    [],
+  );
+  assert.equal(
+    failedAssertions(rule, { TerraformState: 'true', GitHubSubjectPrefix: 'unused' }).length,
+    1,
+  );
+  assert.deepEqual(failedAssertions(rule, { TerraformState: 'true', ...githubValues }), []);
 });
