@@ -31,3 +31,8 @@ dist-ssr/
 
 # Lighthouse CI results (uploaded as a CI artifact)
 .lighthouseci/
+
+# Terraform working files; plans never leave the job that made them
+terraform/.terraform/
+*.tfplan
+terraform/plan.json
