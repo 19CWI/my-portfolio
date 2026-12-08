@@ -518,17 +518,25 @@ owner decides on it before G2.
 
 ### Task A2 (operator, read-only): confirm nothing needs rotation
 
-- [ ] **Step 1:** `gh secret list -R 19CWI/my-portfolio` and `gh secret list -R 19CWI/my-portfolio --env prod`.
-      Expected: both empty.
-- [ ] **Step 2:** `aws iam list-open-id-connect-providers --profile admin --output json`. Paste the
+- [x] **Step 1:** `gh secret list -R 19CWI/my-portfolio` and `gh secret list -R 19CWI/my-portfolio --env prod`.
+      Expected: no credential. Since A2b, the identifiers it added are expected.
+- [x] **Step 2:** `aws iam list-open-id-connect-providers --profile admin --output json`. Paste the
       output. If `token.actions.githubusercontent.com` exists, also run
       `aws iam list-roles --profile admin --query "Roles[?contains(to_string(AssumeRolePolicyDocument), 'token.actions.githubusercontent.com')].RoleName"`.
       Expected: no role trusts it (the old `PortfolioGithubOidcStack` was deleted on 2026-12-01). F3
       needs the answer to set `CreateGitHubOidcProvider`.
-- [ ] **Step 3:** Confirm out loud that no AWS access key was ever exported to `.env` in a commit.
+- [x] **Step 3:** Confirm out loud that no AWS access key was ever exported to `.env` in a commit.
       The agent's scan shows none, and `.env` was never tracked (`git log --all -- .env` is empty).
       No rotation is needed unless Step 1 or 2 shows otherwise. The three addresses are personal
       data that can't be rotated, which is why the history is rewritten.
+
+**Result (2026-12-08, owner): nothing needs rotation.**
+
+- Repository secrets: only `PORTFOLIO_AWS_ACCOUNT`. The `prod` environment: `HOSTED_ZONE_ID` and
+  `PORTFOLIO_AWS_ACCOUNT`. Both are identifiers (Decision 17), and no credential is stored.
+- `OpenIDConnectProviderList` is empty, so no role can trust GitHub Actions. **F3 sets
+  `CreateGitHubOidcProvider=true`.**
+- The owner confirmed that `.env` was never committed.
 
 ### Task A2b (agent + operator): keep the AWS account ID out of logs and artifacts (Decision 17)
 
@@ -1287,7 +1295,7 @@ change `README.md › Security reviews` and `infra/bootstrap/README.md › Previ
       rollback, render with `node.exe infra/bootstrap/toolkit.mjs "$TMPDIR/toolkit-review.json"`,
       compact with `write_inline_toolkit "$TMPDIR/toolkit.json" < "$TMPDIR/toolkit-review.json"`,
       then run
-      `aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$TMPDIR/toolkit.json" --capabilities CAPABILITY_NAMED_IAM --no-execute-changeset --profile admin --region us-east-1 --parameter-overrides GitHubSubjectPrefix=<prefix> GitHubRepository=19CWI/my-portfolio CreateGitHubOidcProvider=<true if A2 Step 2 found no provider, else false> TerraformState=true`.
+      `aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$TMPDIR/toolkit.json" --capabilities CAPABILITY_NAMED_IAM --no-execute-changeset --profile admin --region us-east-1 --parameter-overrides GitHubSubjectPrefix=<prefix> GitHubRepository=19CWI/my-portfolio CreateGitHubOidcProvider=true TerraformState=true` (`true` because A2 found no OIDC provider on 2026-12-08).
       All other parameters keep their current values (`AllowWildcardIds=false`, narrowed IDs,
       `FreezeAssets=false`). Proceed only if it printed a new change-set ARN.
 - [ ] **Step 3:** `review_toolkit_change_set "$toolkit_change_set_arn"`. Expected: `Params` differ
