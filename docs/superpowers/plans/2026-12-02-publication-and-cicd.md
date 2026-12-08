@@ -992,7 +992,7 @@ JSON
 
 ### Task B4 (operator): environments and OIDC subject template
 
-- [ ] **Step 1:** Run:
+- [x] **Step 1:** Run:
 
 ```sh
 gh api -X PUT repos/19CWI/my-portfolio/actions/oidc/customization/sub --input - <<'JSON'
@@ -1008,13 +1008,26 @@ JSON
 done
 ```
 
-- [ ] **Step 2 (agent reads back):** `gh api repos/19CWI/my-portfolio/actions/oidc/customization/sub`
+- [x] **Step 2 (agent reads back):** `gh api repos/19CWI/my-portfolio/actions/oidc/customization/sub`
       should show `use_default: false` and the three keys. For `prod` and `cloudflare`,
       `gh api repos/19CWI/my-portfolio/environments/<env> --jq '.protection_rules[].type'` should
       list `required_reviewers` and `branch_policy`. For every environment,
       `.../environments/<env>/deployment-branch-policies --jq '.branch_policies[].name'` should print
       `main`. If `can_admins_bypass` returns a 422, drop it from the body and untick "Allow
       administrators to bypass" in Settings › Environments for `prod` and `cloudflare`.
+
+**Result (2026-12-08):**
+
+- **Subject template:** `use_default: false` with `repo`, `context` and `job_workflow_ref`.
+  `use_immutable_subject` stays `true`, so `sub_claim_prefix` is
+  `repo:19CWI@70977642/my-portfolio@1478693279`. That's F3's `GitHubSubjectPrefix`, and it matches
+  F1's parameter pattern.
+- **Environments:**
+  - `prod` and `cloudflare`: `required_reviewers` (`19CWI`) and `branch_policy`.
+  - `prod-plan` and `cloudflare-plan`: `branch_policy` only.
+  - All four allow only `main` and have `can_admins_bypass: false`. The 422 fallback wasn't needed.
+- `prod` already existed (protected-branches policy, no reviewers, admin bypass on), and the PUT
+  replaced those settings.
 
 ---
 
