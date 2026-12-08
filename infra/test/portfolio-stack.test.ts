@@ -118,9 +118,9 @@ describe('PortfolioStack', () => {
     expect(dist.Properties.DistributionConfig.CustomErrorResponses).toBeUndefined();
   });
 
-  it('runs the contact Lambda on Node 24 / arm64 with write-only archive access', () => {
+  it('runs the contact Lambda on Node 26 / arm64 with write-only archive access', () => {
     template.hasResourceProperties('AWS::Lambda::Function', {
-      Runtime: 'nodejs24.x',
+      Runtime: 'nodejs26.x',
       Architectures: ['arm64'],
       Handler: 'main.handler',
       Environment: {

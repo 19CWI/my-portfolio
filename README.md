@@ -24,7 +24,7 @@ See [ROADMAP.md](ROADMAP.md) for what is built and what's next.
                          │ /api/*     → WAF + signed Lambda origin (no cache)     │
                          └──────────────────────────────────────┬───────────────────┘
                                                                 │
-                                         POST /api/contact ──▶ Lambda (NestJS, Node 24, arm64)
+                                         POST /api/contact ──▶ Lambda (NestJS, Node 26, arm64)
                                                                 ├─▶ S3 messages bucket (private, versioned)
                                                                 └─▶ SES → email to owner
 ```
@@ -50,7 +50,7 @@ See [ROADMAP.md](ROADMAP.md) for what is built and what's next.
 
 ## Prerequisites
 
-- Node 24 (`nvm use`), pnpm 11 (`corepack enable`)
+- Node 26 (`nvm use`), pnpm 11 (`npm install -g pnpm@11`: Node 25+ no longer bundles Corepack)
 - AWS CLI v2. Releases use the two operator roles described in [AWS releases](#aws-releases).
   Toolkit changes and `assets:sync` need an IAM administrator. Don't use the account root user: it
   can't assume IAM roles.
