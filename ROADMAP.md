@@ -40,15 +40,15 @@ launch content and post-launch operations.
    the residual exposure through read-only PR refs and orphaned commits (personal addresses only)
    was accepted
    ([plan](docs/superpowers/plans/2026-12-02-publication-and-cicd.md), Decision 19).
-8. 🔜 **After publication:** enable secret scanning and push protection. Add a `main` ruleset:
+8. ✅ **After publication:** enable secret scanning and push protection. Add a `main` ruleset:
    changes only through pull requests, required CI status checks, no force pushes, and bypass for
    admins only. Then add the GitHub profile and repository links (`TODO(content)` in `site.ts` and
    `projects.ts`).
    **Status (2026-12-08):** public. Secret scanning, push protection, Dependabot alerts and required
    SHA pinning are on. The `main` ruleset requires pull requests, `CI result` and signed commits,
    and blocks force pushes and deletion, with admin bypass only through pull requests; a second
-   ruleset requires contributors' latest push to be approved (admins exempt). Left: the
-   GitHub links in `site.ts` and `projects.ts`.
+   ruleset requires contributors' latest push to be approved (admins exempt). The GitHub profile
+   and source links are on the site.
 9. 📋 **Per-component CI/CD.** The goal is to demonstrate CI/CD practice in the public repo. This
    needs #8 first: environment protection and rulesets are free only for public repositories.
    - **CI:** path-filtered checks per component (frontend, backend, infra, tooling), plus one
