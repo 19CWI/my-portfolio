@@ -1433,21 +1433,21 @@ change `README.md › Security reviews` and `infra/bootstrap/README.md › Previ
 
 ### Task F3 (operator, **GATE G4**): redeploy the toolkit with pipeline roles
 
-- [ ] **Step 1:** `gh api repos/19CWI/my-portfolio/actions/oidc/customization/sub --jq .sub_claim_prefix`.
+- [x] **Step 1:** `gh api repos/19CWI/my-portfolio/actions/oidc/customization/sub --jq .sub_claim_prefix`.
       Paste the value; the agent writes it into this plan.
-- [ ] **Step 2:** Follow the toolkit review flow (Global Constraints). Save the live template for
+- [x] **Step 2:** Follow the toolkit review flow (Global Constraints). Save the live template for
       rollback, render with `node.exe infra/bootstrap/toolkit.mjs "$TMPDIR/toolkit-review.json"`,
       compact with `write_inline_toolkit "$TMPDIR/toolkit.json" < "$TMPDIR/toolkit-review.json"`,
       then run
       `aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$TMPDIR/toolkit.json" --capabilities CAPABILITY_NAMED_IAM --no-execute-changeset --profile admin --region us-east-1 --parameter-overrides GitHubSubjectPrefix=<prefix> GitHubRepository=19CWI/my-portfolio CreateGitHubOidcProvider=true TerraformState=true` (`true` because A2 found no OIDC provider on 2026-12-08).
       All other parameters keep their current values (`AllowWildcardIds=false`, narrowed IDs,
       `FreezeAssets=false`). Proceed only if it printed a new change-set ARN.
-- [ ] **Step 3:** `review_toolkit_change_set "$toolkit_change_set_arn"`. Expected: `Params` differ
+- [x] **Step 3:** `review_toolkit_change_set "$toolkit_change_set_arn"`. Expected: `Params` differ
       only in the four overrides. `Changes` are `Add` for the provider (if created), the six GitHub
       roles, `TerraformStateBucket` and `TerraformStateBucketPolicy`, plus `Modify` of `PrepareRole`
       and `ExecuteRole` (`Replacement: False`). Anything else means stop. Execute only that ARN, then
       `aws cloudformation wait stack-update-complete --stack-name PortfolioToolkit --profile admin --region us-east-1`.
-- [ ] **Step 4:** `aws iam get-role --role-name portfolio-portfolio-gh-frontend --profile admin --query Role.AssumeRolePolicyDocument`
+- [x] **Step 4:** `aws iam get-role --role-name portfolio-portfolio-gh-frontend --profile admin --query Role.AssumeRolePolicyDocument`
       (and the other five). Paste the output. The agent compares each `sub` with Global
       Constraints character by character.
 
@@ -1455,6 +1455,25 @@ change `README.md › Security reviews` and `infra/bootstrap/README.md › Previ
 `CreateGitHubOidcProvider=false`. `Template format error` on `Fn::If` inside `Principal.AWS` means
 moving the conditional into a second trust statement (add a test for it). `write_inline_toolkit`
 refusing the size means the F1 size test was wrong; stop.
+
+**Result (2026-12-08, gate G4 passed):**
+
+- **Drift check:** the live toolkit matched the pre-F1 render. The new template differs only by the
+  9 conditional resources and in-place changes to `PrepareRole` and `ExecuteRole`.
+- **Change set parameters:** only the four overrides changed. `FreezeAssets=false`,
+  `AllowWildcardIds=false`, and every ID is physical.
+- **Change set rows:** 9 × `Add` (the provider, the six GitHub roles, `TerraformStateBucket` and
+  `TerraformStateBucketPolicy`) and 3 × `Modify` with `Replacement: False`. The third `Modify`,
+  `FilePublishingRole`, isn't a real change. Its only detail is `ResourceAttribute` / `Dynamic` /
+  cause `PrepareRole.Arn` / `AssumeRolePolicyDocument` / `RequiresRecreation: Never`: its trust
+  references `PrepareRole`'s ARN, which an in-place update doesn't change, and its template is
+  identical. Future toolkit changes to `PrepareRole` will show the same row.
+- **Executed:** `UPDATE_COMPLETE`.
+- **Step 4:** all six live trust documents are `sts:AssumeRoleWithWebIdentity` from
+  `oidc-provider/token.actions.githubusercontent.com`, with `StringEquals` on exactly `aud`
+  (`sts.amazonaws.com`) and `sub`. Each `sub` equals
+  `repo:19CWI@70977642/my-portfolio@1478693279:environment:<env>:job_workflow_ref:19CWI/my-portfolio/.github/workflows/<file>@refs/heads/main`
+  for its role, checked programmatically.
 
 ### Task F4 (operator + agent): prove the trust boundary before any CD exists
 

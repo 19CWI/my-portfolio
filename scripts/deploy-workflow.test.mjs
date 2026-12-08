@@ -374,3 +374,87 @@ test('pnpm check ends with the CSP coverage check over the check-only synth', ()
     'node scripts/csp-coverage.mjs frontend/dist infra/cdk.check.out',
   );
 });
+
+// F4: two direct-dispatch probes with one identical job. cd-frontend.yml is the name gh-frontend
+// trusts (a placeholder until G3); oidc-probe.yml is a name it doesn't trust.
+test('the OIDC probes read only the token claims and the caller identity of gh-frontend', () => {
+  const jobs = [];
+  for (const name of ['cd-frontend', 'oidc-probe']) {
+    const source = workflow(name);
+    const triggers = source.match(/^on:\r?\n([\s\S]*?)^permissions:/m)?.[1];
+    assert.ok(triggers, name + ': on, then permissions');
+    assert.deepEqual(
+      [...triggers.matchAll(/^ {2}([\w-]+):/gm)].map((match) => match[1]),
+      ['workflow_dispatch'],
+      name,
+    );
+    assert.doesNotMatch(triggers, /inputs:/, name);
+    assert.match(source, /^permissions:\r?\n {2}contents: read\r?\n(?! )/m, name);
+
+    assert.deepEqual(jobIds(source), ['probe'], name);
+    const job = jobBlock(source, 'probe');
+    jobs.push(job);
+    // No `if: github.ref == …`: the prod environment's branch policy must be what rejects another
+    // branch (Step 5).
+    assert.doesNotMatch(job, /^ {4}if:/m, name);
+    assert.match(job, /^ {4}environment: prod\r?$/m, name);
+    assert.match(
+      job,
+      /^ {4}permissions:\r?\n {6}id-token: write\r?\n {6}contents: read\r?\n(?! {6})/m,
+    );
+    // id-token appears once: at job level, never at workflow level.
+    assert.equal(source.match(/id-token/g).length, 1, name);
+
+    assert.deepEqual(
+      (source.match(/uses: [\w./-]+@/g) ?? []).map((uses) => uses.slice(6, -1)),
+      ['actions/github-script', 'aws-actions/configure-aws-credentials'],
+      name,
+    );
+    assert.match(
+      job,
+      /^ {10}role-to-assume: arn:aws:iam::\$\{\{ secrets\.PORTFOLIO_AWS_ACCOUNT \}\}:role\/portfolio-portfolio-gh-frontend\r?$/m,
+      name,
+    );
+    assert.match(job, /^ {10}aws-region: us-east-1\r?$/m, name);
+    assert.match(job, /^ {10}mask-aws-account-id: true\r?$/m, name);
+    // OIDC only: nothing that would let the action use other credentials or hide a denial.
+    assert.doesNotMatch(
+      source,
+      /aws-access-key-id|aws-secret-access-key|aws-session-token|web-identity-token-file|role-chaining|force-skip-oidc|continue-on-error|vars\.|AWS_[A-Z_]+:/,
+      name,
+    );
+
+    // The only command: the caller ARN, with any 12-digit number replaced even if unmasked.
+    const runs = [...job.matchAll(/^ {8}run: (.*)$/gm)].map((match) => match[1].trim());
+    assert.deepEqual(
+      runs,
+      ["aws sts get-caller-identity --query Arn --output text | sed -E 's/[0-9]{12}/<account>/'"],
+      name,
+    );
+    // bash with pipefail, so a failed sts call can't hide behind sed.
+    assert.match(job, /^ {8}shell: bash\r?$/m, name);
+
+    // The script keeps only the token's payload segment, decodes it and prints six named claims; the
+    // token itself is never held in a variable, printed, saved or exported.
+    const script = job.match(/^ {10}script: \|\r?\n((?: {12}.*\r?\n|\r?\n)+)/m)?.[1];
+    assert.ok(script, name + ': inline script');
+    assert.equal(script.match(/getIDToken/g).length, 1, name);
+    assert.match(
+      script,
+      /= \(await core\.getIDToken\('sts\.amazonaws\.com'\)\)\.split\('\.'\)\[1\];\r?\n.*Buffer\.from\(\w+, 'base64url'\)/,
+      name,
+    );
+    assert.doesNotMatch(
+      script,
+      /setOutput|exportVariable|saveState|setSecret|console\.|process\.stdout|GITHUB_(OUTPUT|ENV|STATE|STEP_SUMMARY)|summary|token\s*=|JSON\.stringify\(claims\)/,
+      name,
+    );
+    const printed = script.match(/\[((?:\s*'\w+',?)+)\s*\]/)?.[1].match(/\w+/g);
+    assert.deepEqual(
+      printed,
+      ['sub', 'job_workflow_ref', 'workflow_ref', 'ref', 'event_name', 'environment'],
+      name,
+    );
+  }
+  assert.equal(jobs[0], jobs[1], 'both probes run the same job');
+});

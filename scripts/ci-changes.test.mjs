@@ -190,6 +190,8 @@ test('a path no rule knows runs every job, and repo-only files run none', () => 
     'assets/publish.json',
     'scripts/release-assembly.mjs',
     '.github/workflows/deploy.yml',
+    '.github/workflows/cd-frontend.yml',
+    '.github/workflows/oidc-probe.yml',
     '.prettierrc',
   ]) {
     assert.deepEqual(componentsFor([path]), NONE, path);
