@@ -67,6 +67,10 @@ All answered on 2026-12-04; see Decisions below. Q1 and Q7 are resolved by Decis
    - **Q4:** **no** CSP violation reporting endpoint.
    - **Q5:** **7 days** in Report-Only, plus the Part B browser checks with zero violations, before
      Part C.
+     **Amended 2026-12-08 (operator):** the soak ended after 4 days. Under Q4 no violation reaches
+     us from visitors, so more days add no evidence. The evidence is two full operator browser
+     checks with no console output (after the Zod fix and after the Node 26 release) and the
+     coverage checks. G3 condition 1 is waived on that basis.
    - **Q6:** the privacy sentence comes later with the content work, worded no further than the
      Cloudflare docs go (Decision 1).
    - **D1:** `ResponseHeadersPolicyId` follows toolkit-hardening's R2 pattern: no default, in
@@ -902,18 +906,23 @@ needed the B8 browser checks again.
 - **Operator browser (every route and `www`):** no console output on any page, `beacon.min.js`
   `200`, and one contact message produced exactly one email.
 
+**Gate G3: go (2026-12-08, operator).** Conditions 2–5 hold: the recheck above, both release
+checks, no frontend change touching the policy, and B6a's physical IDs with
+`AllowWildcardIds=false` (confirmed again in the publication plan's F3 change set). Condition 1 was
+waived by the operator (Q5 amendment). C1 follows on this branch.
+
 ---
 
 ## Part C — Enforce the CSP
 
-- [ ] **Gate G3 (stop/go before enforcing).** Go only if all of these hold:
+- [x] **Gate G3 (stop/go before enforcing).** Go only if all of these hold:
   1. Report-Only has been live for 7 days (Q5), counted from the release that contains the Zod `jitless` fix (run `47429787494`, 2026-12-04, so on or after 2026-12-11).
   2. B8's browser checks passed with zero violations, and were repeated after any release in the soak.
   3. Every release since B8 passed `pnpm test:csp` and the release workflow's strict-synth coverage step.
   4. No new inline script, external origin or inline style has landed since B8 (`git log -p <B8 commit>..main -- frontend/index.html frontend/vite.config.ts frontend/src`).
   5. B6a is done: `ResponseHeadersPolicyId` and `LogDeliveryId` are the physical IDs and `AllowWildcardIds=false`.
   6. The operator states "go" in the session.
-- [ ] **C1 (agent, TDD):** a PR changing `infra/cdk.json` `portfolio.csp.mode` to `"enforce"`. The Task 4 tests already cover both modes; update the `portfolio-app.test.ts` expectation for the real `cdk.json` to `mode: 'enforce'` first and see it fail. Run `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check` and commit `feat(infra): enforce the content security policy`. Owner merges.
+- [x] **C1 (agent, TDD):** a PR changing `infra/cdk.json` `portfolio.csp.mode` to `"enforce"`. The Task 4 tests already cover both modes; update the `portfolio-app.test.ts` expectation for the real `cdk.json` to `mode: 'enforce'` first and see it fail. Run `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check` and commit `feat(infra): enforce the content security policy`. Owner merges.
 - [ ] **C2 (operator):** release as in B3 and B5-B7. No toolkit change is needed beyond the freeze and reopen. Gate G2 now expects only `Modify AWS::CloudFront::ResponseHeadersPolicy` (`Replacement: False`) plus BucketDeployment rows if site files changed.
 - [ ] **C3 (verify):** the agent's `curl -sI` loop shows `content-security-policy:` (enforcing) containing `upgrade-insecure-requests`, and no Report-Only header. The operator repeats the B8 browser checks: zero `Refused …` lines, the theme correct on reload in dark mode, the contact form delivers one email, `beacon.min.js` loads, `POST https://cloudflareinsights.com/cdn-cgi/rum` succeeds, and the Cloudflare dashboard records the visit.
 - [ ] **C4 (rollback if C3 fails):** revert C1 (back to Report-Only) and release. Emergency path: protocol › CSP rollback. Then run the protocol on the pasted console output before trying again.

@@ -67,7 +67,7 @@ From the 2026-12-04 re-evaluation after merging `main` (`3e48f87`). The owner an
 6. **Q-F, infra CI scope:** the infra CI job (`synth:check` with no env, then `test:csp`) runs on frontend, backend, `packages/shared`, `scripts/csp-coverage.mjs` and `infra/cdk.json` changes as well as `infra/**`, since synth reads both builds.
 7. **Q-G, artifact retention:** 7 days for operator `deploy.yml`/release-build runs (a freeze-verify-execute window can span hours); 1 day for CD artifacts. This amends Q5.
 8. **Q-H, Cloudflare identifiers:** the account ID and the Web Analytics site tag are GitHub environment variables, never committed.
-9. **Ordering (orchestrator, from the re-evaluation):** Part G (frontend CD) starts only after the CSP plan's Part C (enforce, on or after 2026-12-11), so its coverage guard runs against the enforcing header. Part K's first apply (K6) confirms against the real API that the read-only Cloudflare token can import the Web Analytics site; if it can't, stop and decide the token scope.
+9. **Ordering (orchestrator, from the re-evaluation):** Part G (frontend CD) starts only after the CSP plan's Part C (enforce; G3 passed on 2026-12-08), so its coverage guard runs against the enforcing header. Part K's first apply (K6) confirms against the real API that the read-only Cloudflare token can import the Web Analytics site; if it can't, stop and decide the token scope.
 10. **Owner standing constraints:** the frontend CI job keeps the "Test the frontend with a site URL" step (`VITE_SITE_URL`), and the infra CI job uses `synth:check` with no env.
 11. **Original questions accepted** (owner, 2026-12-04: "everything else looks fine"): Q2 (scrub the three addresses to `owner@`/`sender@`/`contact@example.com`, drop `.pnpm-store/`, keep author identities), Q3 (publish the audits and plans), Q5 (accept the IDs in public logs; retention per Decision 7), Q6 (PR-only admin bypass, 0 approvals), Q7 (two infra roles: `prod-plan` and `prod`), Q8 (every infra execute waits for a `prod` reviewer; a tripped guard, as refined by Decision 5, fails the plan unless dispatched with `allow-guarded-changes`), Q10 (`cd-infra` calls `cd-backend` when the change set modifies the function), Q11 (Dependabot), Q12 (measure first; accessibility 1.0 error, performance 0.9 warn, byte budgets measured + 20 % error), Q13 (`sha_pinning_required` on). Q14 is settled: #11 is done.
 12. **Q1: rewrite this repository's history in place; no new repository, and no GitHub Support request for now** (owner, 2026-12-04). GitHub has no per-commit or per-PR visibility, and only Support can remove PRs or their diffs. The rewrite (`git filter-repo --sensitive-data-removal --replace-text`, Q2's replacements) fixes `main`, the branches and tags. Pushes to the read-only `refs/pull/*` fail by design. The old commits stay reachable through the 17 PR refs and by SHA in GitHub's cached views, including the 13 orphaned commits with a personal author address (A1, 2026-12-07: 18 PR refs and 16 orphaned commits). The owner evaluates that residual exposure after the purge and before G2: request Support (remove PR refs, cached commits, optionally the PRs), accept it, or keep the repo private. **G2 doesn't start until that decision is recorded here.**
@@ -414,8 +414,8 @@ supersedes it: accept the residual exposure and make the repo public.
 3. **Part D and E** follow C (they report into `CI result`).
 4. **Part F** needs B4 (subject template) and A6. F1 includes K3, so one G4 toolkit update deploys
    all GitHub and Terraform roles and the state bucket. F4 proves the trust boundary before any CD.
-5. **Part G** needs F4 and starts only after the CSP plan's Part C (enforce, on or after
-   2026-12-11) (Decision 9). G4 (drop the BucketDeployment permissions) precedes H1 where possible,
+5. **Part G** needs F4 and starts only after the CSP plan's Part C (enforce; G3
+   passed on 2026-12-08) (Decision 9). G4 (drop the BucketDeployment permissions) precedes H1 where possible,
    to free inline-policy space.
 6. **Part H** needs F4 and G2b (the freshness guard). Its first backend-bearing release records the post-H1 change-set shape as
    an I1 fixture.
@@ -1541,7 +1541,7 @@ dispatched, and a denial alone doesn't prove the subject template is right. So t
 
 ## Part G — Frontend CD (#9 Frontend)
 
-Precondition: F4 is done, and the CSP plan's Part C has enforced the CSP (on or after 2026-12-11)
+Precondition: F4 is done, and the CSP plan's Part C has enforced the CSP (G3 passed on 2026-12-08)
 (Decision 9). The frontend coverage guard must run against the enforcing header.
 
 ### Task G1: the stack stops uploading site files

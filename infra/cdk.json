@@ -18,7 +18,7 @@
         ]
       },
       "csp": {
-        "mode": "report-only",
+        "mode": "enforce",
         "scriptOrigins": ["https://static.cloudflareinsights.com"],
         "connectOrigins": ["https://cloudflareinsights.com"]
       },

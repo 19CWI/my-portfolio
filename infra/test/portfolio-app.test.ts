@@ -55,10 +55,10 @@ describe('definePortfolioApp', () => {
     expect(artifact.template.Metadata?.PortfolioSynthFixture).toBeUndefined();
   });
 
-  it('reads report-only mode and the two Cloudflare allowlists from cdk.json', () => {
-    // Part C of the CSP plan flips the mode to enforce in a reviewed PR.
+  it('reads enforce mode and the two Cloudflare allowlists from cdk.json', () => {
+    // Part C of the CSP plan (C1) enforces the policy after gate G3.
     expect(loadConfig(newApp()).csp).toEqual({
-      mode: 'report-only',
+      mode: 'enforce',
       scriptOrigins: ['https://static.cloudflareinsights.com'],
       connectOrigins: ['https://cloudflareinsights.com'],
     });
