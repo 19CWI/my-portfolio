@@ -89,8 +89,9 @@ launch content and post-launch operations.
 14. 🔜 **Content-Security-Policy** response header tuned for the app
     ([plan](docs/superpowers/plans/2026-12-02-csp-and-access-logs.md)). A build-derived CSP is live in
     Report-Only since 2026-12-04 (74971f4), with the other security headers kept. The follow-up
-    (d187839, Zod `jitless`) is live and the browser reports no violations. Next: enforce (Part C)
-    on or after 2026-12-11, after a clean 7-day soak.
+    (d187839, Zod `jitless`) is live and the browser reports no violations, also after the Node 26
+    release. Gate G3 passed on 2026-12-08 (the soak ended early; see the plan's Q5 amendment), and
+    enforcement (C1) is merged, waiting for its release.
 15. ✅ **Keep pinned dependencies current.** Dependabot (PR #25) opens weekly grouped updates for npm,
     the SHA-pinned actions and the Terraform provider, with a 3-day cooldown.
 16. ✅ **Make `pnpm check` work locally without settings.** `pnpm check` runs the check-only
