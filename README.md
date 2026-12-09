@@ -373,7 +373,50 @@ Two steps stay with the operator:
   ```
 
 - **After creating or recovering the stack.** The bucket is empty and `/about` returns 403 or 404,
-  so a normal run stops at the 2xx check. Dispatch the first publication:
+  so a normal run stops at the 2xx check.
+
+  If the recovery replaced the site bucket or the distribution, the pipeline roles still name the old
+  ones. Do these three steps before dispatching.
+
+  1. **Re-point the toolkit.** Run the [toolkit update](infra/bootstrap/README.md#update-the-toolkit)
+     with the new physical names as overrides. Drop whichever of the two didn't change. Then review
+     and execute the change set as that section describes.
+
+     ```sh
+     out() { aws cloudformation describe-stacks --stack-name PortfolioStack --profile admin --output text \
+       --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue"; }
+     aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$TMPDIR/toolkit.json" \
+       --capabilities CAPABILITY_NAMED_IAM --no-execute-changeset --profile admin --region us-east-1 \
+       --parameter-overrides SiteBucketName="$(out SiteBucketName)" DistributionId="$(out DistributionId)"
+     ```
+
+  2. **Read both role policies back.** Both must name only the new bucket, and `gh-frontend` only
+     the new distribution:
+
+     ```sh
+     for role in gh-frontend gh-infra-plan; do
+       name=$(aws iam list-role-policies --role-name "portfolio-portfolio-$role" --profile admin --query 'PolicyNames[0]' --output text)
+       aws iam get-role-policy --role-name "portfolio-portfolio-$role" --policy-name "$name" --profile admin \
+         --query PolicyDocument --output json | sed -E 's/[0-9]{12}/<account>/g'
+     done
+     ```
+
+     The loop runs `aws iam get-role-policy --role-name portfolio-portfolio-gh-frontend` and
+     `aws iam get-role-policy --role-name portfolio-portfolio-gh-infra-plan`.
+
+  3. **Confirm the name reaches the new distribution.** The site's Route 53 alias record is what
+     `iwamototech.ca` resolves through, so its target must equal the new distribution's domain.
+     Response headers such as `via` only show that some CloudFront distribution answered, not which
+     one.
+
+     ```sh
+     aws cloudfront get-distribution --id "$(out DistributionId)" --profile admin \
+       --query Distribution.DomainName --output text
+     aws route53 list-resource-record-sets --hosted-zone-id "$HOSTED_ZONE_ID" --profile admin --output text \
+       --query "ResourceRecordSets[?Name=='iwamototech.ca.' && Type=='A'].AliasTarget.DNSName"   # same, plus a trailing dot
+     ```
+
+  Then dispatch the first publication:
 
   ```sh
   gh workflow run cd-frontend.yml --ref main -f first-publication=true

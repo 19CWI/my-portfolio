@@ -648,4 +648,30 @@ test('the README documents frontend CD and its two operator steps', () => {
   );
   // Since G1 the stack no longer uploads the site.
   assert.doesNotMatch(readme, /site directories already zipped|Lambda and site assets/);
+
+  // R-01: a recovery that replaced the bucket or distribution re-points the toolkit, reads both
+  // role policies back and confirms DNS reaches the new distribution, all before the dispatch.
+  const dispatch = section.indexOf(
+    'gh workflow run cd-frontend.yml --ref main -f first-publication',
+  );
+  const steps = [
+    '--parameter-overrides SiteBucketName=',
+    'DistributionId=',
+    'aws iam get-role-policy --role-name portfolio-portfolio-gh-frontend',
+    'aws iam get-role-policy --role-name portfolio-portfolio-gh-infra-plan',
+    "sed -E 's/[0-9]{12}/<account>/g'",
+    'aws cloudfront get-distribution --id',
+    'aws route53 list-resource-record-sets --hosted-zone-id "$HOSTED_ZONE_ID"',
+  ].map((needle) => [needle, section.indexOf(needle)]);
+  for (const [needle, index] of steps) {
+    assert.ok(index >= 0 && index < dispatch, 'before the dispatch: ' + needle);
+  }
+  const bootstrap = read('infra/bootstrap/README.md');
+  const replacing = bootstrap.match(
+    /^### Replacing a CloudFront or ACM resource\r?\n([\s\S]*?)^#/m,
+  )?.[1];
+  assert.match(
+    replacing.replace(/\s+/g, ' '),
+    /replaced site bucket or distribution also needs `SiteBucketName` or `DistributionId` updated before frontend CD can publish/,
+  );
 });
