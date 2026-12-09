@@ -330,3 +330,39 @@ test('the CLI declines Report-Only or a non-2xx response with --require-enforcin
     2,
   );
 });
+
+// F-03: a capture can hold several response blocks (an interim 100 Continue, or a proxy's
+// CONNECT reply); only the final response is the page.
+test('status and CSP come from the final response block of the capture', () => {
+  const csp = policy();
+  const stale = policy({ hashes: [] });
+  const continued = `HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Security-Policy: ${csp}\r\n\r\n`;
+  assert.equal(enforcingCspFromHeaders(continued), csp);
+  assert.equal(cspFromHeaders(continued), csp);
+  const proxied = `HTTP/1.1 200 Connection established\r\ncontent-security-policy: ${stale}\r\n\r\nHTTP/2 200\r\ncontent-security-policy: ${csp}\r\n\r\n`;
+  assert.equal(enforcingCspFromHeaders(proxied), csp);
+  assert.equal(cspFromHeaders(proxied), csp);
+  // An earlier 2xx block can't vouch for a final error, nor an earlier CSP for a final block
+  // without one.
+  assert.throws(
+    () =>
+      enforcingCspFromHeaders(
+        `HTTP/1.1 200 Connection established\r\n\r\nHTTP/2 503\r\ncontent-security-policy: ${csp}\r\n`,
+      ),
+    /2xx.*503/,
+  );
+  assert.throws(
+    () =>
+      enforcingCspFromHeaders(
+        `HTTP/1.1 200 Connection established\r\ncontent-security-policy: ${csp}\r\n\r\nHTTP/2 200\r\n\r\n`,
+      ),
+    /no enforcing/,
+  );
+  // The CLI reads the final block too.
+  const dist = dir({ 'index.html': page(), 'static/index-abc.js': '' });
+  const cli = spawnSync(process.execPath, [CLI, dist, '-', '--require-enforcing'], {
+    encoding: 'utf8',
+    input: continued,
+  });
+  assert.equal(cli.status, 0, cli.stderr);
+});

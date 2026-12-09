@@ -167,10 +167,20 @@ export function cspFromTemplate(template) {
   return values[0];
 }
 
-/** The CSP value from raw response headers (`curl -sI`), either header name. */
+/**
+ * The lines of the final response in a capture. A capture can hold several blocks (an interim
+ * `100 Continue`, a proxy's CONNECT reply), each starting with a status line; only the last is the
+ * page. Text with no status line is one block.
+ */
+function finalResponse(text) {
+  const lines = text.split(/\r?\n/);
+  const starts = lines.flatMap((line, index) => (/^HTTP\/\S+\s+\d{3}\b/.test(line) ? [index] : []));
+  return starts.length === 0 ? lines : lines.slice(starts.at(-1));
+}
+
+/** The CSP value from raw response headers (`curl -sI`), either header name, final block only. */
 export function cspFromHeaders(text) {
-  const values = text
-    .split(/\r?\n/)
+  const values = finalResponse(text)
     .map((line) => /^content-security-policy(?:-report-only)?\s*:(.*)$/i.exec(line))
     .filter(Boolean)
     .map((m) => m[1].trim());
@@ -183,10 +193,10 @@ export function cspFromHeaders(text) {
 /**
  * The enforcing CSP from raw response headers, for the deploy gate: the response must be 2xx and
  * carry exactly one `Content-Security-Policy`. A Report-Only header alone is declined, because it
- * blocks nothing.
+ * blocks nothing. Status and headers come from the final response block.
  */
 export function enforcingCspFromHeaders(text) {
-  const lines = text.split(/\r?\n/);
+  const lines = finalResponse(text);
   const status = lines.find((line) => line.trim() !== '') ?? '';
   if (!/^HTTP\/[\d.]+ 2\d\d(?:\s|$)/.test(status)) {
     throw new Error(`Expected a 2xx response, got "${status.trim()}"`);

@@ -119,6 +119,28 @@ describe('frontend-deploy', () => {
     }
   });
 
+  it('reads status and CSP from the final response block of the capture', (t) => {
+    const dist = site(t);
+    const csp = `default-src 'self'; script-src 'self' ${hash('t()')}; connect-src 'self'`;
+    const interim = `HTTP/1.1 100 Continue\r\n\r\n`;
+    assert.deepEqual(liveCspProblems(dist, interim + COVERING), []);
+    const proxy = `HTTP/1.1 200 Connection established\r\ncontent-security-policy: ${csp}\r\n\r\n`;
+    // The final response is an error: an earlier 2xx block can't vouch for it.
+    const failed = proxy + `HTTP/2 503\r\ncontent-security-policy: ${csp}\r\n\r\n`;
+    const { aws, calls } = stubAws();
+    assert.throws(
+      () => deploySite({ distDir: dist, aws, headers: failed, commit: COMMIT }),
+      /2xx.*503/,
+    );
+    assert.deepEqual(calls, []);
+    // The proxy's CSP is not the page's.
+    assert.throws(() => liveCspProblems(dist, proxy + 'HTTP/2 200\r\n\r\n'), /no enforcing/);
+    // A final enforcing 200 after an interim block deploys.
+    const ok = stubAws();
+    deploySite({ distDir: dist, aws: ok.aws, headers: interim + COVERING, commit: COMMIT });
+    assert.ok(ok.calls.some(isRecord));
+  });
+
   it('refuses to upload when the live CSP does not cover the build', (t) => {
     for (const [dist, headers] of [
       // The inline-script hash is missing.
