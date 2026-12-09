@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -179,7 +179,11 @@ describe('frontend-deploy', () => {
     // newer, which would leave the old shell live under a new release record.
     assert.deepEqual(shell.args.slice(0, 4), ['s3', 'cp', dist, 's3://b/']);
     assert.ok(shell.args.includes('--recursive'));
-    assert.deepEqual(values(shell.args, '--exclude').toSorted(), ['assets/*', 'static/*']);
+    assert.deepEqual(values(shell.args, '--exclude').toSorted(), [
+      '_release/*',
+      'assets/*',
+      'static/*',
+    ]);
     assert.equal(option(shell.args, '--cache-control'), 'public, max-age=0, must-revalidate');
     assert.ok(!shell.args.includes('--delete'));
 
@@ -292,6 +296,71 @@ describe('frontend-deploy', () => {
     assert.ok(rerun.calls.some(({ args }) => args[1] === 'cp' && args[3] === 's3://b/'));
     assert.ok(isRecord(rerun.calls.at(-1)));
     assert.equal(rerun.calls.filter(isRecord).length, 1);
+  });
+
+  it('refuses a build with a symbolic link before any call', (t) => {
+    const outside = tree(t, { 'secret.txt': 'outside the build' });
+    for (const [name, target, type] of [
+      ['linked.txt', join(outside, 'secret.txt'), 'file'],
+      ['linked-dir', outside, process.platform === 'win32' ? 'junction' : 'dir'],
+    ]) {
+      const dist = site(t);
+      try {
+        symlinkSync(target, join(dist, name), type);
+      } catch (error) {
+        t.skip(`can't create a ${type} link here: ${error.code}`);
+        return;
+      }
+      const { aws, calls } = stubAws();
+      assert.throws(
+        () =>
+          deploySite({
+            distDir: dist,
+            stack: 'PortfolioStack',
+            aws,
+            headers: COVERING,
+            commit: COMMIT,
+          }),
+        /not a regular file or directory/,
+        name,
+      );
+      assert.deepEqual(calls, [], name);
+    }
+  });
+
+  it('refuses a build that writes the reserved _release/ prefix', (t) => {
+    const dist = site(t, { '_release/frontend.json': '{}' });
+    const { aws, calls } = stubAws();
+    assert.throws(
+      () =>
+        deploySite({
+          distDir: dist,
+          stack: 'PortfolioStack',
+          aws,
+          headers: COVERING,
+          commit: COMMIT,
+        }),
+      /_release/,
+    );
+    assert.deepEqual(calls, []);
+  });
+
+  it('never follows a link in any recursive upload, and never uploads _release/', (t) => {
+    const dist = site(t);
+    const { aws, calls } = stubAws();
+    deploySite({ distDir: dist, stack: 'PortfolioStack', aws, headers: COVERING, commit: COMMIT });
+    const recursive = calls.filter(
+      ({ args }) => args[0] === 's3' && (args[1] === 'sync' || args.includes('--recursive')),
+    );
+    assert.equal(recursive.length, 3);
+    for (const { args } of recursive)
+      assert.ok(args.includes('--no-follow-symlinks'), args.join(' '));
+    const root = recursive.find(({ args }) => args[3] === 's3://b/');
+    assert.deepEqual(values(root.args, '--exclude').toSorted(), [
+      '_release/*',
+      'assets/*',
+      'static/*',
+    ]);
   });
 
   it('never deletes at the bucket root or under assets/', (t) => {

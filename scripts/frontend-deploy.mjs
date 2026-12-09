@@ -11,7 +11,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { treeDigest } from './build-digest.mjs';
+import { regularFiles, treeDigest } from './build-digest.mjs';
 import { buildScripts, coverageProblems, cspFromHeaders } from './csp-coverage.mjs';
 
 const IMMUTABLE = 'public, max-age=31536000, immutable';
@@ -66,6 +66,14 @@ export function deploySite({ distDir, stack = 'PortfolioStack', aws, headers, co
     );
   }
 
+  // The upload set must be exactly what the digest covers: regular files and directories only,
+  // never a link, and nothing under the reserved _release/ prefix the record lives in.
+  const files = regularFiles(distDir);
+  if (files.some((name) => name.startsWith('_release/'))) {
+    throw new Error('The build writes _release/, which is reserved for the release record.');
+  }
+  const digest = treeDigest(distDir);
+
   const outputs = JSON.parse(
     aws([
       'cloudformation',
@@ -117,7 +125,16 @@ export function deploySite({ distDir, stack = 'PortfolioStack', aws, headers, co
   //    names are content-hashed, so a key that already exists already holds these bytes.
   const staticDir = join(distDir, 'static');
   const staticTarget = `s3://${bucket}/static/`;
-  aws(['s3', 'sync', staticDir, staticTarget, '--cache-control', IMMUTABLE, '--no-progress']);
+  aws([
+    's3',
+    'sync',
+    staticDir,
+    staticTarget,
+    '--no-follow-symlinks',
+    '--cache-control',
+    IMMUTABLE,
+    '--no-progress',
+  ]);
   // 4) The shell and pages, copied unconditionally: `sync` would skip a changed page whose size
   //    matches and whose S3 copy is newer. Never deletes: media under assets/ belongs to assets:sync.
   aws([
@@ -126,10 +143,13 @@ export function deploySite({ distDir, stack = 'PortfolioStack', aws, headers, co
     distDir,
     `s3://${bucket}/`,
     '--recursive',
+    '--no-follow-symlinks',
     '--exclude',
     'static/*',
     '--exclude',
     'assets/*',
+    '--exclude',
+    '_release/*',
     '--cache-control',
     REVALIDATE,
     '--no-progress',
@@ -163,6 +183,7 @@ export function deploySite({ distDir, stack = 'PortfolioStack', aws, headers, co
     staticDir,
     staticTarget,
     '--delete',
+    '--no-follow-symlinks',
     '--cache-control',
     IMMUTABLE,
     '--no-progress',
@@ -170,7 +191,7 @@ export function deploySite({ distDir, stack = 'PortfolioStack', aws, headers, co
   // 7) Last: the release record describes this build only once it is fully live. Everything in it
   //    is public (the commit, the page hashes and origins, the routes).
   const { inlineScriptHashes, scriptOrigins } = buildScripts(distDir);
-  const record = { commit, digest: treeDigest(distDir), inlineScriptHashes, scriptOrigins, routes };
+  const record = { commit, digest, inlineScriptHashes, scriptOrigins, routes };
   aws(
     [
       's3',

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -30,6 +30,23 @@ describe('treeDigest', () => {
     const { 'about/index.html': about, ...rest } = FILES;
     assert.notEqual(base, treeDigest(tree(t, { ...rest, 'about/home.html': about })));
     assert.notEqual(base, treeDigest(tree(t, { ...FILES, 'robots.txt': '' })));
+  });
+
+  it('refuses a link instead of skipping it, so the digest covers what gets uploaded', (t) => {
+    const outside = tree(t, { 'secret.txt': 'x' });
+    for (const [target, type] of [
+      [join(outside, 'secret.txt'), 'file'],
+      [outside, process.platform === 'win32' ? 'junction' : 'dir'],
+    ]) {
+      const root = tree(t, FILES);
+      try {
+        symlinkSync(target, join(root, 'linked'), type);
+      } catch (error) {
+        t.skip(`can't create a ${type} link here: ${error.code}`);
+        return;
+      }
+      assert.throws(() => treeDigest(root), /linked.*not a regular file or directory/, type);
+    }
   });
 
   it('hashes sorted "<relative path>\\0<sha256>\\n" lines with forward slashes', async (t) => {
