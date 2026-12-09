@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -16,6 +17,7 @@ import { describe, it } from 'node:test';
 import { archiveProblems, extractArchive } from './artifact-archive.mjs';
 
 const CLI = fileURLToPath(new URL('./artifact-archive.mjs', import.meta.url));
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 /** One `tar -tvf` line in GNU tar's format. */
 const entry = (mode, name, extra = '') =>
@@ -52,6 +54,12 @@ function scratch(t) {
   return root;
 }
 
+/** A stand-in archive on disk (the stub tar never reads it) and its one-line SHA256SUMS. */
+function archiveFile(root, bytes = 'tar bytes') {
+  const archive = join(root, 'site.tar');
+  writeFileSync(archive, bytes);
+  return { archive, sums: `${sha256(bytes)}  site.tar\n` };
+}
 describe('artifact-archive', () => {
   it('accepts only regular files and directories with relative, ..-free names', () => {
     const { verbose, names } = listing(GOOD);
@@ -85,35 +93,73 @@ describe('artifact-archive', () => {
   it('lists, then extracts into a new empty directory only when every entry passes', (t) => {
     const root = scratch(t);
     const dest = join(root, 'frontend', 'dist');
+    const { archive, sums } = archiveFile(root);
     const { tar, calls } = stubTar(GOOD);
-    extractArchive({ archive: 'site.tar', dest, tar });
+    extractArchive({ archive, dest, tar, sha256sums: sums });
     assert.deepEqual(calls, [
-      ['-tvf', 'site.tar'],
-      ['-tf', 'site.tar'],
-      ['-xf', 'site.tar', '-C', dest],
+      ['-tvf', archive],
+      ['-tf', archive],
+      ['-xf', archive, '-C', dest],
     ]);
     assert.ok(existsSync(dest));
+  });
+
+  // CD-03: the checksum is bound to the exact file that is then listed and extracted.
+  it('refuses, before listing, unless SHA256SUMS is one line naming this archive with its digest', (t) => {
+    const root = scratch(t);
+    const { archive, sums } = archiveFile(root);
+    const digest = sums.split(' ')[0];
+    const other = sha256('other bytes');
+    for (const [manifest, message] of [
+      ['', /exactly one line/],
+      [`${digest}  other.tar\n`, /names other\.tar, not site\.tar/],
+      [`${digest}  site.tar\n${digest}  other.tar\n`, /exactly one line/],
+      [`${other}  site.tar\n`, /does not match/],
+      ['not a checksum line\n', /not a SHA256SUMS line/],
+    ]) {
+      const dest = join(root, 'dist');
+      const { tar, calls } = stubTar(GOOD);
+      assert.throws(
+        () => extractArchive({ archive, dest, tar, sha256sums: manifest }),
+        message,
+        JSON.stringify(manifest),
+      );
+      assert.deepEqual(calls, [], 'nothing is listed or extracted');
+      assert.ok(!existsSync(dest));
+    }
+    // The binary marker and CRLF line endings are accepted.
+    for (const manifest of [`${digest} *site.tar\n`, `${digest}  site.tar\r\n`]) {
+      const dest = join(root, 'ok-' + (manifest.includes('*') ? 'binary' : 'crlf'));
+      extractArchive({ archive, dest, tar: stubTar(GOOD).tar, sha256sums: manifest });
+    }
   });
 
   it('extracts nothing from an archive with a bad entry', (t) => {
     const root = scratch(t);
     const dest = join(root, 'dist');
+    const { archive, sums } = archiveFile(root);
     const { tar, calls } = stubTar([...GOOD, ['lrwxrwxrwx', './evil', ' -> /etc/passwd']]);
-    assert.throws(() => extractArchive({ archive: 'site.tar', dest, tar }), /\.\/evil/);
+    assert.throws(() => extractArchive({ archive, dest, tar, sha256sums: sums }), /\.\/evil/);
     assert.ok(!calls.some((args) => args[0] === '-xf'));
     assert.ok(!existsSync(dest), 'no directory is created for a refused archive');
   });
 
   it('refuses a destination that already holds files', (t) => {
     const root = scratch(t);
-    writeFileSync(join(root, 'stale.html'), 'old');
+    const { archive, sums } = archiveFile(root);
+    const full = join(root, 'full');
+    mkdirSync(full);
+    writeFileSync(join(full, 'stale.html'), 'old');
     const { tar, calls } = stubTar(GOOD);
-    assert.throws(() => extractArchive({ archive: 'site.tar', dest: root, tar }), /not empty/);
+    assert.throws(
+      () => extractArchive({ archive, dest: full, tar, sha256sums: sums }),
+      /not empty/,
+    );
     assert.ok(!calls.some((args) => args[0] === '-xf'));
     // An existing empty directory is fine.
     const empty = join(root, 'empty');
     mkdirSync(empty);
-    extractArchive({ archive: 'site.tar', dest: empty, tar: stubTar(GOOD).tar });
+    extractArchive({ archive, dest: empty, tar: stubTar(GOOD).tar, sha256sums: sums });
   });
 
   // End to end with the platform's own tar (GNU tar on the runner): paths stay relative to the
@@ -125,14 +171,21 @@ describe('artifact-archive', () => {
     (t) => {
       const root = scratch(t);
       const run = (args) => spawnSync('tar', args, { cwd: root, encoding: 'utf8' });
+      const cli = (archive, dest) => {
+        writeFileSync(
+          join(root, 'SHA256SUMS'),
+          `${sha256(readFileSync(join(root, archive)))}  ${archive}\n`,
+        );
+        return spawnSync(process.execPath, [CLI, '--sha256sums', 'SHA256SUMS', archive, dest], {
+          cwd: root,
+          encoding: 'utf8',
+        });
+      };
       mkdirSync(join(root, 'dist', 'about'), { recursive: true });
       writeFileSync(join(root, 'dist', 'index.html'), '<p>home</p>');
       writeFileSync(join(root, 'dist', 'about', 'index.html'), '<p>about</p>');
       assert.equal(run(['-C', 'dist', '-cf', 'site.tar', '.']).status, 0);
-      const ok = spawnSync(process.execPath, [CLI, 'site.tar', 'out'], {
-        cwd: root,
-        encoding: 'utf8',
-      });
+      const ok = cli('site.tar', 'out');
       assert.equal(ok.status, 0, ok.stderr);
       assert.equal(readFileSync(join(root, 'out', 'about', 'index.html'), 'utf8'), '<p>about</p>');
 
@@ -144,18 +197,21 @@ describe('artifact-archive', () => {
       }
       if (!linked) return t.skip('this machine cannot create symbolic links');
       assert.equal(run(['-C', 'dist', '-cf', 'evil.tar', '.']).status, 0);
-      const refused = spawnSync(process.execPath, [CLI, 'evil.tar', 'evil-out'], {
-        cwd: root,
-        encoding: 'utf8',
-      });
+      const refused = cli('evil.tar', 'evil-out');
       assert.equal(refused.status, 1);
       assert.match(refused.stderr, /evil.*not a regular file/);
       assert.ok(!existsSync(join(root, 'evil-out')));
     },
   );
 
-  it('prints usage for anything but an archive and a destination', () => {
-    for (const args of [[], ['site.tar'], ['site.tar', 'out', 'extra']]) {
+  it('prints usage unless given --sha256sums, an archive and a destination', () => {
+    for (const args of [
+      [],
+      ['site.tar', 'out'],
+      ['--sha256sums', 'SHA256SUMS', 'site.tar'],
+      ['--sha256sums', 'SHA256SUMS', 'site.tar', 'out', 'extra'],
+      ['site.tar', 'out', '--sha256sums'],
+    ]) {
       assert.equal(spawnSync(process.execPath, [CLI, ...args]).status, 2, args.join(' '));
     }
   });

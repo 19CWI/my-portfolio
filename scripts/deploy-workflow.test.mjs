@@ -531,12 +531,14 @@ test('CD workflows build without AWS and deploy from main through prod', () => {
         at('in order: ' + needles.join(' | ')),
       );
     };
+    // The archive script checks SHA256SUMS against the exact file it then lists and extracts
+    // (CD-03), so no separate sha256sum -c that could check a different file.
     order(
       'actions/download-artifact@',
-      'sha256sum -c SHA256SUMS',
-      'node scripts/artifact-archive.mjs ',
+      'node scripts/artifact-archive.mjs --sha256sums ',
       'aws-actions/configure-aws-credentials@',
     );
+    assert.doesNotMatch(deploy, /sha256sum -c/, at('one checksum check, in the archive script'));
 
     // OIDC only, to the component's role.
     assert.match(
@@ -602,7 +604,7 @@ test('cd-frontend builds production pages, checks the live CSP, then deploys', (
   );
   assert.match(
     deploy,
-    /node scripts\/artifact-archive\.mjs "\$RUNNER_TEMP\/artifact\/site\.tar" frontend\/dist\r?$/m,
+    /^ {10}node scripts\/artifact-archive\.mjs --sha256sums "\$RUNNER_TEMP\/artifact\/SHA256SUMS" "\$RUNNER_TEMP\/artifact\/site\.tar" frontend\/dist\r?$/m,
   );
 
   // The publisher reads the same capture after AWS is configured.

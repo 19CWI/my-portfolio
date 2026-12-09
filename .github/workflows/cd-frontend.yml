@@ -126,13 +126,12 @@ jobs:
         with:
           name: frontend-site-${{ github.sha }}
           path: ${{ runner.temp }}/artifact
-      # Checksum first, then list every entry before extracting into an empty frontend/dist.
+      # One script checks SHA256SUMS against the exact archive it then lists, entry by entry,
+      # before extracting into an empty frontend/dist.
       - name: Verify and unpack the build
         if: steps.fresh.outputs.superseded == ''
         run: |
-          set -euo pipefail
-          (cd "$RUNNER_TEMP/artifact" && sha256sum -c SHA256SUMS)
-          node scripts/artifact-archive.mjs "$RUNNER_TEMP/artifact/site.tar" frontend/dist
+          node scripts/artifact-archive.mjs --sha256sums "$RUNNER_TEMP/artifact/SHA256SUMS" "$RUNNER_TEMP/artifact/site.tar" frontend/dist
       # Credential-free: the live headers policy must enforce a CSP that covers this build.
       - name: Check that the live CSP covers this build
         if: steps.fresh.outputs.superseded == ''
