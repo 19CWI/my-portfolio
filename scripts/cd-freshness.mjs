@@ -11,6 +11,11 @@
 // `gh api` (GH_TOKEN, GITHUB_REPOSITORY) for a cd-<component> run, of any status, on the
 // superseding commit or a later one on main. With none, it exits 1 and says to dispatch one.
 //
+// Push runs live on main's first-parent line, so detection and successors both follow it: a merge
+// commit supersedes (path-limited against its first parent), never the topic commits it brings
+// in, and an earlier main-side commit's run is no successor. The current run (GITHUB_RUN_ID) never
+// counts as its own successor.
+//
 // Any git or gh failure exits 1: it never deploys or skips on an unknown answer.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
@@ -71,7 +76,8 @@ export const COMPONENT_PATHS = {
 class NotOnMainError extends Error {}
 
 /**
- * The newest commit on origin/main after `sha` that touches the component's paths, or null.
+ * The newest commit on origin/main's first-parent line after `sha` that touches the component's
+ * paths, or null.
  * Throws when `sha` isn't an ancestor of origin/main: nothing to deploy, so never an answer.
  */
 export function supersededBy({ sha, component, git }) {
@@ -87,7 +93,16 @@ export function supersededBy({ sha, component, git }) {
     }
     throw error;
   }
-  const newest = git(['log', '--format=%H', `${sha}..origin/main`, '--', ...paths])
+  // Push runs live on main's first-parent line, so only its commits (a merge diffed against its
+  // first parent) can supersede; a merged topic branch's own commits never had runs.
+  const newest = git([
+    'log',
+    '--first-parent',
+    '--format=%H',
+    `${sha}..origin/main`,
+    '--',
+    ...paths,
+  ])
     .split('\n')
     .map((line) => line.trim())
     .find(Boolean);
@@ -95,13 +110,14 @@ export function supersededBy({ sha, component, git }) {
 }
 
 /**
- * The head SHA of a cd-<component> run for `superseding` or any later commit on origin/main, or
- * null. Any run status counts: a cancelled or failed successor still has its own re-run.
+ * A cd-<component> run (`{ id, sha }`) for `superseding` or a later commit on origin/main's
+ * first-parent line, other than the current run, or null. Any run status counts: a cancelled or
+ * failed successor still has its own re-run.
  */
-export function successorRun({ superseding, component, git, gh, repository }) {
+export function successorRun({ superseding, component, git, gh, repository, currentRunId }) {
   const candidates = new Set([
     superseding,
-    ...git(['rev-list', `${superseding}..origin/main`])
+    ...git(['rev-list', '--first-parent', `${superseding}..origin/main`])
       .split('\n')
       .map((line) => line.trim())
       .filter(Boolean),
@@ -110,11 +126,12 @@ export function successorRun({ superseding, component, git, gh, repository }) {
     'api',
     `repos/${repository}/actions/workflows/cd-${component}.yml/runs?branch=main&per_page=100`,
     '--jq',
-    '.workflow_runs[].head_sha',
+    '.workflow_runs[] | "\\(.id) \\(.head_sha)"',
   ])
     .split('\n')
-    .map((line) => line.trim());
-  return runs.find((sha) => candidates.has(sha)) ?? null;
+    .map((line) => line.trim().split(/\s+/))
+    .map(([id, sha]) => ({ id, sha }));
+  return runs.find(({ id, sha }) => id !== currentRunId && candidates.has(sha)) ?? null;
 }
 
 const runGit = (gitArgs) =>
@@ -165,8 +182,8 @@ export function main({ args, env, git, gh, log, error }) {
     if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, message + '\n');
   };
   // A skip is green only if a successor run exists (see the header).
-  if (!env.GITHUB_REPOSITORY) {
-    error('GITHUB_REPOSITORY is not set, so no successor run can be found.');
+  if (!env.GITHUB_REPOSITORY || !env.GITHUB_RUN_ID) {
+    error('GITHUB_REPOSITORY or GITHUB_RUN_ID is not set, so no successor run can be found.');
     return 1;
   }
   let successor;
@@ -177,6 +194,7 @@ export function main({ args, env, git, gh, log, error }) {
       git,
       gh,
       repository: env.GITHUB_REPOSITORY,
+      currentRunId: env.GITHUB_RUN_ID,
     });
   } catch (caught) {
     error('gh failed, so the successor run is unknown: ' + caught.message.split('\n')[0]);
@@ -189,7 +207,7 @@ export function main({ args, env, git, gh, log, error }) {
     return 1;
   }
   appendFileSync(env.GITHUB_OUTPUT, `superseded=${newer}\n`);
-  const message = `Superseded by \`${newer}\`: its own cd-${component} run deploys it; re-run that run if it was cancelled or failed.`;
+  const message = `Superseded by \`${newer}\`: cd-${component} run ${successor.id} on \`${successor.sha}\` deploys it; re-run that run if it was cancelled or failed.`;
   log(message);
   summarize(message);
   return 0;

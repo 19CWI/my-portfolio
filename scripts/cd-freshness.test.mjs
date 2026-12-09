@@ -77,7 +77,7 @@ function repos(t) {
     run(author, 'checkout', '-q', 'main');
     return sha;
   };
-  return { base, commit, git, rewrite, sideCommit, runner, root };
+  return { base, commit, git, rewrite, sideCommit, runner, root, author };
 }
 
 function cli(cwd, args, root) {
@@ -102,12 +102,23 @@ const failing = () => {
   throw new Error('git failed');
 };
 
-/** A stub `gh` that lists runs with these head SHAs and records every call. */
-function ghRuns(shas) {
+/** The run ID the direct helper presents as the current run's. */
+const CURRENT_RUN = '9000';
+
+/**
+ * A stub `gh` that lists runs as `<id> <head_sha>` lines and records every call. A run is a SHA
+ * (given the ID 100 + its index) or an `[id, sha]` pair.
+ */
+function ghRuns(runs) {
   const calls = [];
   const gh = (args) => {
     calls.push(args);
-    return shas.map((sha) => sha + '\n').join('');
+    return runs
+      .map((runItem, index) =>
+        Array.isArray(runItem) ? runItem.join(' ') : `${100 + index} ${runItem}`,
+      )
+      .map((line) => line + '\n')
+      .join('');
   };
   return { gh, calls };
 }
@@ -125,6 +136,7 @@ function direct(cwd, root, sha, gh, { component = 'frontend', refuse = false, en
       GITHUB_OUTPUT: output,
       GITHUB_STEP_SUMMARY: summary,
       GITHUB_REPOSITORY: 'owner/repo',
+      GITHUB_RUN_ID: CURRENT_RUN,
       ...env,
     },
     git: (args) => run(cwd, ...args),
@@ -140,6 +152,25 @@ function direct(cwd, root, sha, gh, { component = 'frontend', refuse = false, en
   };
 }
 
+// CD-02: push runs live on main's first-parent line, and a merge brings in topic commits that
+// never had runs. Main gains its own commit D while a topic branch changes the frontend; merging
+// the topic makes the merge commit M the superseding commit, so D's run (before M) doesn't count.
+function divergentMerge(t) {
+  const fixture = repos(t);
+  const { author } = fixture;
+  run(author, 'checkout', '-q', '-b', 'topic');
+  mkdirSync(join(author, 'frontend', 'src'), { recursive: true });
+  writeFileSync(join(author, 'frontend', 'src', 'topic.ts'), 'topic');
+  run(author, 'add', '-A');
+  run(author, 'commit', '-q', '-m', 'topic frontend change');
+  const topic = run(author, 'rev-parse', 'HEAD');
+  run(author, 'checkout', '-q', 'main');
+  const mainSide = fixture.commit('docs/main-side.md');
+  run(author, 'merge', '-q', '--no-ff', '-m', 'merge topic', 'topic');
+  run(author, 'push', '-q', 'origin', 'main');
+  const merge = run(author, 'rev-parse', 'HEAD');
+  return { ...fixture, topic, mainSide, merge };
+}
 describe('cd-freshness', () => {
   it('lists the shared build inputs and each component’s paths', () => {
     assert.deepEqual(SHARED_PATHS, [
@@ -238,7 +269,7 @@ describe('cd-freshness', () => {
     assert.equal(stale.output, `superseded=${newer}\n`);
     assert.equal(
       stale.summary.trim(),
-      `Superseded by \`${newer}\`: its own cd-frontend run deploys it; re-run that run if it was cancelled or failed.`,
+      `Superseded by \`${newer}\`: cd-frontend run 100 on \`${newer}\` deploys it; re-run that run if it was cancelled or failed.`,
     );
     const refused = cli(runner, ['--refuse', base, 'frontend'], root);
     assert.equal(refused.status, 1);
@@ -331,17 +362,21 @@ describe('cd-freshness', () => {
     'api',
     'repos/owner/repo/actions/workflows/cd-frontend.yml/runs?branch=main&per_page=100',
     '--jq',
-    '.workflow_runs[].head_sha',
+    '.workflow_runs[] | "\\(.id) \\(.head_sha)"',
   ];
 
-  it('skips when a run exists for the superseding commit', (t) => {
+  it('skips when a run exists for the superseding commit, naming that run', (t) => {
     const { base, commit, runner, root } = repos(t);
     const newer = commit('frontend/src/b.ts');
-    const { gh, calls } = ghRuns([newer, base]);
+    const { gh, calls } = ghRuns([
+      ['555', newer],
+      ['554', base],
+    ]);
     const result = direct(runner, root, base, gh);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.output, `superseded=${newer}\n`);
     assert.deepEqual(calls, [RUNS_QUERY]);
+    assert.match(result.summary, new RegExp(`run 555 on \`${newer}\``));
   });
 
   it('skips when a run exists only for a later commit on main', (t) => {
@@ -380,7 +415,40 @@ describe('cd-freshness', () => {
     const unknown = direct(runner, root, base, gh, { env: { GITHUB_REPOSITORY: '' } });
     assert.equal(unknown.status, 1);
     assert.match(unknown.stderr, /GITHUB_REPOSITORY/);
+    const noRunId = direct(runner, root, base, gh, { env: { GITHUB_RUN_ID: '' } });
+    assert.equal(noRunId.status, 1);
+    assert.match(noRunId.stderr, /GITHUB_RUN_ID/);
     assert.deepEqual(calls, []);
+  });
+
+  it('follows the first-parent line: the merge supersedes, not the topic commit', (t) => {
+    const { base, topic, mainSide, merge, git, runner, root } = divergentMerge(t);
+    // Path limiting applies to the merge's first-parent diff.
+    assert.equal(supersededBy({ sha: base, component: 'frontend', git }), merge);
+    assert.equal(supersededBy({ sha: base, component: 'infra', git }), merge);
+    assert.equal(supersededBy({ sha: mainSide, component: 'frontend', git }), merge);
+    // A run on the earlier main-side commit is no successor, nor is the topic commit.
+    for (const runs of [[mainSide], [topic], [mainSide, topic]]) {
+      const result = direct(runner, root, base, ghRuns(runs).gh);
+      assert.equal(result.status, 1, runs.join(','));
+      assert.match(result.stderr, new RegExp(`Superseded by \`${merge}\`, but no cd-frontend run`));
+      assert.equal(result.output, '');
+    }
+    const refused = direct(runner, root, base, ghRuns([]).gh, { refuse: true });
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, new RegExp(`Superseded by \`${merge}\``));
+  });
+
+  it('credits a run on the merge commit, but never the current run', (t) => {
+    const { base, merge, runner, root } = divergentMerge(t);
+    const credited = direct(runner, root, base, ghRuns([['777', merge]]).gh);
+    assert.equal(credited.status, 0, credited.stderr);
+    assert.equal(credited.output, `superseded=${merge}\n`);
+    assert.match(credited.summary, new RegExp(`run 777 on \`${merge}\``));
+    // A re-run of this very run on the newer commit can't vouch for itself.
+    const self = direct(runner, root, base, ghRuns([[CURRENT_RUN, merge]]).gh);
+    assert.equal(self.status, 1);
+    assert.equal(self.output, '');
   });
 
   it('never asks gh when not superseded, or with --refuse', (t) => {
