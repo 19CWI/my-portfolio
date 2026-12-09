@@ -20,7 +20,6 @@ import {
 } from 'aws-cdk-lib/aws-cloudfront';
 import { S3BucketOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
 import { BlockPublicAccess, Bucket, BucketEncryption, ObjectOwnership } from 'aws-cdk-lib/aws-s3';
-import { BucketDeployment, CacheControl, Source } from 'aws-cdk-lib/aws-s3-deployment';
 import { CfnWebACL } from 'aws-cdk-lib/aws-wafv2';
 import { Construct } from 'constructs';
 import type { AccessLogsConfig, CspConfig } from '../config';
@@ -153,6 +152,9 @@ function contactWebAcl(scope: Construct, name: string) {
  *                   /<route>/index.html, /sitemap.xml (prerendered pages, no-cache)
  *                   /static/*   (hashed Vite bundles, immutable)
  *                   /assets/*   (media synced by `pnpm assets:sync`, never touched by deploys)
+ * - the frontend pipeline uploads the site files (scripts/frontend-deploy.mjs); the stack creates
+ *   none. The viewer function's routes and the CSP still come from the build at synth
+ *   (`siteDistPath`), so a build that adds a route or an inline script needs an infra release.
  */
 export class StaticSite extends Construct {
   readonly bucket: Bucket;
@@ -273,27 +275,5 @@ export class StaticSite extends Construct {
       distribution: this.distribution,
       retentionDays: props.accessLogs.retentionDays,
     });
-
-    // 1) Hashed bundles: cache forever; prune only within /static/ to drop old builds.
-    const staticDeployment = new BucketDeployment(this, 'DeployStatic', {
-      sources: [Source.asset(join(props.siteDistPath, 'static'))],
-      destinationBucket: this.bucket,
-      destinationKeyPrefix: 'static/',
-      prune: true,
-      cacheControl: [CacheControl.fromString('public, max-age=31536000, immutable')],
-    });
-
-    // 2) Site shell and prerendered pages (index.html, <route>/index.html, favicon, robots,
-    //    sitemap): always revalidate. Never prunes, so /assets/*
-    //    media is untouched. Runs after (1) so index.html never references missing bundles.
-    const shellDeployment = new BucketDeployment(this, 'DeployShell', {
-      sources: [Source.asset(props.siteDistPath, { exclude: ['static', 'static/**'] })],
-      destinationBucket: this.bucket,
-      prune: false,
-      cacheControl: [CacheControl.fromString('public, max-age=0, must-revalidate')],
-      distribution: this.distribution,
-      distributionPaths: ['/*'],
-    });
-    shellDeployment.node.addDependency(staticDeployment);
   }
 }

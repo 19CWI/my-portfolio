@@ -69,6 +69,8 @@ const executeRole = 'portfolio-${Qualifier}-execute-${AWS::Region}';
 const roleArn = (name) => arn('iam', 'role/' + name, '');
 const stackArn = arn('cloudformation', 'stack/${AppStackName}/*');
 const site = (suffix = '') => arn('s3', '${SiteBucketPattern}' + suffix, '', '');
+// The site bucket's exact physical name, for the GitHub roles only (L-01).
+const siteBucket = (suffix = '') => arn('s3', '${SiteBucketName}' + suffix, '', '');
 const messages = arn('s3', '${MessagesBucketPattern}/messages/*', '', '');
 const distribution = arn('cloudfront', 'distribution/${DistributionId}', '');
 const spaRewrite = arn('cloudfront', 'function/${AppStackName}-spa-rewrite', '');
@@ -91,7 +93,7 @@ const readStack = allow(
   ],
   stackArn,
 );
-// Buckets this account owns. SiteBucketPattern is a prefix wildcard, so pipeline site grants use it too.
+// Buckets this account owns. The pipeline site grants carry it too, with the exact bucket name.
 const ownAccount = { StringEquals: { 'aws:ResourceAccount': ref('AWS::AccountId') } };
 const assetAccount = ownAccount;
 const assetRead = [
@@ -134,11 +136,16 @@ const execution = [
 // Only gh-backend may read the contact function configuration: its Environment holds the addresses.
 const describeStack = allow('cloudformation:DescribeStacks', stackArn);
 const githubFrontend = [
-  allow('s3:ListBucket', site(), ownAccount),
-  allow('s3:PutObject', site('/*'), ownAccount),
-  allow('s3:DeleteObject', site('/static/*'), ownAccount),
-  // A Deny stays as broad as possible, so the media deny has no account condition.
-  { Effect: 'Deny', Action: ['s3:PutObject*', 's3:DeleteObject*'], Resource: site('/assets/*') },
+  allow('s3:ListBucket', siteBucket(), ownAccount),
+  allow('s3:PutObject', siteBucket('/*'), ownAccount),
+  allow('s3:DeleteObject', siteBucket('/static/*'), ownAccount),
+  // A Deny stays as broad as possible, so the media deny has no account condition. It names the
+  // exact bucket too, so it holds even if SiteBucketPattern doesn't match SiteBucketName.
+  {
+    Effect: 'Deny',
+    Action: ['s3:PutObject*', 's3:DeleteObject*'],
+    Resource: [site('/assets/*'), siteBucket('/assets/*')],
+  },
   allow(['cloudfront:CreateInvalidation', 'cloudfront:GetInvalidation'], distribution),
   allow(['cloudfront:GetFunction', 'cloudfront:DescribeFunction'], spaRewrite),
   describeStack,
@@ -165,7 +172,7 @@ const githubInfraPlan = [
   allow(['cloudformation:DescribeStacks', 'cloudformation:DescribeStackResource'], stackArn),
   allow('lambda:GetAlias', contactFunction),
   allow('cloudfront:GetFunction', spaRewrite),
-  allow('s3:GetObject', site('/_release/*'), ownAccount),
+  allow('s3:GetObject', siteBucket('/_release/*'), ownAccount),
 ];
 const githubInfraExecute = [allow('sts:AssumeRole', roleArn(executeRole))];
 // The S3 backend: plan runs with -lock=false; apply also writes the state and its .tflock object.
@@ -311,6 +318,12 @@ export const toolkit = {
       'unused',
     ),
     GitHubRepository: stringParameter('[A-Za-z0-9-]+/[A-Za-z0-9._-]+|unused', 'unused'),
+    // The site bucket's physical name: the GitHub roles' only site grant (L-01). No wildcard, and
+    // only a stack site bucket's generated name; GitHubDeployInputs rejects the default.
+    SiteBucketName: {
+      ...stringParameter('[a-z0-9][a-z0-9-]*-sitesitebucket[a-z0-9-]*[a-z0-9]|unused', 'unused'),
+      MaxLength: 63,
+    },
     CreateGitHubOidcProvider: {
       Type: 'String',
       AllowedValues: ['true', 'false'],
@@ -349,6 +362,11 @@ export const toolkit = {
         {
           Assert: { 'Fn::Not': [{ 'Fn::Equals': [ref('GitHubRepository'), 'unused'] }] },
           AssertDescription: 'Set GitHubRepository to owner/repo when GitHubSubjectPrefix is set.',
+        },
+        {
+          Assert: { 'Fn::Not': [{ 'Fn::Equals': [ref('SiteBucketName'), 'unused'] }] },
+          AssertDescription:
+            "Set SiteBucketName to the site bucket's physical name when GitHubSubjectPrefix is set.",
         },
       ],
     },

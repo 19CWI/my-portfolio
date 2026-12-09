@@ -15,6 +15,8 @@ const resources = toolkit.Resources;
 const statements = (role) =>
   resources[role].Properties.Policies.flatMap((policy) => policy.PolicyDocument.Statement);
 const actions = (role) => statements(role).flatMap((statement) => statement.Action);
+/** A role's inline statements as one policy document. */
+const roleDocument = (role) => ({ Version: '2012-10-17', Statement: statements(role) });
 const siteEdgeStatements = () =>
   resources.SiteEdgeProvisioningPolicy?.Properties.PolicyDocument.Statement ?? [];
 const principal = (role) =>
@@ -965,6 +967,8 @@ const validationValues = {
   Qualifier: 'portval',
   AppStackName: 'PortfolioSecurityValidationStack',
   SiteBucketPattern: 'portfoliosecurityvalidationstack-sitesitebucket7ca177d5-abcdefghijkl',
+  // CloudFormation shortens generated bucket names to S3's 63 characters.
+  SiteBucketName: 'portfoliosecurityvalidationsta-sitesitebucket7ca177d5-abcdefgh',
   MessagesBucketPattern:
     'portfoliosecurityvalidationstack-contactmessagesbucketa5e125be-abcdefghijkl',
   LogsBucketPattern: 'portfoliosecurityvalidationstack-sitelogsbucket3c1a7f2e-abcdefghijkl',
@@ -1186,6 +1190,16 @@ function allows(document, action, arn) {
   );
 }
 
+/** Whether the resolved policy explicitly denies `action` on `arn` (Deny actions may be globs). */
+function denies(document, action, arn) {
+  const matches = (pattern) => globMatches(pattern, arn);
+  const named = (pattern) => globMatches(pattern, action);
+  return document.Statement.some(
+    ({ Effect, Action, Resource }) =>
+      Effect === 'Deny' && [Action].flat().some(named) && [Resource].flat().some(matches),
+  );
+}
+
 test('delivery reads, changes and tags reach only the stack delivery, not another one', () => {
   const document = JSON.parse(
     resolveWith(siteEdgePolicy?.Properties.PolicyDocument ?? {}, validationValues),
@@ -1229,6 +1243,8 @@ const partition = 'arn:${AWS::Partition}:';
 const stackSub =
   partition + 'cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AppStackName}/*';
 const siteSub = (suffix = '') => partition + 's3:::${SiteBucketPattern}' + suffix;
+// L-01: the pipeline roles name the site bucket's exact physical name.
+const siteBucketSub = (suffix = '') => partition + 's3:::${SiteBucketName}' + suffix;
 const spaRewriteSub =
   partition + 'cloudfront::${AWS::AccountId}:function/${AppStackName}-spa-rewrite';
 const distributionSub = partition + 'cloudfront::${AWS::AccountId}:distribution/${DistributionId}';
@@ -1268,6 +1284,7 @@ const pipelineRoles = [...Object.keys(githubRoles), 'PrepareRole', 'ExecuteRole'
 const githubValues = {
   GitHubSubjectPrefix: 'repo:19CWI@70977642/my-portfolio@1478693279',
   GitHubRepository: '19CWI/my-portfolio',
+  SiteBucketName: 'portfoliostack-sitesitebucket7ca177d5-abcdefghijkl',
 };
 // SiteBucketPattern is a prefix wildcard, so pipeline site grants also require this account's bucket.
 const siteAccount = { StringEquals: { 'aws:ResourceAccount': { Ref: 'AWS::AccountId' } } };
@@ -1386,12 +1403,14 @@ test('the frontend role cannot write or delete media', () => {
     `cloudfront:DescribeFunction ${spaRewriteSub}`,
     `cloudfront:GetFunction ${spaRewriteSub}`,
     `cloudfront:GetInvalidation ${distributionSub}`,
-    `s3:DeleteObject ${siteSub('/static/*')}`,
-    `s3:ListBucket ${siteSub()}`,
-    `s3:PutObject ${siteSub('/*')}`,
+    `s3:DeleteObject ${siteBucketSub('/static/*')}`,
+    `s3:ListBucket ${siteBucketSub()}`,
+    `s3:PutObject ${siteBucketSub('/*')}`,
   ]);
   assert.deepEqual(pairs('GitHubFrontendRole', 'Deny'), [
+    `s3:DeleteObject* ${siteBucketSub('/assets/*')}`,
     `s3:DeleteObject* ${siteSub('/assets/*')}`,
+    `s3:PutObject* ${siteBucketSub('/assets/*')}`,
     `s3:PutObject* ${siteSub('/assets/*')}`,
   ]);
   assert.ok(!actions('GitHubFrontendRole').some((action) => action === 's3:*' || action === '*'));
@@ -1399,7 +1418,7 @@ test('the frontend role cannot write or delete media', () => {
 
 /** Whether a statement names the site bucket or its objects. */
 const onSite = ({ Resource }) =>
-  [Resource].flat().some((value) => resourceText(value).includes('${SiteBucketPattern}'));
+  [Resource].flat().some((value) => /\$\{SiteBucket(?:Pattern|Name)\}/.test(resourceText(value)));
 
 test('pipeline site-bucket grants reach only buckets this account owns', () => {
   for (const name of ['GitHubFrontendRole', 'GitHubInfraPlanRole']) {
@@ -1422,6 +1441,105 @@ test('pipeline site-bucket grants reach only buckets this account owns', () => {
   );
   assert.equal(otherDenies.length, 0);
   assert.ok(!Object.hasOwn(mediaDeny, 'Condition'));
+});
+
+test('SiteBucketName accepts only an exact site bucket name or unused', () => {
+  const parameter = toolkit.Parameters.SiteBucketName;
+  assert.equal(parameter.Type, 'String');
+  assert.equal(parameter.Default, 'unused');
+  assert.equal(parameter.MaxLength, 63);
+  const pattern = new RegExp(`^(?:${parameter.AllowedPattern})$`);
+  const fits = (value) => pattern.test(value) && value.length <= parameter.MaxLength;
+  const longest = 'portfoliostack-sitesitebucket7ca177d5-' + 'a'.repeat(63 - 38);
+  assert.equal(longest.length, 63);
+  for (const value of [
+    'unused',
+    githubValues.SiteBucketName,
+    validationValues.SiteBucketName,
+    longest,
+  ]) {
+    assert.ok(fits(value), value);
+  }
+  for (const value of [
+    '',
+    '*',
+    '?',
+    'portfoliostack-sitesitebucket*',
+    'portfoliostack-sitesitebucket7ca177d5-*',
+    'portfoliostack-sitesitebucket7ca177d5-abc?',
+    'PortfolioStack-SiteSiteBucket7CA177D5-ABC',
+    'portfoliostack-sitesitebucket7ca177d5-abc-',
+    'portfoliostack-contactmessagesbucketa5e125be-abcdefghijkl',
+    'cdk-portfolio-assets-123456789012-us-east-1',
+    'portfolio-portfolio-tfstate-123456789012-us-east-1',
+    'portfoliostack-sitesitebucket7ca177d5-' + 'a'.repeat(30),
+  ]) {
+    assert.ok(!fits(value), JSON.stringify(value));
+  }
+});
+
+test('the frontend roles reach only the exact site bucket, never another pattern match', () => {
+  const values = {
+    ...validationValues,
+    SiteBucketPattern: 'portfoliostack-sitesitebucket*',
+    SiteBucketName: githubValues.SiteBucketName,
+  };
+  const exact = 'arn:aws:s3:::' + githubValues.SiteBucketName;
+  const other = 'arn:aws:s3:::portfoliostack-sitesitebucket7ca177d5-otherbucket1';
+  for (const name of ['GitHubFrontendRole', 'GitHubInfraPlanRole']) {
+    const grants = statements(name).filter(
+      (statement) => statement.Effect === 'Allow' && onSite(statement),
+    );
+    assert.ok(grants.length > 0, name);
+    for (const { Resource } of grants) {
+      for (const value of [Resource].flat()) {
+        assert.ok(resourceText(value).includes('${SiteBucketName}'), name);
+        assert.doesNotMatch(resourceText(value), /SiteBucketPattern/, name);
+      }
+    }
+  }
+  const frontend = JSON.parse(resolveWith(roleDocument('GitHubFrontendRole'), values));
+  const plan = JSON.parse(resolveWith(roleDocument('GitHubInfraPlanRole'), values));
+  assert.ok(allows(frontend, 's3:ListBucket', exact));
+  assert.ok(allows(frontend, 's3:PutObject', exact + '/index.html'));
+  assert.ok(allows(frontend, 's3:DeleteObject', exact + '/static/app.js'));
+  assert.ok(allows(plan, 's3:GetObject', exact + '/_release/frontend.json'));
+  // A second bucket that matches SiteBucketPattern isn't covered.
+  assert.ok(globMatches(values.SiteBucketPattern, other.slice('arn:aws:s3:::'.length)));
+  assert.ok(!allows(frontend, 's3:ListBucket', other));
+  assert.ok(!allows(frontend, 's3:PutObject', other + '/index.html'));
+  assert.ok(!allows(frontend, 's3:DeleteObject', other + '/static/app.js'));
+  assert.ok(!allows(plan, 's3:GetObject', other + '/_release/frontend.json'));
+  // The media deny covers the broader pattern and the exact bucket, unconditioned.
+  const [deny] = frontend.Statement.filter(({ Effect }) => Effect === 'Deny');
+  assert.deepEqual(deny.Resource, [
+    'arn:aws:s3:::portfoliostack-sitesitebucket*/assets/*',
+    exact + '/assets/*',
+  ]);
+  assert.ok(!Object.hasOwn(deny, 'Condition'));
+  // Every other role keeps the pattern.
+  for (const name of ['WorkloadBoundary', 'CloudFormationExecutionRole', 'PrepareRole']) {
+    assert.doesNotMatch(JSON.stringify(resources[name]), /SiteBucketName/, name);
+  }
+});
+
+test('the frontend media deny holds on the exact bucket even when the pattern misses it', () => {
+  // A SiteBucketName that SiteBucketPattern doesn't match: the Allow reaches it, so must the Deny.
+  const values = {
+    ...validationValues,
+    SiteBucketPattern: 'portfoliostack-sitesitebucket*',
+    SiteBucketName: 'otherstack-sitesitebucket0123abcd-abcdefghijkl',
+  };
+  const exact = 'arn:aws:s3:::' + values.SiteBucketName;
+  assert.ok(!globMatches(values.SiteBucketPattern, values.SiteBucketName));
+  const frontend = JSON.parse(resolveWith(roleDocument('GitHubFrontendRole'), values));
+  assert.ok(allows(frontend, 's3:PutObject', exact + '/assets/photo.jpg'));
+  for (const action of ['s3:PutObject', 's3:DeleteObject']) {
+    assert.ok(denies(frontend, action, exact + '/assets/photo.jpg'), action);
+    assert.ok(denies(frontend, action, exact + '/assets/nested/clip.mp4'), action);
+    assert.ok(!denies(frontend, action, exact + '/index.html'), action);
+    assert.ok(!denies(frontend, action, exact + '/static/app.js'), action);
+  }
 });
 
 test('the backend role reaches only the contact function and its versions', () => {
@@ -1464,7 +1582,7 @@ test('the infra plan role has exactly its allowlist', () => {
       `cloudformation:DescribeStackResource ${stackSub}`,
       ...contactSubs.map((value) => `lambda:GetAlias ${value}`),
       `cloudfront:GetFunction ${spaRewriteSub}`,
-      `s3:GetObject ${siteSub('/_release/*')}`,
+      `s3:GetObject ${siteBucketSub('/_release/*')}`,
     ].toSorted(),
   );
   // Only the site-bucket read carries a condition: the bucket must be this account's.
@@ -1557,11 +1675,20 @@ test('GitHubRepository is required when GitHubSubjectPrefix is set', () => {
   assert.ok(rule, 'GitHubDeployInputs rule is required');
   assert.deepEqual(
     rule.Assertions.map(({ AssertDescription }) => AssertDescription),
-    ['Set GitHubRepository to owner/repo when GitHubSubjectPrefix is set.'],
+    [
+      'Set GitHubRepository to owner/repo when GitHubSubjectPrefix is set.',
+      "Set SiteBucketName to the site bucket's physical name when GitHubSubjectPrefix is set.",
+    ],
   );
-  const unset = { GitHubSubjectPrefix: 'unused', GitHubRepository: 'unused' };
+  const unset = {
+    GitHubSubjectPrefix: 'unused',
+    GitHubRepository: 'unused',
+    SiteBucketName: 'unused',
+  };
   assert.deepEqual(failedAssertions(rule, unset), []);
   assert.equal(failedAssertions(rule, { ...githubValues, GitHubRepository: 'unused' }).length, 1);
+  // The GitHub roles never fall back to SiteBucketPattern: the default can't deploy with them.
+  assert.equal(failedAssertions(rule, { ...githubValues, SiteBucketName: 'unused' }).length, 1);
   assert.deepEqual(failedAssertions(rule, githubValues), []);
 });
 

@@ -127,8 +127,6 @@ export const EXPECTED_CHANGES: Record<FlagBatch | 'rejected', string[]> = {
   // arn:${AWS::Partition}:… joins become arn:aws:… literals; the resolved values are identical.
   'partition-literals': [
     '~ /Resources/ContactFunctionServiceRole191540C4/Properties/PermissionsBoundary',
-    '~ /Resources/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265/Properties/PermissionsBoundary',
-    '~ /Resources/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRoleDefaultPolicy88902FDF/Properties/PolicyDocument/Statement',
     '~ /Resources/OperationalAlarmsTopicPolicyF3EB4FEC/Properties/PolicyDocument/Statement',
   ],
   rejected: [],

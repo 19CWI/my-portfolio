@@ -1,0 +1,239 @@
+// Deploys the built site to the stack's bucket behind two guards: the live CSP must cover the
+// build, and the live viewer function must know every prerendered route. Either failure means the
+// build needs an infra release first (cd-infra chains cd-frontend). Node built-ins only: the OIDC
+// job doesn't run `pnpm install`.
+//
+//   node scripts/frontend-deploy.mjs <dist-dir> <headers-file> [stack=PortfolioStack]
+//
+// <headers-file> holds `curl -sI https://<site>/about`. GITHUB_SHA names the deployed commit.
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { regularFiles, treeDigest } from './build-digest.mjs';
+import { buildScripts, coverageProblems, enforcingCspFromHeaders } from './csp-coverage.mjs';
+
+const IMMUTABLE = 'public, max-age=31536000, immutable';
+const REVALIDATE = 'public, max-age=0, must-revalidate';
+
+/**
+ * URL paths of prerendered pages: every directory (outside the top-level `static/`) that holds an
+ * `index.html`. The same rule as `findPrerenderedRoutes` in infra/lib/constructs/static-site.ts.
+ */
+export function prerenderedRoutes(distDir) {
+  const routes = [];
+  const walk = (dir, prefix) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || (prefix === '' && entry.name === 'static')) continue;
+      const route = `${prefix}/${entry.name}`;
+      if (existsSync(join(dir, entry.name, 'index.html'))) routes.push(route);
+      walk(join(dir, entry.name), route);
+    }
+  };
+  walk(distDir, '');
+  return routes.toSorted();
+}
+
+/** The routes in a viewer function's `var ROUTES = {...};` table. */
+export function deployedRoutes(functionCode) {
+  const match = /^var ROUTES = (\{.*\});$/m.exec(functionCode);
+  if (!match) throw new Error('The viewer function has no `var ROUTES = {...};` table.');
+  return Object.entries(JSON.parse(match[1]))
+    .filter(([, value]) => value === 1)
+    .map(([route]) => route)
+    .toSorted();
+}
+
+/** Problems that keep the live CSP (in raw `curl -sI` headers) from covering the build. */
+export function liveCspProblems(distDir, headers) {
+  return coverageProblems(distDir, enforcingCspFromHeaders(headers));
+}
+
+/**
+ * Guards, then uploads: hashed bundles, the shell and pages, an invalidation, pruning of old
+ * bundles, and last the release record. Never deletes outside `static/` and never writes `assets/`.
+ */
+export function deploySite({ distDir, stack = 'PortfolioStack', aws, headers, commit }) {
+  if (!/^[0-9a-f]{40}$/.test(commit ?? '')) {
+    throw new Error('The deployed commit must be a full lowercase SHA (GITHUB_SHA).');
+  }
+  // 1) The live CSP must cover the build before anything is read or written.
+  const problems = liveCspProblems(distDir, headers);
+  if (problems.length > 0) {
+    throw new Error(
+      `The live CSP doesn't cover this build; dispatch cd-infra (it chains cd-frontend). ${problems.join('; ')}`,
+    );
+  }
+
+  // The upload set must be exactly what the digest covers: regular files and directories only,
+  // never a link, and nothing under the reserved _release/ prefix the record lives in.
+  const files = regularFiles(distDir);
+  if (files.some((name) => name.startsWith('_release/'))) {
+    throw new Error('The build writes _release/, which is reserved for the release record.');
+  }
+  const digest = treeDigest(distDir);
+
+  const outputs = JSON.parse(
+    aws([
+      'cloudformation',
+      'describe-stacks',
+      '--stack-name',
+      stack,
+      '--query',
+      'Stacks[0].Outputs',
+      '--output',
+      'json',
+    ]),
+  );
+  const output = (key) => {
+    const value = outputs?.find((item) => item.OutputKey === key)?.OutputValue;
+    if (!value) throw new Error(`Stack output ${key} not found on ${stack}`);
+    return value;
+  };
+  const bucket = output('SiteBucketName');
+  const distributionId = output('DistributionId');
+
+  // 2) The live viewer function must route every prerendered page.
+  const routes = prerenderedRoutes(distDir);
+  const scratch = mkdtempSync(join(tmpdir(), 'frontend-deploy-'));
+  let code;
+  try {
+    const codeFile = join(scratch, 'spa-rewrite.js');
+    aws([
+      'cloudfront',
+      'get-function',
+      '--name',
+      `${stack}-spa-rewrite`,
+      '--stage',
+      'LIVE',
+      codeFile,
+    ]);
+    code = readFileSync(codeFile, 'utf8');
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+  const known = new Set(deployedRoutes(code));
+  const unknown = routes.filter((route) => !known.has(route));
+  if (unknown.length > 0) {
+    throw new Error(
+      `The live viewer function doesn't route ${unknown.join(', ')}; it needs an infra deploy first (dispatch cd-infra).`,
+    );
+  }
+
+  // 3) Bundles first, so the new shell never references a missing file. `sync` is safe here: the
+  //    names are content-hashed, so a key that already exists already holds these bytes.
+  const staticDir = join(distDir, 'static');
+  const staticTarget = `s3://${bucket}/static/`;
+  aws([
+    's3',
+    'sync',
+    staticDir,
+    staticTarget,
+    '--no-follow-symlinks',
+    '--cache-control',
+    IMMUTABLE,
+    '--no-progress',
+  ]);
+  // 4) The shell and pages, copied unconditionally: `sync` would skip a changed page whose size
+  //    matches and whose S3 copy is newer. Never deletes: media under assets/ belongs to assets:sync.
+  aws([
+    's3',
+    'cp',
+    distDir,
+    `s3://${bucket}/`,
+    '--recursive',
+    '--no-follow-symlinks',
+    '--exclude',
+    'static/*',
+    '--exclude',
+    'assets/*',
+    '--exclude',
+    '_release/*',
+    '--cache-control',
+    REVALIDATE,
+    '--no-progress',
+  ]);
+  // 5) Invalidate and wait, so pruning can't remove bundles a cached shell still references.
+  const invalidationId = aws([
+    'cloudfront',
+    'create-invalidation',
+    '--distribution-id',
+    distributionId,
+    '--paths',
+    '/*',
+    '--query',
+    'Invalidation.Id',
+    '--output',
+    'text',
+  ]).trim();
+  aws([
+    'cloudfront',
+    'wait',
+    'invalidation-completed',
+    '--distribution-id',
+    distributionId,
+    '--id',
+    invalidationId,
+  ]);
+  // 6) Prune old bundles, only within static/.
+  aws([
+    's3',
+    'sync',
+    staticDir,
+    staticTarget,
+    '--delete',
+    '--no-follow-symlinks',
+    '--cache-control',
+    IMMUTABLE,
+    '--no-progress',
+  ]);
+  // 7) Last: the release record describes this build only once it is fully live. Everything in it
+  //    is public (the commit, the page hashes and origins, the routes).
+  const { inlineScriptHashes, scriptOrigins } = buildScripts(distDir);
+  const record = { commit, digest, inlineScriptHashes, scriptOrigins, routes };
+  aws(
+    [
+      's3',
+      'cp',
+      '-',
+      `s3://${bucket}/_release/frontend.json`,
+      '--cache-control',
+      'no-store',
+      '--content-type',
+      'application/json',
+    ],
+    { input: JSON.stringify(record) + '\n' },
+  );
+  return { bucket, distributionId, invalidationId };
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  const [distDir, headersFile, stack = 'PortfolioStack', ...extra] = process.argv.slice(2);
+  if (!distDir || !headersFile || extra.length > 0) {
+    console.error(
+      'Usage: node scripts/frontend-deploy.mjs <dist-dir> <headers-file> [stack=PortfolioStack]',
+    );
+    process.exitCode = 2;
+  } else {
+    try {
+      const region = process.env.AWS_REGION || 'us-east-1';
+      const result = deploySite({
+        distDir,
+        stack,
+        headers: readFileSync(headersFile, 'utf8'),
+        commit: process.env.GITHUB_SHA,
+        aws: (command, { input } = {}) =>
+          execFileSync('aws', [...command, '--region', region], {
+            encoding: 'utf8',
+            input,
+            stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'inherit'],
+          }),
+      });
+      console.log(`Deployed to the site bucket; invalidation ${result.invalidationId} completed.`);
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+    }
+  }
+}
