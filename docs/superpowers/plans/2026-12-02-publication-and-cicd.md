@@ -203,6 +203,41 @@ Dispositions:
 - **Gate not run by the reviewer (pnpm release not fetchable there). Not a finding.** `pnpm check`
   passes here after the fixes.
 
+### Differential security review of the G preparation branch (2026-12-09)
+
+[Report](../../security-audits/PORTFOLIO_FRONTEND_CD_PREP_DIFFERENTIAL_REVIEW_2026-12-09.md) of
+`441fccb..d28ef86` (G1, G2, G2b, L-01): overall Medium, with conditional approval. Dispositions:
+
+- **M-01 (medium), `s3 sync` can skip a changed page. Amended (`4d43c7a`).** Sync compares size and
+  modification time, and a tar artifact keeps build-time timestamps, so an older equal-size page
+  could be skipped while the record claims it's live. The shell and pages now upload with an
+  unconditional `s3 cp --recursive`. `static/` keeps `sync`, because its names are content hashes.
+- **M-02 (medium), symlinks and the reserved prefix. Amended (`1a1ffe3`).** Before any AWS call the
+  deploy refuses any entry that isn't a regular file or directory and any `_release/` folder.
+  Every recursive upload has `--no-follow-symlinks`, the root upload excludes `_release/*`, and
+  `treeDigest` uses the same validated file set. Validating the archive before extraction belongs to
+  G3's workflow (see G3).
+- **M-03 (medium), freshness ancestry and deploy controls. Amended (`d9456ea`).** The candidate must
+  be an ancestor of the fetched `origin/main`, or both CLI forms fail closed. `CONTROL_PATHS` (each
+  component's workflow and deploy scripts, plus `cd-freshness.mjs`) join `COMPONENT_PATHS`, so a
+  control-only commit supersedes an older queued or rerun deploy and, through the push-paths
+  equality test, triggers its own run with the new controls.
+- **L-01 (low), the gate accepted Report-Only. Amended (`fafa02d`).** The publisher requires a 2xx
+  response with exactly one enforcing `Content-Security-Policy`. `csp-coverage.mjs
+--require-enforcing` (stdin only) does the same for G3's credential-free preflight. Report-Only
+  support stays for synth and audit.
+- **L-02 (low), the media deny and the exact bucket can drift. Amended (`f610e65`).** The
+  unconditioned Deny covers both `${SiteBucketPattern}/assets/*` and `${SiteBucketName}/assets/*`,
+  tested with mismatched parameters. Compact template 45,203 bytes; `gh-frontend` resolves to
+  1,369.
+- **L-03 (low), retired routes stay public. Defended, with a procedure.** Every page is content the
+  owner published, so a leftover page exposes nothing new. Root-level pruning would put `assets/`
+  media at risk, which is why the baseline never pruned the shell. G3 documents the retirement
+  procedure instead.
+- **Rollout note, an empty bucket after stack creation or recovery. Accepted.** Since G1 the stack
+  no longer uploads the site, so a newly created or recovered stack serves nothing until
+  `cd-frontend` runs. G3's README records that step.
+
 ## History findings (read-only scan, 2026-12-02; rerun at A1)
 
 Values are deliberately not reproduced. The commands in A1 print locations only.
@@ -1703,6 +1738,19 @@ the `assets/*` Deny stays on `SiteBucketPattern`, unconditioned. Compact templat
 bytes; resolved inline policies `gh-frontend` 1,232 → 1,292, `gh-infra-plan` 936 → 956. **Every
 toolkit update from now on passes `SiteBucketName`.** The live update and read-back below are still
 pending.
+
+**Review 2026-12-09 (G preparation branch), additions to G3:**
+
+- The push paths are `COMPONENT_PATHS.frontend` exactly, including `CONTROL_PATHS.frontend` (files
+  listed as-is). G2b's equality test becomes live with this file.
+- The deploy job lists the artifact before extracting it (`tar -tvf`) and refuses any entry that
+  isn't a regular file or directory, an absolute path or a `..` component, then extracts into an
+  empty directory.
+- The preflight runs `node scripts/csp-coverage.mjs --require-enforcing frontend/dist - <
+"$RUNNER_TEMP/live-headers.txt"`.
+- The README gains two operator steps: **retiring a route** (delete that route's `index.html` from
+  the site bucket with the admin profile, then invalidate it; never prune the bucket root) and
+  **after creating or recovering the stack** (dispatch `cd-frontend` on `main`).
 
 Merging the template changes nothing live, and G3's workflow runs on push to `main`. So the
 reviewed `PortfolioToolkit` update with that parameter is executed, and both live role policies
