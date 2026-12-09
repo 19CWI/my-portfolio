@@ -238,6 +238,24 @@ Dispositions:
   no longer uploads the site, so a newly created or recovered stack serves nothing until
   `cd-frontend` runs. G3's README records that step.
 
+**Follow-up review (2026-12-09,
+[report](../../security-audits/PORTFOLIO_FRONTEND_CD_PREP_FOLLOW_UP_2026-12-09.md), approving
+`6a81785`):** all five fixes verified, and L-03's manual procedure accepted. Dispositions:
+
+- **F-01 (medium), the 2xx gate blocks first publication into an empty bucket. Moved into G3, where
+  it blocks activation.** G3 adds a first-publication path (see G3).
+- **F-02 (low), the digest and scans include `assets/`, which the upload excludes. Amended in G3.**
+  The build never writes `assets/` (Vite's `assetsDir` is `static`), so the publisher refuses any
+  build file under `assets/` before AWS access, as it does `_release/`. The digest, scans and
+  upload then cover one inventory.
+- **F-03 (low), status and CSP can come from different response blocks. Amended in G3.** The parser
+  takes both from the final HTTP response block, in the publisher and the preflight, with a
+  multi-block test.
+- **F-04 (low), an interrupted deploy leaves the previous record readable. Deferred to I1b, where it
+  blocks.** Nothing reads the record before I1b. I1b carries the requirement below.
+- **G3 handoff (checklist out of date). Amended:** G3 Step 3 now lists the control paths and the
+  strict preflight. I4 adds `cd-infra`'s own workflow and helpers to `COMPONENT_PATHS.infra`.
+
 ## History findings (read-only scan, 2026-12-02; rerun at A1)
 
 Values are deliberately not reproduced. The commands in A1 print locations only.
@@ -1746,11 +1764,28 @@ pending.
 - The deploy job lists the artifact before extracting it (`tar -tvf`) and refuses any entry that
   isn't a regular file or directory, an absolute path or a `..` component, then extracts into an
   empty directory.
-- The preflight runs `node scripts/csp-coverage.mjs --require-enforcing frontend/dist - <
-"$RUNNER_TEMP/live-headers.txt"`.
-- The README gains two operator steps: **retiring a route** (delete that route's `index.html` from
-  the site bucket with the admin profile, then invalidate it; never prune the bucket root) and
-  **after creating or recovering the stack** (dispatch `cd-frontend` on `main`).
+- The preflight runs the coverage CLI with `--require-enforcing`, reading
+  `$RUNNER_TEMP/live-headers.txt` on stdin.
+- The README gains two operator steps. **Retiring a route:** after the release without it is live,
+  delete that route's `index.html` from the site bucket with the admin profile, invalidate both
+  `/<route>` and `/<route>/index.html`, and check that both no longer return the page; never prune
+  the bucket root. **After creating or recovering the stack:** dispatch `cd-frontend` on `main`
+  with `first-publication` (below).
+
+**Follow-up review 2026-12-09, further G3 requirements:**
+
+- **First publication (F-01, blocks activation).** A `first-publication` boolean input (default
+  false) on `workflow_dispatch` and `workflow_call`. When true, the preflight and the publisher
+  accept a `403` or `404` for `/about` if that response carries the enforcing CSP (the headers
+  policy also applies to error responses; the live `403` for a missing file showed it on
+  2026-12-09). The publisher then refuses unless the bucket holds no `_release/frontend.json` and
+  no `index.html` (`s3api list-objects-v2`, covered by the existing `s3:ListBucket`), so the input
+  can't bypass the 2xx gate on a populated site. The route guard is unchanged. Tests: the empty
+  bucket with the flag publishes; a populated bucket with the flag refuses before any upload; an
+  error response without the flag refuses. Exercise it once against a genuinely empty bucket
+  before enabling G3: the validation stack if one is live, otherwise the operator decides at G3.
+- **One inventory (F-02).** The publisher refuses build files under `assets/` before AWS access.
+- **Final response block (F-03).** Status and CSP come from the last HTTP block of the capture.
 
 Merging the template changes nothing live, and G3's workflow runs on push to `main`. So the
 reviewed `PortfolioToolkit` update with that parameter is executed, and both live role policies
@@ -1800,13 +1835,14 @@ merges.
     `release-build.yml` (Part I). The existing `deploy.yml` assertion moves with Part I.
 - [ ] **Step 2:** `pnpm test:tools` should fail.
 - [ ] **Step 3: Write the workflow.**
-  - Paths: `frontend/**` plus G2b's `SHARED_PATHS` (each directory with `/**`).
+  - Paths: `COMPONENT_PATHS.frontend` exactly (directories with `/**`, files as-is), so they include
+    `CONTROL_PATHS.frontend`.
   - `build`: install, then `pnpm turbo run build --filter=@portfolio/frontend...` with
     `VITE_SITE_URL: ${{ vars.VITE_SITE_URL }}` and
     `VITE_CF_ANALYTICS_TOKEN: ${{ vars.VITE_CF_ANALYTICS_TOKEN }}` (always a production build).
     Then `tar` `frontend/dist`, write `SHA256SUMS`, and upload both.
   - `deploy`: checkout (`persist-credentials: false`), download, verify the checksum, capture the
-    live headers, and run `node scripts/csp-coverage.mjs frontend/dist - < "$RUNNER_TEMP/live-headers.txt"`.
+    live headers, and run `node scripts/csp-coverage.mjs --require-enforcing frontend/dist - < "$RUNNER_TEMP/live-headers.txt"`.
     On failure, stop with "dispatch cd-infra (it chains cd-frontend)". Only then configure AWS
     (`aws-region: us-east-1`) and run
     `node scripts/frontend-deploy.mjs frontend/dist "$RUNNER_TEMP/live-headers.txt"`.
@@ -2062,6 +2098,13 @@ template, ARNs and values elided)
 - [ ] **Step 5:** Commit `feat(release): guard change sets and allow prepare from the infra pipeline`.
 
 ### Task I1b: deployment state (fourth review, finding 1; fifth review)
+
+**Review 2026-12-09 (G preparation follow-up, F-04, blocking):** a frontend deploy that fails after
+its first upload leaves the previous `_release/frontend.json` readable while the origin serves a
+mixed tree. Before I1b treats the record as live-state evidence, the deploy marks the release
+incomplete from its first mutation until the final record (for example, it deletes or rewrites the
+record first, or writes a pending marker), and I1b treats that state as pending. Test: an existing
+record, a deploy that fails after a partial upload, then I1b reports the frontend pending.
 
 The state is derived from non-sensitive records and live, public facts. It never reads the
 function configuration (fifth review, finding 1) and never depends on `Stacks[].ChangeSetId`,
