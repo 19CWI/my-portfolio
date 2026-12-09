@@ -7,6 +7,7 @@ import { describe, it } from 'node:test';
 import { treeDigest } from './build-digest.mjs';
 import {
   deployedRoutes,
+  cliOptions,
   deploySite,
   liveCspProblems,
   prerenderedRoutes,
@@ -47,11 +48,16 @@ var HOME = "/about";
 function handler(event) { return event.request; }`;
 
 /** A stub `aws` that records every call; `failOn` makes the first call matching it throw. */
-function stubAws({ routes = ['/about'], failOn } = {}) {
+function stubAws({ routes = ['/about'], failOn, objects = [] } = {}) {
   const calls = [];
   const aws = (args, options = {}) => {
     calls.push({ args, input: options.input });
     if (failOn && failOn(args)) throw new Error('aws failed: ' + args.slice(0, 2).join(' '));
+    if (args[1] === 'list-objects-v2') {
+      // `--query Contents[].Key` prints null when nothing matches the prefix.
+      const keys = objects.filter((key) => key.startsWith(option(args, '--prefix')));
+      return JSON.stringify(keys.length > 0 ? keys : null) + '\n';
+    }
     if (args[0] === 'cloudformation') {
       return JSON.stringify([
         { OutputKey: 'SiteBucketName', OutputValue: 'b' },
@@ -71,6 +77,9 @@ function stubAws({ routes = ['/about'], failOn } = {}) {
 
 const label = ({ args }) => args.slice(0, 2).join(' ');
 const isRecord = ({ args }) => args[3] === 's3://b/_release/frontend.json';
+const isUpload = ({ args }) => args[0] === 's3' || args[1] === 'create-invalidation';
+const FORBIDDEN = COVERING.replace('HTTP/2 200', 'HTTP/2 403');
+const NOT_FOUND = COVERING.replace('HTTP/2 200', 'HTTP/2 404');
 const option = (args, name) => args[args.indexOf(name) + 1];
 const values = (args, name) => args.flatMap((arg, i) => (args[i - 1] === name ? [arg] : []));
 
@@ -417,6 +426,71 @@ describe('frontend-deploy', () => {
     }
   });
 
+  // F-01: a new or recovered stack has no /about page yet, so the live check sees a 403 or 404
+  // that still carries the enforcing CSP (FORBIDDEN, NOT_FOUND). The flag is honored only on an
+  // empty bucket.
+
+  it('publishes a first release to an empty bucket behind a 403 or 404 with the CSP', (t) => {
+    const dist = site(t);
+    for (const headers of [FORBIDDEN, NOT_FOUND]) {
+      const { aws, calls } = stubAws({ objects: ['assets/photo.jpg'] });
+      deploySite({ distDir: dist, aws, headers, commit: COMMIT, firstPublication: true });
+      const lists = calls.filter(({ args }) => args[1] === 'list-objects-v2');
+      assert.deepEqual(
+        lists.map(({ args }) => [option(args, '--bucket'), option(args, '--prefix')]).toSorted(),
+        [
+          ['b', '_release/frontend.json'],
+          ['b', 'index.html'],
+        ],
+      );
+      for (const { args } of lists) {
+        assert.equal(option(args, '--query'), 'Contents[].Key');
+        assert.equal(option(args, '--output'), 'json');
+      }
+      // The emptiness check precedes every upload, and the full sequence still runs.
+      assert.ok(
+        calls.findLastIndex(({ args }) => args[1] === 'list-objects-v2') <
+          calls.findIndex(isUpload),
+      );
+      assert.ok(calls.at(-1) && isRecord(calls.at(-1)));
+    }
+  });
+
+  it('refuses first publication to a populated bucket before any upload', (t) => {
+    const dist = site(t);
+    for (const objects of [
+      ['index.html', '_release/frontend.json'],
+      ['index.html'],
+      ['_release/frontend.json'],
+    ]) {
+      for (const headers of [FORBIDDEN, COVERING]) {
+        const { aws, calls } = stubAws({ objects });
+        assert.throws(
+          () => deploySite({ distDir: dist, aws, headers, commit: COMMIT, firstPublication: true }),
+          /first-publication.*empty/,
+          objects.join(','),
+        );
+        assert.ok(!calls.some(isUpload), objects.join(','));
+        assert.ok(!calls.some(({ args }) => args[1] === 'get-function'));
+      }
+    }
+    // A key that merely starts with a checked name doesn't count as the page.
+    const { aws } = stubAws({ objects: ['index.html.bak', '_release/frontend.json.old'] });
+    deploySite({ distDir: dist, aws, headers: FORBIDDEN, commit: COMMIT, firstPublication: true });
+  });
+
+  it('refuses an error response without first publication, and never lists the bucket', (t) => {
+    const dist = site(t);
+    for (const headers of [FORBIDDEN, NOT_FOUND]) {
+      const { aws, calls } = stubAws();
+      assert.throws(() => deploySite({ distDir: dist, aws, headers, commit: COMMIT }), /2xx/);
+      assert.deepEqual(calls, []);
+    }
+    const { aws, calls } = stubAws({ objects: ['index.html'] });
+    deploySite({ distDir: dist, aws, headers: COVERING, commit: COMMIT });
+    assert.ok(!calls.some(({ args }) => args[1] === 'list-objects-v2'));
+  });
+
   it('refuses a missing or malformed commit before any call', (t) => {
     const dist = site(t);
     for (const commit of [undefined, '', 'abc', 'A'.repeat(40)]) {
@@ -427,6 +501,32 @@ describe('frontend-deploy', () => {
         /commit/,
       );
       assert.deepEqual(calls, []);
+    }
+  });
+});
+
+describe('frontend-deploy CLI', () => {
+  it('takes --first-publication from the workflow input, and nothing else', () => {
+    assert.deepEqual(cliOptions(['dist', 'h.txt']), {
+      distDir: 'dist',
+      headersFile: 'h.txt',
+      stack: 'PortfolioStack',
+      firstPublication: false,
+    });
+    assert.deepEqual(cliOptions(['--first-publication', 'dist', 'h.txt', 'OtherStack']), {
+      distDir: 'dist',
+      headersFile: 'h.txt',
+      stack: 'OtherStack',
+      firstPublication: true,
+    });
+    for (const argv of [
+      [],
+      ['dist'],
+      ['dist', 'h.txt', 'S', 'extra'],
+      ['--first-publication=true', 'dist', 'h.txt'],
+      ['--force', 'dist', 'h.txt'],
+    ]) {
+      assert.equal(cliOptions(argv), undefined, argv.join(' '));
     }
   });
 });

@@ -3,9 +3,11 @@
 // build needs an infra release first (cd-infra chains cd-frontend). Node built-ins only: the OIDC
 // job doesn't run `pnpm install`.
 //
-//   node scripts/frontend-deploy.mjs <dist-dir> <headers-file> [stack=PortfolioStack]
+//   node scripts/frontend-deploy.mjs [--first-publication] <dist-dir> <headers-file> [stack=PortfolioStack]
 //
 // <headers-file> holds `curl -sI https://<site>/about`. GITHUB_SHA names the deployed commit.
+// --first-publication (a new or recovered stack) also accepts a 403 or 404 that carries the
+// enforcing CSP, and then deploys only to a bucket with no index.html and no release record.
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -45,21 +47,52 @@ export function deployedRoutes(functionCode) {
     .toSorted();
 }
 
-/** Problems that keep the live CSP (in raw `curl -sI` headers) from covering the build. */
-export function liveCspProblems(distDir, headers) {
-  return coverageProblems(distDir, enforcingCspFromHeaders(headers));
+/**
+ * Problems that keep the live CSP (in raw `curl -sI` headers) from covering the build. With
+ * `firstPublication`, a 403 or 404 that carries the enforcing CSP also counts.
+ */
+export function liveCspProblems(distDir, headers, { firstPublication = false } = {}) {
+  return coverageProblems(distDir, enforcingCspFromHeaders(headers, { firstPublication }));
+}
+
+/** Which of `keys` the bucket holds, read with one exact-prefix listing each. */
+function presentKeys(aws, bucket, keys) {
+  return keys.filter((key) => {
+    const listed = JSON.parse(
+      aws([
+        's3api',
+        'list-objects-v2',
+        '--bucket',
+        bucket,
+        '--prefix',
+        key,
+        '--query',
+        'Contents[].Key',
+        '--output',
+        'json',
+      ]).trim() || 'null',
+    );
+    return (listed ?? []).includes(key);
+  });
 }
 
 /**
  * Guards, then uploads: hashed bundles, the shell and pages, an invalidation, pruning of old
  * bundles, and last the release record. Never deletes outside `static/` and never writes `assets/`.
  */
-export function deploySite({ distDir, stack = 'PortfolioStack', aws, headers, commit }) {
+export function deploySite({
+  distDir,
+  stack = 'PortfolioStack',
+  aws,
+  headers,
+  commit,
+  firstPublication = false,
+}) {
   if (!/^[0-9a-f]{40}$/.test(commit ?? '')) {
     throw new Error('The deployed commit must be a full lowercase SHA (GITHUB_SHA).');
   }
   // 1) The live CSP must cover the build before anything is read or written.
-  const problems = liveCspProblems(distDir, headers);
+  const problems = liveCspProblems(distDir, headers, { firstPublication });
   if (problems.length > 0) {
     throw new Error(
       `The live CSP doesn't cover this build; dispatch cd-infra (it chains cd-frontend). ${problems.join('; ')}`,
@@ -93,6 +126,17 @@ export function deploySite({ distDir, stack = 'PortfolioStack', aws, headers, co
   };
   const bucket = output('SiteBucketName');
   const distributionId = output('DistributionId');
+
+  // First publication may follow an error response, so it is honored only on a bucket that has
+  // never held a release: it can't bypass the 2xx gate on a populated site.
+  if (firstPublication) {
+    const present = presentKeys(aws, bucket, ['_release/frontend.json', 'index.html']);
+    if (present.length > 0) {
+      throw new Error(
+        `first-publication needs an empty site bucket, and it holds ${present.join(', ')}; deploy without first-publication.`,
+      );
+    }
+  }
 
   // 2) The live viewer function must route every prerendered page.
   const routes = prerenderedRoutes(distDir);
@@ -208,19 +252,31 @@ export function deploySite({ distDir, stack = 'PortfolioStack', aws, headers, co
   return { bucket, distributionId, invalidationId };
 }
 
+/** The CLI's arguments, or undefined when they don't parse. */
+export function cliOptions(argv) {
+  const firstPublication = argv.includes('--first-publication');
+  const rest = argv.filter((arg) => arg !== '--first-publication');
+  if (rest.some((arg) => arg.startsWith('--'))) return undefined;
+  const [distDir, headersFile, stack = 'PortfolioStack', ...extra] = rest;
+  if (!distDir || !headersFile || extra.length > 0) return undefined;
+  return { distDir, headersFile, stack, firstPublication };
+}
+
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  const [distDir, headersFile, stack = 'PortfolioStack', ...extra] = process.argv.slice(2);
-  if (!distDir || !headersFile || extra.length > 0) {
+  const options = cliOptions(process.argv.slice(2));
+  if (!options) {
     console.error(
-      'Usage: node scripts/frontend-deploy.mjs <dist-dir> <headers-file> [stack=PortfolioStack]',
+      'Usage: node scripts/frontend-deploy.mjs [--first-publication] <dist-dir> <headers-file> [stack=PortfolioStack]',
     );
     process.exitCode = 2;
   } else {
+    const { distDir, headersFile, stack, firstPublication } = options;
     try {
       const region = process.env.AWS_REGION || 'us-east-1';
       const result = deploySite({
         distDir,
         stack,
+        firstPublication,
         headers: readFileSync(headersFile, 'utf8'),
         commit: process.env.GITHUB_SHA,
         aws: (command, { input } = {}) =>

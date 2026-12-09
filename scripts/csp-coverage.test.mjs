@@ -366,3 +366,59 @@ test('status and CSP come from the final response block of the capture', () => {
   });
   assert.equal(cli.status, 0, cli.stderr);
 });
+
+// F-01: the first publication to a new or recovered stack finds no /about page yet. The headers
+// policy also applies to error responses, so a 403 or 404 that carries the enforcing CSP still
+// proves the policy; the publisher then requires an empty bucket.
+test('first publication accepts a 403 or 404 that carries the enforcing CSP', () => {
+  const csp = policy();
+  const first = { firstPublication: true };
+  for (const status of ['HTTP/2 403', 'HTTP/2 404', 'HTTP/1.1 404 Not Found', 'HTTP/2 200']) {
+    assert.equal(
+      enforcingCspFromHeaders(`${status}\ncontent-security-policy: ${csp}\n`, first),
+      csp,
+      status,
+    );
+  }
+  for (const status of [
+    'HTTP/2 500',
+    'HTTP/2 503',
+    'HTTP/1.1 301 Moved Permanently',
+    'HTTP/2 401',
+  ]) {
+    assert.throws(
+      () => enforcingCspFromHeaders(`${status}\ncontent-security-policy: ${csp}\n`, first),
+      /2xx, 403 or 404/,
+      status,
+    );
+  }
+  assert.throws(
+    () =>
+      enforcingCspFromHeaders(`HTTP/2 403\ncontent-security-policy-report-only: ${csp}\n`, first),
+    /report-only/i,
+  );
+  assert.throws(() => enforcingCspFromHeaders('HTTP/2 404\n\n', first), /no enforcing/);
+  // Without the flag, an error response is still declined.
+  assert.throws(
+    () => enforcingCspFromHeaders(`HTTP/2 403\ncontent-security-policy: ${csp}\n`),
+    /2xx/,
+  );
+});
+
+test('the CLI passes --first-publication to the enforcing check only', () => {
+  const dist = dir({ 'index.html': page(), 'static/index-abc.js': '' });
+  const run = (input, flags) =>
+    spawnSync(process.execPath, [CLI, ...flags, dist, '-'], { encoding: 'utf8', input });
+  const forbidden = `HTTP/2 403\ncontent-security-policy: ${policy()}\n`;
+  const first = run(forbidden, ['--require-enforcing', '--first-publication']);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(run(forbidden, ['--require-enforcing']).status, 1);
+  const failed = run(`HTTP/2 500\ncontent-security-policy: ${policy()}\n`, [
+    '--require-enforcing',
+    '--first-publication',
+  ]);
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /2xx, 403 or 404/);
+  // It only means something with --require-enforcing on live headers.
+  assert.equal(run(forbidden, ['--first-publication']).status, 2);
+});
