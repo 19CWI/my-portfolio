@@ -395,6 +395,29 @@ describe('frontend-deploy', () => {
     assert.deepEqual(calls, []);
   });
 
+  // F-02: assets/ belongs to assets:sync. The root copy excludes it, so a build file there would
+  // be counted in the digest yet never published; refuse it before AWS access instead.
+  it('refuses a build that writes under assets/', (t) => {
+    for (const path of ['assets/photo.jpg', 'assets/nested/clip.mp4']) {
+      const dist = site(t, { [path]: 'x' });
+      const { aws, calls } = stubAws();
+      assert.throws(
+        () => deploySite({ distDir: dist, aws, headers: COVERING, commit: COMMIT }),
+        /assets\/.*assets:sync/,
+        path,
+      );
+      assert.deepEqual(calls, [], path);
+    }
+    // A name that only starts with "assets" is an ordinary page file.
+    const { aws } = stubAws();
+    deploySite({
+      distDir: site(t, { 'assets.txt': 'x' }),
+      aws,
+      headers: COVERING,
+      commit: COMMIT,
+    });
+  });
+
   it('never follows a link in any recursive upload, and never uploads _release/', (t) => {
     const dist = site(t);
     const { aws, calls } = stubAws();

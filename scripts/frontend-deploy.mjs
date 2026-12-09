@@ -100,10 +100,16 @@ export function deploySite({
   }
 
   // The upload set must be exactly what the digest covers: regular files and directories only,
-  // never a link, and nothing under the reserved _release/ prefix the record lives in.
+  // never a link, nothing under the reserved _release/ prefix the record lives in, and nothing
+  // under assets/, which the root copy excludes because media belongs to assets:sync.
   const files = regularFiles(distDir);
   if (files.some((name) => name.startsWith('_release/'))) {
     throw new Error('The build writes _release/, which is reserved for the release record.');
+  }
+  if (files.some((name) => name.startsWith('assets/'))) {
+    throw new Error(
+      'The build writes assets/, which belongs to assets:sync and is never uploaded from a build.',
+    );
   }
   const digest = treeDigest(distDir);
 
