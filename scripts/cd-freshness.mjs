@@ -1,0 +1,96 @@
+// Has a later commit on main superseded this deploy? A superseded direct deploy skips (the newer
+// commit's own run deploys it); a chained deploy or an infra re-plan refuses instead. Node
+// built-ins only: the deploy jobs don't run `pnpm install`.
+//
+//   node scripts/cd-freshness.mjs <sha> <frontend|backend>     superseded=<sha>| to GITHUB_OUTPUT
+//   node scripts/cd-freshness.mjs --refuse <sha> <component>   exit 1 when superseded
+//
+// Any git failure exits 1: it never deploys on an unknown answer.
+import { execFileSync } from 'node:child_process';
+import { appendFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+/** C1's shared build inputs, minus the CI-only files. */
+export const SHARED_PATHS = [
+  'packages/shared/',
+  'pnpm-lock.yaml',
+  'package.json',
+  'pnpm-workspace.yaml',
+  'turbo.json',
+  'tsconfig.base.json',
+  '.nvmrc',
+];
+
+const frontend = ['frontend/', ...SHARED_PATHS];
+const backend = ['backend/', ...SHARED_PATHS];
+/**
+ * Git pathspecs per component. The infra template embeds the routes, CSP hashes and Lambda code
+ * from the frontend and backend builds (Decision 6), so their commits make an infra plan stale too.
+ * The toolkit (infra/bootstrap/) isn't part of the stack.
+ */
+export const COMPONENT_PATHS = {
+  frontend,
+  backend,
+  infra: ['infra/', ':(exclude)infra/bootstrap/', 'frontend/', 'backend/', ...SHARED_PATHS],
+};
+
+/** The newest commit on origin/main after `sha` that touches the component's paths, or null. */
+export function supersededBy({ sha, component, git }) {
+  const paths = COMPONENT_PATHS[component];
+  if (!paths) throw new Error(`Unknown component ${component}`);
+  git(['fetch', '--no-tags', 'origin', 'main']);
+  const newest = git(['log', '--format=%H', `${sha}..origin/main`, '--', ...paths])
+    .split('\n')
+    .map((line) => line.trim())
+    .find(Boolean);
+  return newest ?? null;
+}
+
+const runGit = (gitArgs) =>
+  execFileSync('git', gitArgs, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+const USAGE =
+  'Usage: node scripts/cd-freshness.mjs <sha> <frontend|backend>\n' +
+  '       node scripts/cd-freshness.mjs --refuse <sha> <frontend|backend|infra>';
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  const args = process.argv.slice(2);
+  const refuse = args[0] === '--refuse';
+  const [sha, component, ...extra] = refuse ? args.slice(1) : args;
+  const components = refuse ? ['frontend', 'backend', 'infra'] : ['frontend', 'backend'];
+  if (!/^[0-9a-f]{40}$/.test(sha ?? '') || !components.includes(component) || extra.length) {
+    console.error(USAGE);
+    process.exitCode = 2;
+  } else if (!refuse && !process.env.GITHUB_OUTPUT) {
+    console.error('GITHUB_OUTPUT is not set, so the answer has nowhere to go.');
+    process.exitCode = 1;
+  } else {
+    let newer;
+    try {
+      newer = supersededBy({ sha, component, git: runGit });
+    } catch (error) {
+      console.error('git failed, so freshness is unknown: ' + error.message.split('\n')[0]);
+      process.exitCode = 1;
+    }
+    if (newer !== undefined) {
+      if (refuse) {
+        if (newer) {
+          console.error(
+            `Superseded by \`${newer}\`: re-plan from main (\`gh workflow run cd-infra.yml --ref main\`)`,
+          );
+          process.exitCode = 1;
+        } else console.log(`${sha} is the newest ${component} commit on main.`);
+      } else {
+        appendFileSync(process.env.GITHUB_OUTPUT, `superseded=${newer ?? ''}\n`);
+        if (newer) {
+          const message = `Superseded by \`${newer}\`: its own cd-${component} run deploys it; re-run that run if it was cancelled or failed.`;
+          console.log(message);
+          if (process.env.GITHUB_STEP_SUMMARY) {
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, message + '\n');
+          }
+        } else console.log(`${sha} is the newest ${component} commit on main.`);
+      }
+    }
+  }
+}
