@@ -1637,6 +1637,23 @@ removals from Step 4, plus `Modify SiteSiteBucket7CA177D5` (its `Tags` lose the 
 `InvokeDeploymentProvider`/`DeploymentLayers` in the execution policy until this release is
 executed. Task G4 removes them.
 
+**G1 release result (2026-12-09):** run `48394469326`, commit `d51d173` (PR #40).
+
+- **Change set:** 15 rows. The seven `Remove`s and `Modify SiteSiteBucket7CA177D5` (`Tags`,
+  `DirectModification`, `Static`, `Never`) and `CDKMetadata` (`Analytics`). **Six more are
+  re-reads, expected on any release that modifies the site bucket:** `SiteSiteBucketPolicy…`
+  (`PolicyDocument`, cause `SiteSiteBucket7CA177D5.Arn`), `SiteDistribution…` (`DistributionConfig`,
+  cause `….RegionalDomainName`) and the four `Alias…` records (`AliasTarget`, cause
+  `SiteDistribution390DED28.DomainName`), all `ResourceAttribute`, `Dynamic`, `Never`. Those six
+  resources were byte-identical between the live and new templates; the bucket differed only by
+  the two tags. The JSON is saved privately for I4's fixture.
+- **Freeze and verify:** only `FreezeAssets=true`, `Modify StagingBucketPolicy`. `release:verify`:
+  "Verified 2 frozen objects … and 1 change-set asset references" (the site archives and CLI layers
+  are no longer stack assets), exit 0.
+- **Executed:** `app_wait=0`. Every page and the PDF return `200` with the enforcing CSP; the bucket
+  still holds 38 objects; its tags are only `project` plus CloudFormation's own. Publication
+  reopened.
+
 ### Task G2: deploy script with route and CSP guards
 
 **Files:**
@@ -1754,8 +1771,18 @@ set, so the update fails instead of silently dropping grants. `gh-frontend`'s li
 `static/*` delete and `gh-infra-plan`'s `_release/*` read use it, still with `aws:ResourceAccount`;
 the `assets/*` Deny stays on `SiteBucketPattern`, unconditioned. Compact template 44,813 → 45,133
 bytes; resolved inline policies `gh-frontend` 1,232 → 1,292, `gh-infra-plan` 936 → 956. **Every
-toolkit update from now on passes `SiteBucketName`.** The live update and read-back below are still
-pending.
+toolkit update from now on passes `SiteBucketName`.**
+
+**Live (2026-12-09):** toolkit update with only `SiteBucketName` added
+(`portfoliostack-sitesitebucket7ca177d5-mrikeo4huxej`, from `describe-stack-resources`). Change set:
+`Modify GitHubFrontendRole` and `GitHubInfraPlanRole` (`Policies`; `ParameterReference` on
+`SiteBucketName` and the template edit; `Never`), plus two re-reads: `PrepareRole`
+(`AssumeRolePolicyDocument`, cause `GitHubInfraPlanRole.Arn`, because the infra-plan role may
+assume it) and `FilePublishingRole` (cause `PrepareRole.Arn`), both `ResourceAttribute`, `Dynamic`,
+`Never`, with templates identical to the F3 render. **Any change to `gh-infra-plan` shows those two
+re-reads.** `toolkit_wait=0`. Read-back with `aws iam get-role-policy`: every site Allow in both
+roles names only that bucket and keeps `aws:ResourceAccount`; `gh-frontend`'s unconditioned
+`assets/*` Deny covers the pattern and the exact bucket. G3's toolkit prerequisite is met.
 
 **Review 2026-12-09 (G preparation branch), additions to G3:**
 
