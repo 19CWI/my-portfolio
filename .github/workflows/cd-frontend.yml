@@ -97,17 +97,20 @@ jobs:
     permissions:
       id-token: write
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       # A superseded direct run skips (the newer commit's run deploys); a chained run fails and
-      # asks for a re-plan, so cd-infra never goes green without its frontend.
+      # asks for a re-plan, so cd-infra never goes green without its frontend. A skip first checks
+      # that a successor run exists, through gh and the job token.
       - name: Check that no newer frontend commit supersedes this one
         id: fresh
         env:
           CHAINED: ${{ inputs.chained }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$CHAINED" = true ]; then
             node scripts/cd-freshness.mjs --refuse "$GITHUB_SHA" frontend

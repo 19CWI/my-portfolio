@@ -458,9 +458,11 @@ test('CD workflows build without AWS and deploy from main through prod', () => {
     assert.match(build, /^ {4}permissions:\r?\n {6}contents: read\r?\n(?! {6})/m, at('build'));
     assert.match(
       deploy,
-      /^ {4}permissions:\r?\n {6}id-token: write\r?\n {6}contents: read\r?\n(?! {6})/m,
+      /^ {4}permissions:\r?\n {6}id-token: write\r?\n {6}contents: read\r?\n {6}actions: read\r?\n(?! {6})/m,
       at('deploy permissions'),
     );
+    // actions: read only for the freshness step's successor-run query (R-02).
+    assert.equal(source.match(/actions: read/g).length, 1, at('actions: read once'));
     assert.doesNotMatch(build, /id-token|environment:|configure-aws-credentials|secrets\./);
 
     // The deploy job: prod, after the build, in the one production write queue, no install.
@@ -490,6 +492,9 @@ test('CD workflows build without AWS and deploy from main through prod', () => {
     const fresh = steps[1];
     assert.match(fresh, /^ {8}id: fresh\r?$/m, at('freshness step id'));
     assert.match(fresh, /^ {10}CHAINED: \$\{\{ inputs\.chained \}\}\r?$/m, at('chained via env'));
+    // The direct form proves a successor run exists through gh, with the job's own token.
+    assert.match(fresh, /^ {10}GH_TOKEN: \$\{\{ github\.token \}\}\r?$/m, at('gh token'));
+    assert.equal(source.match(/GH_TOKEN/g).length, 1, at('GH_TOKEN only for freshness'));
     assert.match(
       fresh,
       new RegExp(

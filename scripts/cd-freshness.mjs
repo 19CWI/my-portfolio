@@ -5,7 +5,13 @@
 //   node scripts/cd-freshness.mjs <sha> <frontend|backend>     superseded=<sha>| to GITHUB_OUTPUT
 //   node scripts/cd-freshness.mjs --refuse <sha> <component>   exit 1 when superseded
 //
-// Any git failure exits 1: it never deploys on an unknown answer.
+// A direct skip must prove the successor run exists. Freshness reads per-commit history, but a
+// push triggers on its net diff: a push that changes a frontend file and then restores it
+// supersedes older runs yet starts no run of its own. So before skipping, the direct form asks
+// `gh api` (GH_TOKEN, GITHUB_REPOSITORY) for a cd-<component> run, of any status, on the
+// superseding commit or a later one on main. With none, it exits 1 and says to dispatch one.
+//
+// Any git or gh failure exits 1: it never deploys or skips on an unknown answer.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -88,54 +94,114 @@ export function supersededBy({ sha, component, git }) {
   return newest ?? null;
 }
 
+/**
+ * The head SHA of a cd-<component> run for `superseding` or any later commit on origin/main, or
+ * null. Any run status counts: a cancelled or failed successor still has its own re-run.
+ */
+export function successorRun({ superseding, component, git, gh, repository }) {
+  const candidates = new Set([
+    superseding,
+    ...git(['rev-list', `${superseding}..origin/main`])
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean),
+  ]);
+  const runs = gh([
+    'api',
+    `repos/${repository}/actions/workflows/cd-${component}.yml/runs?branch=main&per_page=100`,
+    '--jq',
+    '.workflow_runs[].head_sha',
+  ])
+    .split('\n')
+    .map((line) => line.trim());
+  return runs.find((sha) => candidates.has(sha)) ?? null;
+}
+
 const runGit = (gitArgs) =>
   execFileSync('git', gitArgs, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+const runGh = (ghArgs) =>
+  execFileSync('gh', ghArgs, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 
 const USAGE =
   'Usage: node scripts/cd-freshness.mjs <sha> <frontend|backend>\n' +
   '       node scripts/cd-freshness.mjs --refuse <sha> <frontend|backend|infra>';
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  const args = process.argv.slice(2);
+/** The CLI, with git, gh, env and output injected. Returns the exit code. */
+export function main({ args, env, git, gh, log, error }) {
   const refuse = args[0] === '--refuse';
   const [sha, component, ...extra] = refuse ? args.slice(1) : args;
   const components = refuse ? ['frontend', 'backend', 'infra'] : ['frontend', 'backend'];
   if (!/^[0-9a-f]{40}$/.test(sha ?? '') || !components.includes(component) || extra.length) {
-    console.error(USAGE);
-    process.exitCode = 2;
-  } else if (!refuse && !process.env.GITHUB_OUTPUT) {
-    console.error('GITHUB_OUTPUT is not set, so the answer has nowhere to go.');
-    process.exitCode = 1;
-  } else {
-    let newer;
-    try {
-      newer = supersededBy({ sha, component, git: runGit });
-    } catch (error) {
-      console.error(
-        error instanceof NotOnMainError
-          ? error.message
-          : 'git failed, so freshness is unknown: ' + error.message.split('\n')[0],
-      );
-      process.exitCode = 1;
-    }
-    if (newer !== undefined) {
-      if (refuse) {
-        if (newer) {
-          console.error(
-            `Superseded by \`${newer}\`: re-plan from main (\`gh workflow run cd-infra.yml --ref main\`)`,
-          );
-          process.exitCode = 1;
-        } else console.log(`${sha} is the newest ${component} commit on main.`);
-      } else {
-        appendFileSync(process.env.GITHUB_OUTPUT, `superseded=${newer ?? ''}\n`);
-        if (newer) {
-          const message = `Superseded by \`${newer}\`: its own cd-${component} run deploys it; re-run that run if it was cancelled or failed.`;
-          console.log(message);
-          if (process.env.GITHUB_STEP_SUMMARY) {
-            appendFileSync(process.env.GITHUB_STEP_SUMMARY, message + '\n');
-          }
-        } else console.log(`${sha} is the newest ${component} commit on main.`);
-      }
-    }
+    error(USAGE);
+    return 2;
   }
+  if (!refuse && !env.GITHUB_OUTPUT) {
+    error('GITHUB_OUTPUT is not set, so the answer has nowhere to go.');
+    return 1;
+  }
+  let newer;
+  try {
+    newer = supersededBy({ sha, component, git });
+  } catch (caught) {
+    error(
+      caught instanceof NotOnMainError
+        ? caught.message
+        : 'git failed, so freshness is unknown: ' + caught.message.split('\n')[0],
+    );
+    return 1;
+  }
+  if (!newer) {
+    if (!refuse) appendFileSync(env.GITHUB_OUTPUT, 'superseded=\n');
+    log(`${sha} is the newest ${component} commit on main.`);
+    return 0;
+  }
+  if (refuse) {
+    error(
+      `Superseded by \`${newer}\`: re-plan from main (\`gh workflow run cd-infra.yml --ref main\`)`,
+    );
+    return 1;
+  }
+  const summarize = (message) => {
+    if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, message + '\n');
+  };
+  // A skip is green only if a successor run exists (see the header).
+  if (!env.GITHUB_REPOSITORY) {
+    error('GITHUB_REPOSITORY is not set, so no successor run can be found.');
+    return 1;
+  }
+  let successor;
+  try {
+    successor = successorRun({
+      superseding: newer,
+      component,
+      git,
+      gh,
+      repository: env.GITHUB_REPOSITORY,
+    });
+  } catch (caught) {
+    error('gh failed, so the successor run is unknown: ' + caught.message.split('\n')[0]);
+    return 1;
+  }
+  if (!successor) {
+    const message = `Superseded by \`${newer}\`, but no cd-${component} run exists for it or a later commit: dispatch \`gh workflow run cd-${component}.yml --ref main\``;
+    error(message);
+    summarize(message);
+    return 1;
+  }
+  appendFileSync(env.GITHUB_OUTPUT, `superseded=${newer}\n`);
+  const message = `Superseded by \`${newer}\`: its own cd-${component} run deploys it; re-run that run if it was cancelled or failed.`;
+  log(message);
+  summarize(message);
+  return 0;
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  process.exitCode = main({
+    args: process.argv.slice(2),
+    env: process.env,
+    git: runGit,
+    gh: runGh,
+    log: console.log,
+    error: console.error,
+  });
 }

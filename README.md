@@ -330,7 +330,10 @@ missing or changed, which also completes a sync that stopped part-way.
 - **Approval.** The `build` job has no AWS access. The `deploy` job waits for approval of the `prod`
   environment, which accepts only `main`, then assumes `gh-frontend` through OIDC.
 - **Order of checks.** The deploy skips when a newer frontend commit on `main` supersedes it; that
-  commit's own run deploys. A chained run fails instead and asks for a re-plan. Before assuming the
+  commit's own run deploys. It skips only if a `cd-frontend` run exists for that commit or a later
+  one; otherwise it fails and says to dispatch one. That covers a push that changes a file and then
+  restores it, which starts no run. A chained run fails instead and asks for a re-plan. Before
+  assuming the
   role, it checks:
   - the artifact's checksum;
   - every archive entry;
