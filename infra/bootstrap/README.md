@@ -169,8 +169,9 @@ can't assume it.
 | `gh-tf-apply`                    | `cloudflare`, `terraform.yml`      | Also write the state, and read, write and delete its `.tflock` object. Never delete the state.                                                                                                                                              |
 
 The site grants of `gh-frontend` and `gh-infra-plan` name the exact bucket in `SiteBucketName`,
-never `SiteBucketPattern`, and also require the bucket to be in this account. The media deny stays
-on the broader pattern. Find the name read-only:
+never `SiteBucketPattern`, and also require the bucket to be in this account. The media deny covers
+both the broader pattern and the exact bucket, so it holds even if the two disagree. Find the name
+read-only:
 
 ```sh
 aws cloudformation describe-stack-resources --stack-name PortfolioStack --profile admin   --query "StackResources[?ResourceType=='AWS::S3::Bucket' && starts_with(LogicalResourceId,'SiteSiteBucket')].PhysicalResourceId"

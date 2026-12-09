@@ -1190,6 +1190,16 @@ function allows(document, action, arn) {
   );
 }
 
+/** Whether the resolved policy explicitly denies `action` on `arn` (Deny actions may be globs). */
+function denies(document, action, arn) {
+  const matches = (pattern) => globMatches(pattern, arn);
+  const named = (pattern) => globMatches(pattern, action);
+  return document.Statement.some(
+    ({ Effect, Action, Resource }) =>
+      Effect === 'Deny' && [Action].flat().some(named) && [Resource].flat().some(matches),
+  );
+}
+
 test('delivery reads, changes and tags reach only the stack delivery, not another one', () => {
   const document = JSON.parse(
     resolveWith(siteEdgePolicy?.Properties.PolicyDocument ?? {}, validationValues),
@@ -1398,7 +1408,9 @@ test('the frontend role cannot write or delete media', () => {
     `s3:PutObject ${siteBucketSub('/*')}`,
   ]);
   assert.deepEqual(pairs('GitHubFrontendRole', 'Deny'), [
+    `s3:DeleteObject* ${siteBucketSub('/assets/*')}`,
     `s3:DeleteObject* ${siteSub('/assets/*')}`,
+    `s3:PutObject* ${siteBucketSub('/assets/*')}`,
     `s3:PutObject* ${siteSub('/assets/*')}`,
   ]);
   assert.ok(!actions('GitHubFrontendRole').some((action) => action === 's3:*' || action === '*'));
@@ -1498,13 +1510,35 @@ test('the frontend roles reach only the exact site bucket, never another pattern
   assert.ok(!allows(frontend, 's3:PutObject', other + '/index.html'));
   assert.ok(!allows(frontend, 's3:DeleteObject', other + '/static/app.js'));
   assert.ok(!allows(plan, 's3:GetObject', other + '/_release/frontend.json'));
-  // The media deny stays on the broader pattern, unconditioned.
+  // The media deny covers the broader pattern and the exact bucket, unconditioned.
   const [deny] = frontend.Statement.filter(({ Effect }) => Effect === 'Deny');
-  assert.equal(deny.Resource, 'arn:aws:s3:::portfoliostack-sitesitebucket*/assets/*');
+  assert.deepEqual(deny.Resource, [
+    'arn:aws:s3:::portfoliostack-sitesitebucket*/assets/*',
+    exact + '/assets/*',
+  ]);
   assert.ok(!Object.hasOwn(deny, 'Condition'));
   // Every other role keeps the pattern.
   for (const name of ['WorkloadBoundary', 'CloudFormationExecutionRole', 'PrepareRole']) {
     assert.doesNotMatch(JSON.stringify(resources[name]), /SiteBucketName/, name);
+  }
+});
+
+test('the frontend media deny holds on the exact bucket even when the pattern misses it', () => {
+  // A SiteBucketName that SiteBucketPattern doesn't match: the Allow reaches it, so must the Deny.
+  const values = {
+    ...validationValues,
+    SiteBucketPattern: 'portfoliostack-sitesitebucket*',
+    SiteBucketName: 'otherstack-sitesitebucket0123abcd-abcdefghijkl',
+  };
+  const exact = 'arn:aws:s3:::' + values.SiteBucketName;
+  assert.ok(!globMatches(values.SiteBucketPattern, values.SiteBucketName));
+  const frontend = JSON.parse(resolveWith(roleDocument('GitHubFrontendRole'), values));
+  assert.ok(allows(frontend, 's3:PutObject', exact + '/assets/photo.jpg'));
+  for (const action of ['s3:PutObject', 's3:DeleteObject']) {
+    assert.ok(denies(frontend, action, exact + '/assets/photo.jpg'), action);
+    assert.ok(denies(frontend, action, exact + '/assets/nested/clip.mp4'), action);
+    assert.ok(!denies(frontend, action, exact + '/index.html'), action);
+    assert.ok(!denies(frontend, action, exact + '/static/app.js'), action);
   }
 });
 

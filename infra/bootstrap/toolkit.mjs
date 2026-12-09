@@ -139,8 +139,13 @@ const githubFrontend = [
   allow('s3:ListBucket', siteBucket(), ownAccount),
   allow('s3:PutObject', siteBucket('/*'), ownAccount),
   allow('s3:DeleteObject', siteBucket('/static/*'), ownAccount),
-  // A Deny stays as broad as possible, so the media deny has no account condition.
-  { Effect: 'Deny', Action: ['s3:PutObject*', 's3:DeleteObject*'], Resource: site('/assets/*') },
+  // A Deny stays as broad as possible, so the media deny has no account condition. It names the
+  // exact bucket too, so it holds even if SiteBucketPattern doesn't match SiteBucketName.
+  {
+    Effect: 'Deny',
+    Action: ['s3:PutObject*', 's3:DeleteObject*'],
+    Resource: [site('/assets/*'), siteBucket('/assets/*')],
+  },
   allow(['cloudfront:CreateInvalidation', 'cloudfront:GetInvalidation'], distribution),
   allow(['cloudfront:GetFunction', 'cloudfront:DescribeFunction'], spaRewrite),
   describeStack,
