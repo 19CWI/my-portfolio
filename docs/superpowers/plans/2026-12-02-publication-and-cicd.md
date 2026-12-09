@@ -1843,7 +1843,7 @@ merges.
   table-driven over `cd-frontend`, then `cd-backend`, `cd-infra` and `terraform` as they appear;
   extend `the analytics token reaches production builds only`)
 
-- [ ] **Step 1: Failing test** for each CD file:
+- [x] **Step 1: Failing test** for each CD file:
   - Triggers are exactly `push` (branches `[main]`, `paths:` listed per file), `workflow_dispatch`
     and, for `cd-frontend`/`cd-backend`, `workflow_call`. No `pull_request*`.
   - Top-level `permissions: contents: read`.
@@ -1877,8 +1877,8 @@ merges.
     env line `VITE_CF_ANALYTICS_TOKEN: ${{ vars.VITE_CF_ANALYTICS_TOKEN }}`, next to
     `VITE_SITE_URL: ${{ vars.VITE_SITE_URL }}`. It appears in no other CD file except through
     `release-build.yml` (Part I). The existing `deploy.yml` assertion moves with Part I.
-- [ ] **Step 2:** `pnpm test:tools` should fail.
-- [ ] **Step 3: Write the workflow.**
+- [x] **Step 2:** `pnpm test:tools` should fail.
+- [x] **Step 3: Write the workflow.**
   - Paths: `COMPONENT_PATHS.frontend` exactly (directories with `/**`, files as-is), so they include
     `CONTROL_PATHS.frontend`.
   - `build`: install, then `pnpm turbo run build --filter=@portfolio/frontend...` with
@@ -1894,8 +1894,36 @@ merges.
     `actions/download-artifact` SHAs with `gh api repos/<action>/git/ref/tags/<tag>`. Dereference
     annotated tags through `gh api repos/<action>/git/tags/<sha>`. Check the inputs against the
     action README at that tag (Context7 `/aws-actions/configure-aws-credentials`).
-- [ ] **Step 4:** `pnpm test:tools` should pass and `actionlint` should be silent.
-- [ ] **Step 5:** Run the full gate and commit `feat(cd): deploy the frontend from main through prod`.
+- [x] **Step 4:** `pnpm test:tools` should pass and `actionlint` should be silent.
+- [x] **Step 5:** Run the full gate and commit `feat(cd): deploy the frontend from main through prod`.
+
+**Implemented (2026-12-09, branch `feat/frontend-cd`):** F-03 (`f30265a`), F-01 (`3854a9b`), F-02
+(`13d60ff`), the archive check `scripts/artifact-archive.mjs` (`9ed85df`, also a control path), the
+workflow (`0098643`) and the README (`9847b52`), then R-02 (`90f8e02`), R-01 (`bef3256`) and the
+G3 review's CD-01 to CD-03 (`f464090`, `a90f1ed`, `9aecb47`). Action pins:
+`configure-aws-credentials` v6.3.2, `upload-artifact` v7.0.2, `download-artifact` v8.0.2.
+actionlint 1.7.12 is silent except `unexpected key "queue"`, which predates GitHub's `queue: max`.
+Deviations: `workflow_call` requires the `PORTFOLIO_AWS_ACCOUNT` secret (cd-infra passes it);
+`first-publication` keeps the populated-site check even when `/about` returns 200.
+
+**Differential review of the G3 branch (2026-12-09,
+[report](../../security-audits/PORTFOLIO_FRONTEND_CD_DIFFERENTIAL_REVIEW_2026-12-09_D3D1475.md),
+`d51d173..d3d1475`):** two medium findings and one low, all amended:
+
+- **CD-01 (medium), an interrupted first publication blocked both retries. Amended (`f464090`).** The
+  guard keyed on the root `index.html` while the preflight probes `/about`. First publication is now
+  allowed iff `about/index.html` (`PROBE_KEY`, derived from `PROBE_PATH`) and
+  `_release/frontend.json` are both absent: while the probed page is missing `/about` errors and only
+  first publication proceeds; once it exists `/about` returns 200 and the normal mode proceeds. The
+  reviewer's pending marker would need new `_release/` permissions and another toolkit update; F-04's
+  pending state stays with I1b.
+- **CD-02 (medium), a merge could credit the wrong run as successor. Amended (`a90f1ed`).**
+  Detection and successor candidates follow `main`'s first-parent line (merge commits, where push
+  runs live), the current `GITHUB_RUN_ID` never counts, and a skip reports the matched run's ID and
+  SHA. Tested with a real divergent merge.
+- **CD-03 (low), the checksum wasn't bound to the extracted file. Amended (`9aecb47`).**
+  `artifact-archive.mjs --sha256sums` requires one manifest line naming the archive and hashes the
+  exact file it lists and extracts; the separate `sha256sum -c` is gone.
 
 **Verification (operator):** After merging, `gh workflow run cd-frontend.yml --ref main`, approve
 `prod`, then `gh run watch <id> --exit-status`. `curl -sI https://iwamototech.ca/about/` should show
