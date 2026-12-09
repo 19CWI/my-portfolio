@@ -256,6 +256,23 @@ Dispositions:
 - **G3 handoff (checklist out of date). Amended:** G3 Step 3 now lists the control paths and the
   strict preflight. I4 adds `cd-infra`'s own workflow and helpers to `COMPONENT_PATHS.infra`.
 
+**Third review of the preparation branch (2026-12-09,
+[report](../../security-audits/PORTFOLIO_FRONTEND_CD_PREP_DIFFERENTIAL_REVIEW_2026-12-09_C0A5352.md),
+`441fccb..c0a5352`):** it repeats F-01 to F-04 (dispositions above; F-01 to F-03 are implemented on
+the G3 branch) and adds two findings, both amended on the G3 branch:
+
+- **R-01 (medium), recovery that replaces the bucket or distribution leaves the toolkit bound to the
+  old IDs. Amended (`bef3256`).** The exact-resource scope stays. The README's recovery step first
+  re-points the toolkit (`SiteBucketName`, `DistributionId`), reads both role policies back, and
+  compares the Route 53 alias target with the new distribution's domain, then dispatches with
+  `first-publication`. The bootstrap README's replacement section says the same.
+- **R-02 (low), a direct deploy can skip with no successor run. Amended (`90f8e02`).** Freshness uses
+  per-commit history, while GitHub triggers a push on its net diff, so a push that changes and
+  restores a file can supersede a queued run without starting one. A superseded direct run now
+  skips only if a `cd-<component>` run exists for the superseding commit or a later one on `main`
+  (`gh api …/actions/workflows/…/runs`, any status); otherwise, or if `gh` fails, it fails with the
+  dispatch command. The deploy job gains `actions: read` for that query, and only that job.
+
 ## History findings (read-only scan, 2026-12-02; rerun at A1)
 
 Values are deliberately not reproduced. The commands in A1 print locations only.
