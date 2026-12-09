@@ -113,16 +113,19 @@ export function deploySite({ distDir, stack = 'PortfolioStack', aws, headers, co
     );
   }
 
-  // 3) Bundles first, so the new shell never references a missing file.
+  // 3) Bundles first, so the new shell never references a missing file. `sync` is safe here: the
+  //    names are content-hashed, so a key that already exists already holds these bytes.
   const staticDir = join(distDir, 'static');
   const staticTarget = `s3://${bucket}/static/`;
   aws(['s3', 'sync', staticDir, staticTarget, '--cache-control', IMMUTABLE, '--no-progress']);
-  // 4) The shell and pages. Never `--delete` here: media under assets/ belongs to assets:sync.
+  // 4) The shell and pages, copied unconditionally: `sync` would skip a changed page whose size
+  //    matches and whose S3 copy is newer. Never deletes: media under assets/ belongs to assets:sync.
   aws([
     's3',
-    'sync',
+    'cp',
     distDir,
     `s3://${bucket}/`,
+    '--recursive',
     '--exclude',
     'static/*',
     '--exclude',

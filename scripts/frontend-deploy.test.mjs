@@ -70,6 +70,7 @@ function stubAws({ routes = ['/about'], failOn } = {}) {
 }
 
 const label = ({ args }) => args.slice(0, 2).join(' ');
+const isRecord = ({ args }) => args[3] === 's3://b/_release/frontend.json';
 const option = (args, name) => args[args.indexOf(name) + 1];
 const values = (args, name) => args.flatMap((arg, i) => (args[i - 1] === name ? [arg] : []));
 
@@ -174,7 +175,10 @@ describe('frontend-deploy', () => {
     assert.equal(option(bundles.args, '--cache-control'), 'public, max-age=31536000, immutable');
     assert.ok(!bundles.args.includes('--delete'));
 
-    assert.deepEqual(shell.args.slice(0, 4), ['s3', 'sync', dist, 's3://b/']);
+    // An unconditional copy: sync skips a changed page whose size matches and whose S3 copy is
+    // newer, which would leave the old shell live under a new release record.
+    assert.deepEqual(shell.args.slice(0, 4), ['s3', 'cp', dist, 's3://b/']);
+    assert.ok(shell.args.includes('--recursive'));
     assert.deepEqual(values(shell.args, '--exclude').toSorted(), ['assets/*', 'static/*']);
     assert.equal(option(shell.args, '--cache-control'), 'public, max-age=0, must-revalidate');
     assert.ok(!shell.args.includes('--delete'));
@@ -221,7 +225,7 @@ describe('frontend-deploy', () => {
       (args) => args[0] === 'cloudformation',
       (args) => args[1] === 'get-function',
       (args) => args[1] === 'sync' && args[3] === 's3://b/static/' && !args.includes('--delete'),
-      (args) => args[1] === 'sync' && args[3] === 's3://b/',
+      (args) => args[1] === 'cp' && args[3] === 's3://b/',
       (args) => args[1] === 'create-invalidation',
       (args) => args[1] === 'wait',
       (args) => args[1] === 'sync' && args.includes('--delete'),
@@ -240,8 +244,54 @@ describe('frontend-deploy', () => {
         /aws failed/,
         String(index),
       );
-      assert.ok(!calls.some(({ args }) => args[1] === 'cp'), `step ${index} wrote a record`);
+      assert.ok(!calls.some(isRecord), `step ${index} wrote a record`);
     }
+  });
+
+  it('uploads every shell file unconditionally and syncs only content-hashed bundles', (t) => {
+    // A changed page with the same size and an older mtime than its S3 copy: `s3 sync` would skip
+    // it. The stub can't model S3, so pin the command form instead.
+    const dist = site(t);
+    const { aws, calls } = stubAws();
+    deploySite({ distDir: dist, stack: 'PortfolioStack', aws, headers: COVERING, commit: COMMIT });
+    const root = calls.filter(({ args }) => args[0] === 's3' && args[3] === 's3://b/');
+    assert.equal(root.length, 1);
+    assert.equal(root[0].args[1], 'cp');
+    assert.ok(root[0].args.includes('--recursive'));
+    for (const call of calls.filter(({ args }) => args[1] === 'sync')) {
+      assert.equal(call.args[3], 's3://b/static/', 'sync only under static/');
+    }
+  });
+
+  it('repeats the whole sequence on a re-run and writes the record only at the end', (t) => {
+    const dist = site(t);
+    const failing = stubAws({ failOn: (args) => args[1] === 'create-invalidation' });
+    assert.throws(() =>
+      deploySite({
+        distDir: dist,
+        stack: 'PortfolioStack',
+        aws: failing.aws,
+        headers: COVERING,
+        commit: COMMIT,
+      }),
+    );
+    assert.ok(!failing.calls.some(isRecord));
+    const rerun = stubAws();
+    deploySite({
+      distDir: dist,
+      stack: 'PortfolioStack',
+      aws: rerun.aws,
+      headers: COVERING,
+      commit: COMMIT,
+    });
+    // The re-run uploads the shell again (cp, not a skipping sync) and records last.
+    assert.deepEqual(
+      failing.calls.map(label),
+      rerun.calls.slice(0, failing.calls.length).map(label),
+    );
+    assert.ok(rerun.calls.some(({ args }) => args[1] === 'cp' && args[3] === 's3://b/'));
+    assert.ok(isRecord(rerun.calls.at(-1)));
+    assert.equal(rerun.calls.filter(isRecord).length, 1);
   });
 
   it('never deletes at the bucket root or under assets/', (t) => {
