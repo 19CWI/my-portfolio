@@ -33,6 +33,7 @@ export const CONTROL_PATHS = {
     'scripts/frontend-deploy.mjs',
     'scripts/csp-coverage.mjs',
     'scripts/build-digest.mjs',
+    'scripts/artifact-archive.mjs',
     'scripts/cd-freshness.mjs',
   ],
   backend: ['.github/workflows/cd-backend.yml', 'scripts/cd-freshness.mjs'],

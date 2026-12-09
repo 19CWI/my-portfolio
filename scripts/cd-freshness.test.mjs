@@ -112,6 +112,7 @@ describe('cd-freshness', () => {
       'scripts/frontend-deploy.mjs',
       'scripts/csp-coverage.mjs',
       'scripts/build-digest.mjs',
+      'scripts/artifact-archive.mjs',
       'scripts/cd-freshness.mjs',
     ]);
     assert.deepEqual(CONTROL_PATHS.backend, [
