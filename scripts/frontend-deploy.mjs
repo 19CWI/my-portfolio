@@ -5,9 +5,10 @@
 //
 //   node scripts/frontend-deploy.mjs [--first-publication] <dist-dir> <headers-file> [stack=PortfolioStack]
 //
-// <headers-file> holds `curl -sI https://<site>/about`. GITHUB_SHA names the deployed commit.
-// --first-publication (a new or recovered stack) also accepts a 403 or 404 that carries the
-// enforcing CSP, and then deploys only to a bucket with no index.html and no release record.
+// <headers-file> holds `curl -sI https://<site>/about` (PROBE_PATH). GITHUB_SHA names the deployed
+// commit. --first-publication (a new or recovered stack) also accepts a 403 or 404 that carries the
+// enforcing CSP, and then deploys only while the bucket has no about/index.html (PROBE_KEY) and no
+// release record.
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,6 +19,11 @@ import { buildScripts, coverageProblems, enforcingCspFromHeaders } from './csp-c
 
 const IMMUTABLE = 'public, max-age=31536000, immutable';
 const REVALIDATE = 'public, max-age=0, must-revalidate';
+
+/** The page whose live headers the preflight and the publisher read (cd-frontend's curl). */
+export const PROBE_PATH = '/about';
+/** The object that serves PROBE_PATH: its prerendered index.html. */
+export const PROBE_KEY = PROBE_PATH.slice(1) + '/index.html';
 
 /**
  * URL paths of prerendered pages: every directory (outside the top-level `static/`) that holds an
@@ -133,13 +139,15 @@ export function deploySite({
   const bucket = output('SiteBucketName');
   const distributionId = output('DistributionId');
 
-  // First publication may follow an error response, so it is honored only on a bucket that has
-  // never held a release: it can't bypass the 2xx gate on a populated site.
+  // First publication may follow an error response, so it is honored only while the probed page
+  // and the release record are both absent. While PROBE_KEY is missing, the probe answers 403 or
+  // 404, so only this mode can proceed; once it exists, the probe answers 200 and the normal mode
+  // proceeds. Every interrupted state has a working retry, and a populated site still refuses.
   if (firstPublication) {
-    const present = presentKeys(aws, bucket, ['_release/frontend.json', 'index.html']);
+    const present = presentKeys(aws, bucket, ['_release/frontend.json', PROBE_KEY]);
     if (present.length > 0) {
       throw new Error(
-        `first-publication needs an empty site bucket, and it holds ${present.join(', ')}; deploy without first-publication.`,
+        `first-publication needs a site without ${PROBE_KEY} or a release record, and the bucket holds ${present.join(', ')}; deploy without first-publication.`,
       );
     }
   }

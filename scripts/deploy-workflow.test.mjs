@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import { COMPONENT_PATHS } from './cd-freshness.mjs';
+import { PROBE_PATH } from './frontend-deploy.mjs';
 
 const read = (path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const workflow = (name) =>
@@ -581,7 +582,7 @@ test('cd-frontend builds production pages, checks the live CSP, then deploys', (
   assert.ok(preflight, 'missing the preflight step');
   assert.match(preflight, /^ {10}FIRST_PUBLICATION: \$\{\{ inputs\.first-publication \}\}\r?$/m);
   const curl = preflight.indexOf(
-    'curl -sI https://iwamototech.ca/about > "$RUNNER_TEMP/live-headers.txt"',
+    `curl -sI https://iwamototech.ca${PROBE_PATH} > "$RUNNER_TEMP/live-headers.txt"`,
   );
   const check = preflight.indexOf(
     'node scripts/csp-coverage.mjs --require-enforcing frontend/dist - < "$RUNNER_TEMP/live-headers.txt"',
@@ -645,6 +646,12 @@ test('the README documents frontend CD and its two operator steps', () => {
   );
   assert.ok(
     section.includes('gh workflow run cd-frontend.yml --ref main -f first-publication=true'),
+  );
+  // CD-01: the sentinel is the probed page, not the root index.html.
+  assert.ok(
+    section
+      .replace(/\s+/g, ' ')
+      .includes('holds `about/index.html` (the probed page) or `_release/frontend.json`'),
   );
   // Since G1 the stack no longer uploads the site.
   assert.doesNotMatch(readme, /site directories already zipped|Lambda and site assets/);

@@ -422,8 +422,10 @@ Two steps stay with the operator:
   gh workflow run cd-frontend.yml --ref main -f first-publication=true
   ```
 
-  It still requires the enforcing CSP on that error response. It refuses unless the bucket holds no
-  `index.html` and no `_release/frontend.json`, so it can't bypass the 2xx check on a live site.
+  It still requires the enforcing CSP on that error response. It refuses once the bucket holds
+  `about/index.html` (the probed page) or `_release/frontend.json`, so it can't bypass the 2xx check
+  on a live site. If a run stops part-way, retry the same way. Once `about/index.html` exists,
+  `/about` returns 200 and a normal run (without the flag) finishes the job.
 
 ### Toolkit changes and troubleshooting
 

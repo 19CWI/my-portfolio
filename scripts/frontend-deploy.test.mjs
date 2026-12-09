@@ -10,6 +10,8 @@ import {
   cliOptions,
   deploySite,
   liveCspProblems,
+  PROBE_KEY,
+  PROBE_PATH,
   prerenderedRoutes,
 } from './frontend-deploy.mjs';
 
@@ -449,48 +451,56 @@ describe('frontend-deploy', () => {
     }
   });
 
-  // F-01: a new or recovered stack has no /about page yet, so the live check sees a 403 or 404
-  // that still carries the enforcing CSP (FORBIDDEN, NOT_FOUND). The flag is honored only on an
-  // empty bucket.
+  // F-01 and CD-01: a new or recovered stack has no page at the probe path yet, so the live check
+  // sees a 403 or 404 that still carries the enforcing CSP (FORBIDDEN, NOT_FOUND). The flag is
+  // honored only while the probed page (about/index.html) and the release record are both absent.
 
-  it('publishes a first release to an empty bucket behind a 403 or 404 with the CSP', (t) => {
+  it('derives the first-publication sentinel from the probe path', () => {
+    assert.equal(PROBE_PATH, '/about');
+    assert.equal(PROBE_KEY, 'about/index.html');
+  });
+
+  it('publishes a first release behind a 403 or 404 while the probed page is missing', (t) => {
     const dist = site(t);
-    for (const headers of [FORBIDDEN, NOT_FOUND]) {
-      const { aws, calls } = stubAws({ objects: ['assets/photo.jpg'] });
-      deploySite({ distDir: dist, aws, headers, commit: COMMIT, firstPublication: true });
-      const lists = calls.filter(({ args }) => args[1] === 'list-objects-v2');
-      assert.deepEqual(
-        lists.map(({ args }) => [option(args, '--bucket'), option(args, '--prefix')]).toSorted(),
-        [
-          ['b', '_release/frontend.json'],
-          ['b', 'index.html'],
-        ],
-      );
-      for (const { args } of lists) {
-        assert.equal(option(args, '--query'), 'Contents[].Key');
-        assert.equal(option(args, '--output'), 'json');
+    // Empty, or interrupted after the root page: either way /about still answers 403 or 404.
+    for (const objects of [['assets/photo.jpg'], ['index.html', 'favicon.svg', 'static/old.js']]) {
+      for (const headers of [FORBIDDEN, NOT_FOUND]) {
+        const { aws, calls } = stubAws({ objects });
+        deploySite({ distDir: dist, aws, headers, commit: COMMIT, firstPublication: true });
+        const lists = calls.filter(({ args }) => args[1] === 'list-objects-v2');
+        assert.deepEqual(
+          lists.map(({ args }) => [option(args, '--bucket'), option(args, '--prefix')]).toSorted(),
+          [
+            ['b', '_release/frontend.json'],
+            ['b', 'about/index.html'],
+          ],
+        );
+        for (const { args } of lists) {
+          assert.equal(option(args, '--query'), 'Contents[].Key');
+          assert.equal(option(args, '--output'), 'json');
+        }
+        // The check precedes every upload, and the full sequence still runs.
+        assert.ok(
+          calls.findLastIndex(({ args }) => args[1] === 'list-objects-v2') <
+            calls.findIndex(isUpload),
+        );
+        assert.ok(calls.at(-1) && isRecord(calls.at(-1)));
       }
-      // The emptiness check precedes every upload, and the full sequence still runs.
-      assert.ok(
-        calls.findLastIndex(({ args }) => args[1] === 'list-objects-v2') <
-          calls.findIndex(isUpload),
-      );
-      assert.ok(calls.at(-1) && isRecord(calls.at(-1)));
     }
   });
 
-  it('refuses first publication to a populated bucket before any upload', (t) => {
+  it('refuses first publication once the probed page or the record exists', (t) => {
     const dist = site(t);
     for (const objects of [
-      ['index.html', '_release/frontend.json'],
-      ['index.html'],
+      ['index.html', 'about/index.html', '_release/frontend.json'],
+      ['about/index.html'],
       ['_release/frontend.json'],
     ]) {
       for (const headers of [FORBIDDEN, COVERING]) {
         const { aws, calls } = stubAws({ objects });
         assert.throws(
           () => deploySite({ distDir: dist, aws, headers, commit: COMMIT, firstPublication: true }),
-          /first-publication.*empty/,
+          /first-publication.*holds/,
           objects.join(','),
         );
         assert.ok(!calls.some(isUpload), objects.join(','));
@@ -498,8 +508,50 @@ describe('frontend-deploy', () => {
       }
     }
     // A key that merely starts with a checked name doesn't count as the page.
-    const { aws } = stubAws({ objects: ['index.html.bak', '_release/frontend.json.old'] });
+    const { aws } = stubAws({ objects: ['about/index.html.bak', '_release/frontend.json.old'] });
     deploySite({ distDir: dist, aws, headers: FORBIDDEN, commit: COMMIT, firstPublication: true });
+  });
+
+  it('leaves every interrupted first publication a working retry', (t) => {
+    const dist = site(t);
+    // Interrupted after the root page: /about is still 403, so only the flag can proceed.
+    const rootOnly = ['index.html', 'favicon.svg'];
+    assert.throws(
+      () =>
+        deploySite({
+          distDir: dist,
+          aws: stubAws({ objects: rootOnly }).aws,
+          headers: FORBIDDEN,
+          commit: COMMIT,
+        }),
+      /2xx/,
+    );
+    const retry = stubAws({ objects: rootOnly });
+    deploySite({
+      distDir: dist,
+      aws: retry.aws,
+      headers: FORBIDDEN,
+      commit: COMMIT,
+      firstPublication: true,
+    });
+    assert.ok(retry.calls.some(isRecord));
+    // Interrupted after about/index.html but before the record: /about now answers 200, the flag
+    // refuses, and a normal retry proceeds.
+    const pagesOnly = ['index.html', 'about/index.html', 'favicon.svg'];
+    assert.throws(
+      () =>
+        deploySite({
+          distDir: dist,
+          aws: stubAws({ objects: pagesOnly }).aws,
+          headers: COVERING,
+          commit: COMMIT,
+          firstPublication: true,
+        }),
+      /first-publication/,
+    );
+    const normal = stubAws({ objects: pagesOnly });
+    deploySite({ distDir: dist, aws: normal.aws, headers: COVERING, commit: COMMIT });
+    assert.ok(normal.calls.some(isRecord));
   });
 
   it('refuses an error response without first publication, and never lists the bucket', (t) => {
