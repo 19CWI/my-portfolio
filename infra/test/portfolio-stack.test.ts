@@ -43,9 +43,30 @@ describe('PortfolioStack', () => {
     expect(code.length).toBeLessThan(10_240); // CloudFront Functions size limit
   });
 
+  it('leaves site uploads to the frontend pipeline', () => {
+    template.resourceCountIs('Custom::CDKBucketDeployment', 0);
+    template.resourceCountIs('AWS::Lambda::LayerVersion', 0);
+    const functions = Object.keys(template.findResources('AWS::Lambda::Function'));
+    expect(functions).toHaveLength(1);
+    expect(functions[0]).toMatch(/^ContactFunction/);
+    // The routes and the CSP still come from the build at synth.
+    const [fn] = Object.values(template.findResources('AWS::CloudFront::Function'));
+    expect(fn.Properties.FunctionCode).toBe(
+      spaRewriteCode(findPrerenderedRoutes(builds.siteDistPath), '/about'),
+    );
+    expect(headersPolicy(template).CustomHeadersConfig.Items[0].Value).toBe(
+      contentSecurityPolicy({
+        scriptHashes: [T_HASH],
+        scriptOrigins: [],
+        connectOrigins: [],
+        mode: 'report-only',
+      }),
+    );
+  });
+
   it('keeps every bucket private, encrypted, versioned and SSL-only', () => {
     const all = template.findResources('AWS::S3::Bucket');
-    // site + messages + access logs (BucketDeployment does not create buckets)
+    // site + messages + access logs
     expect(Object.keys(all)).toHaveLength(3);
     const buckets = Object.entries(all)
       .filter(([id]) => id.startsWith('SiteSiteBucket') || id.startsWith('ContactMessagesBucket'))
@@ -133,7 +154,7 @@ describe('PortfolioStack', () => {
       },
     });
 
-    // Only the contact function's own role policy (BucketDeployment has its own role).
+    // Only the contact function's own role policy.
     const policies = Object.values(template.findResources('AWS::IAM::Policy')).filter((p) =>
       JSON.stringify(p.Properties.Roles).includes('ContactFunctionServiceRole'),
     );
