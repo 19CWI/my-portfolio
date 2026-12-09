@@ -60,6 +60,38 @@ function directives(csp) {
   return map;
 }
 
+/**
+ * One script tag as the CSP sees it: `{ inline: "'sha256-…'" }`, `{ external: URL }`, or null for
+ * a same-origin script or a data block that never executes.
+ */
+function classify(open, body) {
+  const src = attr(open, 'src');
+  if (src !== undefined) {
+    const url = new URL(src, 'https://same-origin.invalid/');
+    return url.origin === 'https://same-origin.invalid' ? null : { external: url };
+  }
+  const type = (attr(open, 'type') ?? '').trim().toLowerCase();
+  if (NOT_EXECUTED.includes(type)) return null;
+  const digest = createHash('sha256')
+    .update(body.replaceAll('\r\n', '\n').replaceAll('\r', '\n'), 'utf8')
+    .digest('base64');
+  return { inline: `'sha256-${digest}'` };
+}
+
+/** The inline-script hashes and external script origins the pages need, deduped and sorted. */
+export function buildScripts(distDir) {
+  const hashes = new Set();
+  const origins = new Set();
+  for (const file of pages(distDir)) {
+    for (const { open, body } of scriptsIn(readFileSync(file, 'utf8'))) {
+      const script = classify(open, body);
+      if (script?.inline) hashes.add(script.inline);
+      if (script?.external) origins.add(script.external.origin);
+    }
+  }
+  return { inlineScriptHashes: [...hashes].toSorted(), scriptOrigins: [...origins].toSorted() };
+}
+
 /** Problems that keep `csp` from covering the pages in `distDir`; empty means covered. */
 export function coverageProblems(distDir, csp) {
   const problems = [];
@@ -73,25 +105,16 @@ export function coverageProblems(distDir, csp) {
     const html = readFileSync(file, 'utf8');
     const where = relative(distDir, file).replaceAll('\\', '/');
     for (const { open, body } of scriptsIn(html)) {
-      const src = attr(open, 'src');
-      if (src !== undefined) {
-        const url = new URL(src, 'https://same-origin.invalid/');
-        if (url.origin === 'https://same-origin.invalid') continue;
+      const script = classify(open, body);
+      if (script?.external) {
+        const url = script.external;
         externalScripts += 1;
         if (url.origin + url.pathname === CLOUDFLARE_BEACON) cloudflareBeacon = true;
         if (!scriptSrc.includes(url.origin)) {
           problems.push(`${where}: external script origin ${url.origin} is not in script-src`);
         }
-        continue;
-      }
-      const type = (attr(open, 'type') ?? '').trim().toLowerCase();
-      if (NOT_EXECUTED.includes(type)) continue;
-      const digest = createHash('sha256')
-        .update(body.replaceAll('\r\n', '\n').replaceAll('\r', '\n'), 'utf8')
-        .digest('base64');
-      const source = `'sha256-${digest}'`;
-      if (!scriptSrc.includes(source)) {
-        problems.push(`${where}: inline script ${source} is not in script-src`);
+      } else if (script?.inline && !scriptSrc.includes(script.inline)) {
+        problems.push(`${where}: inline script ${script.inline} is not in script-src`);
       }
     }
     if (/<style[\s>]/i.test(html) || /\sstyle\s*=/i.test(html)) {

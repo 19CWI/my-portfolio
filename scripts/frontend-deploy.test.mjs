@@ -1,0 +1,272 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { describe, it } from 'node:test';
+import { treeDigest } from './build-digest.mjs';
+import {
+  deployedRoutes,
+  deploySite,
+  liveCspProblems,
+  prerenderedRoutes,
+} from './frontend-deploy.mjs';
+
+const COMMIT = 'a'.repeat(40);
+const hash = (text) => `'sha256-${createHash('sha256').update(text, 'utf8').digest('base64')}'`;
+const BEACON_ORIGIN = 'https://static.cloudflareinsights.com';
+const BEACON = `<script type="module" src="${BEACON_ORIGIN}/beacon.min.js" data-cf-beacon="{}"></script>`;
+
+function tree(t, files) {
+  const root = mkdtempSync(join(tmpdir(), 'frontend-deploy-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [path, contents] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), contents);
+  }
+  return root;
+}
+
+const page = (body = '') => `<!doctype html><html><head><script>t()</script>${body}</head></html>`;
+const site = (t, extra = {}) =>
+  tree(t, {
+    'index.html': page(),
+    'about/index.html': page(),
+    'static/app-1234.js': 'console.log(1)',
+    'favicon.svg': '<svg/>',
+    ...extra,
+  });
+const headersWith = (csp) =>
+  `HTTP/2 200\r\ncontent-type: text/html\r\ncontent-security-policy: ${csp}\r\n\r\n`;
+const COVERING = headersWith(
+  `default-src 'self'; script-src 'self' ${hash('t()')}; connect-src 'self'`,
+);
+const viewerCode = (routes) =>
+  `var ROUTES = ${JSON.stringify(Object.fromEntries(routes.map((route) => [route, 1])))};
+var HOME = "/about";
+function handler(event) { return event.request; }`;
+
+/** A stub `aws` that records every call; `failOn` makes the first call matching it throw. */
+function stubAws({ routes = ['/about'], failOn } = {}) {
+  const calls = [];
+  const aws = (args, options = {}) => {
+    calls.push({ args, input: options.input });
+    if (failOn && failOn(args)) throw new Error('aws failed: ' + args.slice(0, 2).join(' '));
+    if (args[0] === 'cloudformation') {
+      return JSON.stringify([
+        { OutputKey: 'SiteBucketName', OutputValue: 'b' },
+        { OutputKey: 'DistributionId', OutputValue: 'D' },
+      ]);
+    }
+    if (args[1] === 'get-function') {
+      // The CLI writes the function code to its outfile argument.
+      writeFileSync(args.at(-1), viewerCode(routes));
+      return JSON.stringify({ ETag: 'E1' });
+    }
+    if (args[1] === 'create-invalidation') return 'I123\n';
+    return '';
+  };
+  return { aws, calls };
+}
+
+const label = ({ args }) => args.slice(0, 2).join(' ');
+const option = (args, name) => args[args.indexOf(name) + 1];
+const values = (args, name) => args.flatMap((arg, i) => (args[i - 1] === name ? [arg] : []));
+
+describe('frontend-deploy', () => {
+  it('matches the CDK route discovery', (t) => {
+    const dist = tree(t, {
+      'index.html': '',
+      'about/index.html': '',
+      'static/x/index.html': '',
+      'a/b/index.html': '',
+      'a/nothing.txt': '',
+    });
+    assert.deepEqual(prerenderedRoutes(dist), ['/a/b', '/about']);
+  });
+
+  it('parses the routes of the live viewer function', () => {
+    assert.deepEqual(deployedRoutes(viewerCode(['/about', '/experience'])), [
+      '/about',
+      '/experience',
+    ]);
+    assert.throws(() => deployedRoutes('function handler() {}'), /ROUTES/);
+  });
+
+  it('reports what the live CSP misses', (t) => {
+    const dist = site(t);
+    assert.deepEqual(liveCspProblems(dist, COVERING), []);
+    assert.ok(liveCspProblems(dist, headersWith("script-src 'self'")).length > 0);
+  });
+
+  it('refuses to upload when the live CSP does not cover the build', (t) => {
+    for (const [dist, headers] of [
+      // The inline-script hash is missing.
+      [site(t), headersWith("default-src 'self'; script-src 'self'; connect-src 'self'")],
+      // The build loads the beacon, and the live CSP doesn't allow its origin.
+      [site(t, { 'about/index.html': page(BEACON) }), COVERING],
+    ]) {
+      const { aws, calls } = stubAws();
+      assert.throws(
+        () => deploySite({ distDir: dist, stack: 'PortfolioStack', aws, headers, commit: COMMIT }),
+        /live CSP doesn't cover this build.*cd-infra/,
+      );
+      // The guard runs first: no describe-stacks, no s3, no invalidation.
+      assert.deepEqual(calls, []);
+    }
+  });
+
+  it('refuses to deploy a route the live viewer function does not know', (t) => {
+    const dist = site(t, { 'new/index.html': page() });
+    const { aws, calls } = stubAws({ routes: ['/about'] });
+    assert.throws(
+      () =>
+        deploySite({
+          distDir: dist,
+          stack: 'PortfolioStack',
+          aws,
+          headers: COVERING,
+          commit: COMMIT,
+        }),
+      /\/new.*infra deploy/,
+    );
+    assert.deepEqual(calls.map(label), [
+      'cloudformation describe-stacks',
+      'cloudfront get-function',
+    ]);
+    assert.ok(!calls.some(({ args }) => args[0] === 's3'));
+  });
+
+  it('uploads bundles, then the shell, invalidates, then prunes old bundles', (t) => {
+    const dist = site(t, { 'about/index.html': page(BEACON) });
+    const headers = headersWith(
+      `default-src 'self'; script-src 'self' ${hash('t()')} ${BEACON_ORIGIN}; connect-src 'self' https://cloudflareinsights.com`,
+    );
+    const { aws, calls } = stubAws();
+    const result = deploySite({
+      distDir: dist,
+      stack: 'PortfolioStack',
+      aws,
+      headers,
+      commit: COMMIT,
+    });
+    assert.deepEqual(result, { bucket: 'b', distributionId: 'D', invalidationId: 'I123' });
+
+    const [describe_, getFunction, bundles, shell, invalidate, wait, prune, record, ...rest] =
+      calls;
+    assert.deepEqual(rest, []);
+    assert.deepEqual(describe_.args.slice(0, 4), [
+      'cloudformation',
+      'describe-stacks',
+      '--stack-name',
+      'PortfolioStack',
+    ]);
+    assert.deepEqual(getFunction.args.slice(0, 2), ['cloudfront', 'get-function']);
+    assert.equal(option(getFunction.args, '--name'), 'PortfolioStack-spa-rewrite');
+    assert.equal(option(getFunction.args, '--stage'), 'LIVE');
+
+    assert.deepEqual(bundles.args.slice(0, 4), [
+      's3',
+      'sync',
+      join(dist, 'static'),
+      's3://b/static/',
+    ]);
+    assert.equal(option(bundles.args, '--cache-control'), 'public, max-age=31536000, immutable');
+    assert.ok(!bundles.args.includes('--delete'));
+
+    assert.deepEqual(shell.args.slice(0, 4), ['s3', 'sync', dist, 's3://b/']);
+    assert.deepEqual(values(shell.args, '--exclude').toSorted(), ['assets/*', 'static/*']);
+    assert.equal(option(shell.args, '--cache-control'), 'public, max-age=0, must-revalidate');
+    assert.ok(!shell.args.includes('--delete'));
+
+    assert.deepEqual(invalidate.args.slice(0, 2), ['cloudfront', 'create-invalidation']);
+    assert.equal(option(invalidate.args, '--distribution-id'), 'D');
+    assert.deepEqual(values(invalidate.args, '--paths'), ['/*']);
+    assert.deepEqual(wait.args.slice(0, 3), ['cloudfront', 'wait', 'invalidation-completed']);
+    assert.equal(option(wait.args, '--distribution-id'), 'D');
+    assert.equal(option(wait.args, '--id'), 'I123');
+
+    assert.deepEqual(prune.args.slice(0, 4), [
+      's3',
+      'sync',
+      join(dist, 'static'),
+      's3://b/static/',
+    ]);
+    assert.ok(prune.args.includes('--delete'));
+    assert.equal(option(prune.args, '--cache-control'), 'public, max-age=31536000, immutable');
+
+    // The release record is written last, once the build is fully live.
+    assert.deepEqual(record.args.slice(0, 4), ['s3', 'cp', '-', 's3://b/_release/frontend.json']);
+    assert.equal(option(record.args, '--cache-control'), 'no-store');
+    const written = JSON.parse(record.input);
+    assert.deepEqual(Object.keys(written).toSorted(), [
+      'commit',
+      'digest',
+      'inlineScriptHashes',
+      'routes',
+      'scriptOrigins',
+    ]);
+    assert.deepEqual(written, {
+      commit: COMMIT,
+      digest: treeDigest(dist),
+      inlineScriptHashes: [hash('t()')],
+      scriptOrigins: [BEACON_ORIGIN],
+      routes: ['/about'],
+    });
+  });
+
+  it('writes no release record when any earlier step fails', (t) => {
+    const dist = site(t);
+    const steps = [
+      (args) => args[0] === 'cloudformation',
+      (args) => args[1] === 'get-function',
+      (args) => args[1] === 'sync' && args[3] === 's3://b/static/' && !args.includes('--delete'),
+      (args) => args[1] === 'sync' && args[3] === 's3://b/',
+      (args) => args[1] === 'create-invalidation',
+      (args) => args[1] === 'wait',
+      (args) => args[1] === 'sync' && args.includes('--delete'),
+    ];
+    for (const [index, failOn] of steps.entries()) {
+      const { aws, calls } = stubAws({ failOn });
+      assert.throws(
+        () =>
+          deploySite({
+            distDir: dist,
+            stack: 'PortfolioStack',
+            aws,
+            headers: COVERING,
+            commit: COMMIT,
+          }),
+        /aws failed/,
+        String(index),
+      );
+      assert.ok(!calls.some(({ args }) => args[1] === 'cp'), `step ${index} wrote a record`);
+    }
+  });
+
+  it('never deletes at the bucket root or under assets/', (t) => {
+    const dist = site(t);
+    const { aws, calls } = stubAws();
+    deploySite({ distDir: dist, stack: 'PortfolioStack', aws, headers: COVERING, commit: COMMIT });
+    const s3 = calls.filter(({ args }) => args[0] === 's3');
+    for (const { args } of s3) {
+      if (args.includes('--delete')) assert.equal(args[3], 's3://b/static/');
+      if (args[3] === 's3://b/') assert.ok(values(args, '--exclude').includes('assets/*'));
+      assert.ok(!args.some((arg) => arg.includes('/assets/') && arg.startsWith('s3://')));
+      assert.notEqual(args[1], 'rm');
+    }
+  });
+
+  it('refuses a missing or malformed commit before any call', (t) => {
+    const dist = site(t);
+    for (const commit of [undefined, '', 'abc', 'A'.repeat(40)]) {
+      const { aws, calls } = stubAws();
+      assert.throws(
+        () =>
+          deploySite({ distDir: dist, stack: 'PortfolioStack', aws, headers: COVERING, commit }),
+        /commit/,
+      );
+      assert.deepEqual(calls, []);
+    }
+  });
+});
