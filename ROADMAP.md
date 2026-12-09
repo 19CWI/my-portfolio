@@ -86,12 +86,10 @@ launch content and post-launch operations.
 13. ✅ **Remove the origin migration code.** Removed the `legacy` and `cutover` stages, the
     `origin-stage` workflow input, and the `LegacyHttpApiId` parameter and permissions. The
     production probe found no application stack changes.
-14. 🔜 **Content-Security-Policy** response header tuned for the app
-    ([plan](docs/superpowers/plans/2026-12-02-csp-and-access-logs.md)). A build-derived CSP is live in
-    Report-Only since 2026-12-04 (74971f4), with the other security headers kept. The follow-up
-    (d187839, Zod `jitless`) is live and the browser reports no violations, also after the Node 26
-    release. Gate G3 passed on 2026-12-08 (the soak ended early; see the plan's Q5 amendment), and
-    enforcement (C1) is merged, waiting for its release.
+14. ✅ **Content-Security-Policy** response header tuned for the app
+    ([plan](docs/superpowers/plans/2026-12-02-csp-and-access-logs.md)). A build-derived CSP (hashes
+    for inline scripts, the Cloudflare beacon allowlisted, no `'unsafe-inline'`) is enforced since
+    2026-12-09 (1c530a7), with the other security headers kept. The browser reports no violations.
 15. ✅ **Keep pinned dependencies current.** Dependabot (PR #25) opens weekly grouped updates for npm,
     the SHA-pinned actions and the Terraform provider, with a 3-day cooldown.
 16. ✅ **Make `pnpm check` work locally without settings.** `pnpm check` runs the check-only
