@@ -924,8 +924,32 @@ waived by the operator (Q5 amendment). C1 follows on this branch.
   6. The operator states "go" in the session.
 - [x] **C1 (agent, TDD):** a PR changing `infra/cdk.json` `portfolio.csp.mode` to `"enforce"`. The Task 4 tests already cover both modes; update the `portfolio-app.test.ts` expectation for the real `cdk.json` to `mode: 'enforce'` first and see it fail. Run `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check` and commit `feat(infra): enforce the content security policy`. Owner merges.
 - [ ] **C2 (operator):** release as in B3 and B5-B7. No toolkit change is needed beyond the freeze and reopen. Gate G2 now expects only `Modify AWS::CloudFront::ResponseHeadersPolicy` (`Replacement: False`) plus BucketDeployment rows if site files changed.
-- [ ] **C3 (verify):** the agent's `curl -sI` loop shows `content-security-policy:` (enforcing) containing `upgrade-insecure-requests`, and no Report-Only header. The operator repeats the B8 browser checks: zero `Refused …` lines, the theme correct on reload in dark mode, the contact form delivers one email, `beacon.min.js` loads, `POST https://cloudflareinsights.com/cdn-cgi/rum` succeeds, and the Cloudflare dashboard records the visit.
+- [x] **C3 (verify):** the agent's `curl -sI` loop shows `content-security-policy:` (enforcing) containing `upgrade-insecure-requests`, and no Report-Only header. The operator repeats the B8 browser checks: zero `Refused …` lines, the theme correct on reload in dark mode, the contact form delivers one email, `beacon.min.js` loads, `POST https://cloudflareinsights.com/cdn-cgi/rum` succeeds, and the Cloudflare dashboard records the visit.
 - [ ] **C4 (rollback if C3 fails):** revert C1 (back to Report-Only) and release. Emergency path: protocol › CSP rollback. Then run the protocol on the pasted console output before trying again.
+
+**Result (2026-12-09, recorded by the orchestrator): enforced.** C4 wasn't needed.
+
+- **Build:** run `48361343813`, commit `1c530a7` (PR #38), assembly SHA-256
+  `27ba0a28ac3033ad5a4f5b4b55beae1a70c074bc07e01b597d8b667416ef5b4b`. `pnpm check`, the strict synth
+  and the coverage step passed.
+- **Change set:** `…changeSet/portfolio-1c530a701815-48361343813-fc68b839/…`, 3 rows:
+  `Modify SiteHeadersPolicy3220F567` (`Replacement: False`, so `ResponseHeadersPolicyId` stays
+  valid) and both `SiteDeploy…CustomResource` (`Conditional`, the usual custom-resource answer; the
+  site HTML changed with `dc14c88`).
+- **Freeze:** toolkit change set with only `FreezeAssets=true` (every ID physical,
+  `AllowWildcardIds=false`), `Modify StagingBucketPolicy` only. `release:verify` printed
+  `Verified 6 frozen objects … and 6 change-set asset references`, exit 0. Its output names the
+  staging bucket, which contains the account ID, unmasked; that's the publication plan's M-01,
+  already blocking I1.
+- **Headers:** `/`, `/about/`, `/contact/`, `/assets/resume.pdf`, a missing file (`403`) and
+  `www…/about` send the enforcing `Content-Security-Policy` with both Cloudflare origins and
+  `upgrade-insecure-requests`, and no Report-Only header. The live header covers a local production
+  build of `1c530a7`. `/` returns `200 …/about`; the function URL returns `403`.
+- **Operator browser (every route and `www`):** no console output on any page, `beacon.min.js`
+  `200`, `POST https://cloudflareinsights.com/cdn-cgi/rum` `204`, and one contact message produced
+  exactly one email.
+- **Reopened:** toolkit change set with only `FreezeAssets=false`, `Modify StagingBucketPolicy`
+  only, `reopen_wait=0`.
 - [ ] **C5:** ROADMAP #14 → ✅, recording the enforced commit and change-set ARN.
 
 ---
