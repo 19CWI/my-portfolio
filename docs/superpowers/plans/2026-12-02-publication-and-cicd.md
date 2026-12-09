@@ -399,7 +399,11 @@ supersedes it: accept the residual exposure and make the repo public.
 - Full gate before every commit: `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check`. Baselines
   on 2026-12-04: `test:tools` 124, infra 107, frontend 148, backend 22. The tests occasionally time
   out under parallel load; rerun once before calling anything a failure.
-- `infra/test/flag-decisions.ts` stays unchanged.
+- `infra/test/flag-decisions.ts` stays unchanged. **One exception (G1, 2026-12-09):** G1 removes
+  the BucketDeployment provider, so its two `CustomCDKBucketDeployment…` paths leave
+  `EXPECTED_CHANGES['partition-literals']`; nothing else changes. The
+  `@aws-cdk/aws-lambda:useCdkManagedLogGroup` rejection reason still names the BucketDeployment
+  function and went stale with G1; re-deciding that flag is separate work.
 - Changing a frontend build variable (`VITE_SITE_URL`, `VITE_CF_ANALYTICS_TOKEN`) triggers no
   workflow. After changing one, dispatch `gh workflow run cd-infra.yml --ref main`. The build may
   change the CSP, and I1b's same-commit digest rule keeps the frontend pending until the new
@@ -1556,24 +1560,27 @@ Precondition: F4 is done, and the CSP plan's Part C has enforced the CSP (G3 pas
 - Modify: `infra/test/portfolio-stack.test.ts` (new `it('leaves site uploads to the frontend pipeline')`;
   update the comments at lines 48 and 136 that mention `BucketDeployment`)
 
-- [ ] **Step 1: Failing test:** `resourceCountIs('Custom::CDKBucketDeployment', 0)` and
+- [x] **Step 1: Failing test:** `resourceCountIs('Custom::CDKBucketDeployment', 0)` and
       `resourceCountIs('AWS::Lambda::LayerVersion', 0)`. Exactly one `AWS::Lambda::Function` (the
       contact function). The `SiteHeadersPolicy` CSP and the `SiteSpaRewrite` route list are
       unchanged.
-- [ ] **Step 2:** `pnpm --filter @portfolio/infra test` should fail on it.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Infra tests should pass. Run `synth:check`, then list the resource types removed
+- [x] **Step 2:** `pnpm --filter @portfolio/infra test` should fail on it.
+- [x] **Step 3:** Implement.
+- [x] **Step 4:** Infra tests should pass. Run `synth:check`, then list the resource types removed
       against `main`'s `infra/cdk.check.out`. Expected removals (verified in the 2026-12-04 synth):
       2 × `Custom::CDKBucketDeployment`, 2 × `AWS::Lambda::LayerVersion`, the
       `CustomCDKBucketDeployment…` `AWS::Lambda::Function`, and its `AWS::IAM::Role` and
       `AWS::IAM::Policy`. Paste the list into the PR.
-- [ ] **Step 5:** Run the full gate and commit `feat(infra): leave site uploads to the frontend pipeline`.
+- [x] **Step 5:** Run the full gate and commit `feat(infra): leave site uploads to the frontend pipeline`.
 
 **Rollout (operator):** Use the operator release (Global Constraints). Save the change set's
 `describe-change-set` JSON for I4's guard replay (ARNs and values elided by the agent before it is
 committed as a fixture). `BucketDeployment` keeps
 objects on delete (`retainOnDelete` defaults to true), so the live site is unaffected. Expect the
-removals from Step 4, plus `Modify` on nothing else. Any `Replacement: True` means stop. Keep
+removals from Step 4, plus `Modify SiteSiteBucket7CA177D5` (its `Tags` lose the two
+`aws-cdk:cr-owned:*` tags that BucketDeployment added; the execution policy already grants
+`s3:PutBucketTagging` on `${SiteBucketPattern}`) and `CDKMetadata`, and nothing else (corrected
+2026-12-09; the original text said no `Modify`). Any `Replacement: True` means stop. Keep
 `InvokeDeploymentProvider`/`DeploymentLayers` in the execution policy until this release is
 executed. Task G4 removes them.
 
@@ -1596,7 +1603,7 @@ executed. Task G4 removes them.
   `headers` is the text of `curl -sI https://<site>/about`.
 - CLI: `node scripts/frontend-deploy.mjs <dist-dir> <headers-file> [stack=PortfolioStack]`.
 
-- [ ] **Step 1: Write failing tests:**
+- [x] **Step 1: Write failing tests:**
   - `it('matches the CDK route discovery')`: a fixture dist with `about/index.html`,
     `static/x/index.html` and `a/b/index.html` gives `['/a/b', '/about']`.
   - `it('refuses to upload when the live CSP does not cover the build')`: headers whose CSP lacks
@@ -1622,10 +1629,10 @@ executed. Task G4 removes them.
   - `it('writes no release record when any earlier step fails')`.
   - `it('never deletes at the bucket root or under assets/')`: no call has `--delete` with a
     destination other than `s3://b/static/`, and every root sync excludes `assets/*`.
-- [ ] **Step 2:** `pnpm test:tools` should fail.
-- [ ] **Step 3:** Implement with node built-ins only, because the OIDC job doesn't run `pnpm install`.
-- [ ] **Step 4:** `pnpm test:tools` should pass.
-- [ ] **Step 5:** Commit `feat(release): deploy the site behind route and CSP guards`.
+- [x] **Step 2:** `pnpm test:tools` should fail.
+- [x] **Step 3:** Implement with node built-ins only, because the OIDC job doesn't run `pnpm install`.
+- [x] **Step 4:** `pnpm test:tools` should pass.
+- [x] **Step 5:** Commit `feat(release): deploy the site behind route and CSP guards`.
 
 ### Task G2b: freshness guard (used by G3, H3 and I4; review finding 4)
 
@@ -1652,7 +1659,7 @@ executed. Task G4 removes them.
   used by I4's re-plan check (`infra`) and by a deploy job that `cd-infra` called (G3's
   `chained` input).
 
-- [ ] **Step 1: Failing tests:** a later commit under the component's paths supersedes, and a later
+- [x] **Step 1: Failing tests:** a later commit under the component's paths supersedes, and a later
       commit elsewhere (`docs/`, `infra/`) doesn't. The same commit doesn't. A shared-package change
       supersedes both components, and so does a commit touching only `turbo.json` or only
       `tsconfig.base.json`. A later `frontend/` or `backend/` commit supersedes `infra`, and an
@@ -1663,7 +1670,22 @@ executed. Task G4 removes them.
     **direct** deploy skips on the assumption that the newer commit triggered its own run, so the
     two lists must never drift. `cd-infra` doesn't need the match: a superseded infra run refuses
     rather than skips.
-- [ ] **Steps 2–4:** Fail, implement, pass. Commit `feat(cd): skip deploys that a later commit supersedes`.
+- [x] **Steps 2–4:** Fail, implement, pass. Commit `feat(cd): skip deploys that a later commit supersedes`.
+
+**G1, G2 and G2b result (2026-12-09, branch `feat/frontend-cd-prep`):** `a2f5730`, `307072d` and
+`3c82bcc`, each behind the full gate. G1 removes exactly the seven resources Step 4 lists and adds
+none. Deviations:
+
+- **G2 needed I1b's `treeDigest` early.** `scripts/build-digest.mjs` holds only `treeDigest`,
+  exactly as I1b defines it, with its own tests. I1b extends that file.
+- **`csp-coverage.mjs` exports `buildScripts(distDir)`,** so the release record's
+  `inlineScriptHashes` and `scriptOrigins` come from the same code as the CSP guard.
+  `coverageProblems`' behavior is unchanged.
+- **`deploySite` takes `commit`,** filled from `GITHUB_SHA` (40 lowercase hex characters, checked
+  before any call); the interface had no commit source. `get-function` writes the code to the CLI's
+  outfile.
+- **G2b's push-paths test** compares every CD workflow with a `push:` trigger and fails one without
+  `paths`. It skips while none has one (today); G3 makes it live.
 
 ### Task G3: `cd-frontend.yml`
 
@@ -1671,6 +1693,16 @@ executed. Task G4 removes them.
 bucket's exact physical name. Scope `gh-frontend`'s and `gh-infra-plan`'s site grants to it,
 keeping `aws:ResourceAccount` and the unconditioned `assets/*` Deny. Test that a second bucket
 matching `SiteBucketPattern` isn't covered.
+
+**Done in code (2026-12-09, `7862409`):** parameter `SiteBucketName` (default `unused`;
+`AllowedPattern` accepts only a generated `…-sitesitebucket…` name or `unused`, so no wildcard and
+no other bucket). The `GitHubDeployInputs` rule refuses `unused` whenever `GitHubSubjectPrefix` is
+set, so the update fails instead of silently dropping grants. `gh-frontend`'s list, put and
+`static/*` delete and `gh-infra-plan`'s `_release/*` read use it, still with `aws:ResourceAccount`;
+the `assets/*` Deny stays on `SiteBucketPattern`, unconditioned. Compact template 44,813 → 45,133
+bytes; resolved inline policies `gh-frontend` 1,232 → 1,292, `gh-infra-plan` 936 → 956. **Every
+toolkit update from now on passes `SiteBucketName`.** The live update and read-back below are still
+pending.
 
 Merging the template changes nothing live, and G3's workflow runs on push to `main`. So the
 reviewed `PortfolioToolkit` update with that parameter is executed, and both live role policies
