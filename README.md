@@ -146,11 +146,12 @@ width and height). The site-wide social card is
 ## AWS releases
 
 Production runs as `PortfolioStack` in `us-east-1`, deployed through the custom `PortfolioToolkit`
-bootstrap stack ([operator setup](infra/bootstrap/README.md)). GitHub never holds AWS credentials.
-It builds a fingerprinted release from `main`, with Lambda and site directories already zipped, so
-the fingerprint covers the exact archives AWS receives. On your workstation, the **prepare** role publishes
+bootstrap stack ([operator setup](infra/bootstrap/README.md)). GitHub holds no long-lived AWS
+credentials. It builds a fingerprinted release from `main`, with the Lambda code already zipped, so
+the fingerprint covers the exact archive AWS receives. On your workstation, the **prepare** role publishes
 its assets and creates a CloudFormation change set. A separate **execute** role reviews and applies
-that change set. Pull requests targeting `main` run CI.
+that change set. The stack doesn't upload the site: [frontend CD](#frontend-cd) publishes it from
+`main` through short-lived OIDC credentials. Pull requests targeting `main` run CI.
 
 ### One-time workstation setup
 
@@ -219,6 +220,9 @@ variables `HOSTED_ZONE_ID`, `VITE_SITE_URL`, `VITE_CF_ANALYTICS_TOKEN` and
 
 ### Releasing
 
+A release changes the stack: the CDN, its headers and CSP, the viewer function's routes and the
+contact service. It doesn't upload the site; [frontend CD](#frontend-cd) does.
+
 Pages request the AVIF/WebP variants that `pnpm assets:sync` generates, so run `pnpm assets:sync`
 (from a checkout that has the variant-generating script) before releasing a frontend that uses
 variants. Otherwise those images return 404. A sync is idempotent: rerunning it uploads only what's
@@ -261,7 +265,7 @@ missing or changed, which also completes a sync that stopped part-way.
    that ARN as `change_set_arn`. Exit code 2 means the change set would remove or replace an SES
    identity: stop and review.
 
-3. **Freeze, verify, review and execute.** The Lambda and site assets are referenced by key
+3. **Freeze, verify, review and execute.** The Lambda asset is referenced by key
    without a version, so without the freeze the reviewed change set doesn't fix the bytes that get
    deployed ([freeze procedure](infra/bootstrap/README.md#prepare-freeze-and-execute)). After all
    preparation, the toolkit administrator sets `FreezeAssets=true`. Then verify the frozen release.
@@ -315,6 +319,65 @@ missing or changed, which also completes a sync that stopped part-way.
    ```
 
    [Media publishing](assets/README.md)
+
+### Frontend CD
+
+[`cd-frontend`](.github/workflows/cd-frontend.yml) publishes the site to the site bucket.
+
+- **Triggers.** It runs on a push to `main` that touches the frontend's build inputs or its deploy
+  controls (the paths in `COMPONENT_PATHS.frontend`, `scripts/cd-freshness.mjs`). It also runs on a
+  manual dispatch from `main`, and when `cd-infra` calls it after an infra release.
+- **Approval.** The `build` job has no AWS access. The `deploy` job waits for approval of the `prod`
+  environment, which accepts only `main`, then assumes `gh-frontend` through OIDC.
+- **Order of checks.** The deploy skips when a newer frontend commit on `main` supersedes it; that
+  commit's own run deploys. A chained run fails instead and asks for a re-plan. Before assuming the
+  role, it checks:
+  - the artifact's checksum;
+  - every archive entry;
+  - that the live `/about` response is 2xx and carries an enforcing CSP covering this build.
+
+  Then it uploads in this order:
+  1. hashed bundles;
+  2. pages;
+  3. an invalidation;
+  4. pruning of old bundles, within `static/` only;
+  5. last, the release record `_release/frontend.json`.
+
+  It never writes or deletes `assets/` (that belongs to `pnpm assets:sync`).
+
+- **Known coupling.** Some changes need an infra release first, because the stack carries the route
+  table and the CSP: a new prerendered route, a changed inline script, or a beacon change. For those
+  the run fails before uploading, with "dispatch cd-infra (it chains cd-frontend)". Until `cd-infra`
+  exists, run the [release](#releasing) from the workstation, then re-run the failed `cd-frontend`
+  run.
+
+Two steps stay with the operator:
+
+- **Retiring a route.** The pipeline never prunes the bucket root. After the release without the
+  route is live, delete that route's `index.html` with the admin profile and invalidate both URLs.
+  Then check that neither still returns the retired page:
+
+  ```sh
+  route=old-route   # no leading or trailing slash
+  out() { aws cloudformation describe-stacks --stack-name PortfolioStack --profile admin --output text \
+    --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue"; }
+  aws s3 rm "s3://$(out SiteBucketName)/$route/index.html" --profile admin
+  id=$(aws cloudfront create-invalidation --distribution-id "$(out DistributionId)" --profile admin \
+    --paths "/$route" "/$route/index.html" --query Invalidation.Id --output text)
+  aws cloudfront wait invalidation-completed --distribution-id "$(out DistributionId)" --id "$id" --profile admin
+  curl -s "https://iwamototech.ca/$route" | grep -o '<title>[^<]*'              # not the retired page's title
+  curl -s "https://iwamototech.ca/$route/index.html" | grep -o '<title>[^<]*'
+  ```
+
+- **After creating or recovering the stack.** The bucket is empty and `/about` returns 403 or 404,
+  so a normal run stops at the 2xx check. Dispatch the first publication:
+
+  ```sh
+  gh workflow run cd-frontend.yml --ref main -f first-publication=true
+  ```
+
+  It still requires the enforcing CSP on that error response. It refuses unless the bucket holds no
+  `index.html` and no `_release/frontend.json`, so it can't bypass the 2xx check on a live site.
 
 ### Toolkit changes and troubleshooting
 

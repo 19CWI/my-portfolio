@@ -625,3 +625,22 @@ test('cd-frontend builds production pages, checks the live CSP, then deploys', (
     ],
   );
 });
+
+test('the README documents frontend CD and its two operator steps', () => {
+  const readme = read('README.md');
+  const section = readme.match(/^### Frontend CD\r?\n([\s\S]*?)^### /m)?.[1];
+  assert.ok(section, 'README › AWS releases › Frontend CD');
+  assert.match(section, /`prod`/);
+  assert.match(section, /dispatch cd-infra \(it chains cd-frontend\)/);
+  assert.match(section, /never prunes the bucket root/);
+  assert.match(section, /--paths "\/\$route" "\/\$route\/index\.html"/);
+  assert.match(
+    section,
+    /aws s3 rm "s3:\/\/\$\(out SiteBucketName\)\/\$route\/index\.html" --profile admin/,
+  );
+  assert.ok(
+    section.includes('gh workflow run cd-frontend.yml --ref main -f first-publication=true'),
+  );
+  // Since G1 the stack no longer uploads the site.
+  assert.doesNotMatch(readme, /site directories already zipped|Lambda and site assets/);
+});
