@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
+import { COMPONENT_PATHS } from './cd-freshness.mjs';
 
 const read = (path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const workflow = (name) =>
@@ -353,6 +354,21 @@ test('the analytics token reaches production builds only', () => {
     /^      VITE_CF_ANALYTICS_TOKEN: \$\{\{ inputs\.target == 'production' && vars\.VITE_CF_ANALYTICS_TOKEN \|\| '' \}\}$/m,
   );
   assert.equal(source.match(/VITE_CF_ANALYTICS_TOKEN/g).length, 2, 'only the build job env line');
+
+  // cd-frontend always builds for production: the token sits on its build job's env line only,
+  // next to the site URL, and no other CD workflow names it (release-build.yml, Part I, aside).
+  const frontend = workflow('cd-frontend');
+  const frontendEnv = frontend.match(
+    /^  build:\r?\n[\s\S]*?^    env:\r?\n([\s\S]*?)^    steps:/m,
+  )[1];
+  assert.match(
+    frontendEnv,
+    /^      VITE_SITE_URL: \$\{\{ vars\.VITE_SITE_URL \}\}\r?\n      VITE_CF_ANALYTICS_TOKEN: \$\{\{ vars\.VITE_CF_ANALYTICS_TOKEN \}\}\r?$/m,
+  );
+  assert.equal(frontend.match(/VITE_CF_ANALYTICS_TOKEN/g).length, 2, 'only the build job env line');
+  for (const name of ['cd-backend', 'cd-infra', 'terraform'].filter(cdWorkflowExists)) {
+    assert.doesNotMatch(workflow(name), /VITE_CF_ANALYTICS_TOKEN/, name);
+  }
 });
 
 test('release builds check the strict synth CSP against the built pages', () => {
@@ -375,84 +391,237 @@ test('pnpm check ends with the CSP coverage check over the check-only synth', ()
   );
 });
 
-// F4: cd-frontend.yml is the name gh-frontend trusts, a direct-dispatch probe until G3 replaces it.
-// The untrusted-name probe (oidc-probe.yml) was deleted after its denial (F4 Step 6).
-test('the OIDC probe reads only the token claims and the caller identity of gh-frontend', () => {
+// Part G onward: each CD workflow builds without AWS, then deploys from main through an environment.
+// The rows join as their workflows land: cd-frontend (G3), cd-backend (H3); cd-infra and terraform
+// add their own rows (a plan job in prod-plan) when they exist.
+const CD_WORKFLOWS = [
+  { file: 'cd-frontend', component: 'frontend', called: true, preflight: true },
+  { file: 'cd-backend', component: 'backend', called: true, preflight: false },
+];
+const cdWorkflowExists = (file) =>
+  existsSync(new URL('../.github/workflows/' + file + '.yml', import.meta.url));
+/** The steps of a job, each as the text from its `- ` line to the next step. */
+const jobSteps = (job) => job.split(/^ {6}- /m).slice(1);
+const FRESH = "if: steps.fresh.outputs.superseded == ''";
+/** Whether a trigger block declares `name` as a boolean input that defaults to false. */
+const booleanInput = (block, name) =>
+  new RegExp(
+    '^ {6}' +
+      name +
+      ':\\r?\\n(?: {8}description: .*\\r?\\n)? {8}type: boolean\\r?\\n {8}default: false\\r?$',
+    'm',
+  ).test(block);
+
+test('CD workflows build without AWS and deploy from main through prod', () => {
+  // F4's untrusted-name probe was deleted after its denial; cd-frontend replaced F4's placeholder.
   assert.ok(!existsSync(new URL('../.github/workflows/oidc-probe.yml', import.meta.url)));
-  for (const name of ['cd-frontend']) {
-    const source = workflow(name);
+  const rows = CD_WORKFLOWS.filter(({ file }) => cdWorkflowExists(file));
+  assert.ok(
+    rows.some(({ file }) => file === 'cd-frontend'),
+    'cd-frontend.yml exists',
+  );
+  for (const { file, component, called, preflight } of rows) {
+    const source = workflow(file);
+    const at = (what) => `${file}: ${what}`;
+
+    // Triggers: push to main on the component's freshness paths, dispatch and (if called) call.
     const triggers = source.match(/^on:\r?\n([\s\S]*?)^permissions:/m)?.[1];
-    assert.ok(triggers, name + ': on, then permissions');
+    assert.ok(triggers, at('on, then permissions'));
     assert.deepEqual(
       [...triggers.matchAll(/^ {2}([\w-]+):/gm)].map((match) => match[1]),
-      ['workflow_dispatch'],
-      name,
+      ['push', 'workflow_dispatch', ...(called ? ['workflow_call'] : [])],
+      at('triggers'),
     );
-    assert.doesNotMatch(triggers, /inputs:/, name);
-    assert.match(source, /^permissions:\r?\n {2}contents: read\r?\n(?! )/m, name);
-
-    assert.deepEqual(jobIds(source), ['probe'], name);
-    const job = jobBlock(source, 'probe');
-    // No `if: github.ref == …`: the prod environment's branch policy must be what rejects another
-    // branch (Step 5).
-    assert.doesNotMatch(job, /^ {4}if:/m, name);
-    assert.match(job, /^ {4}environment: prod\r?$/m, name);
-    assert.match(
-      job,
-      /^ {4}permissions:\r?\n {6}id-token: write\r?\n {6}contents: read\r?\n(?! {6})/m,
-    );
-    // id-token appears once: at job level, never at workflow level.
-    assert.equal(source.match(/id-token/g).length, 1, name);
-
+    assert.doesNotMatch(source, /pull_request/, at('no pull_request trigger'));
+    const push = /^ {2}push:\r?\n((?: {4}.*\r?\n)+)/m.exec(triggers)[1];
+    assert.match(push, /^ {4}branches: \[main\]\r?$/m, at('push branches'));
+    const paths = [...push.matchAll(/^ {6}- ['"]?([^'"\r\n]+)['"]?\r?$/gm)].map((m) => m[1]);
     assert.deepEqual(
-      (source.match(/uses: [\w./-]+@/g) ?? []).map((uses) => uses.slice(6, -1)),
-      ['actions/github-script', 'aws-actions/configure-aws-credentials'],
-      name,
+      paths,
+      COMPONENT_PATHS[component].map((path) => (path.endsWith('/') ? path + '**' : path)),
+      at('push paths are the freshness paths: directories with /**, files as-is'),
     );
+    const callBlock = /^ {2}workflow_call:\r?\n((?: {4}.*\r?\n)+)/m.exec(triggers)?.[1] ?? '';
+    const dispatchBlock = /^ {2}workflow_dispatch:\r?\n((?: {4}.*\r?\n)*)/m.exec(triggers)[1];
+    if (called) assert.ok(booleanInput(callBlock, 'chained'), at('workflow_call input chained'));
+    if (preflight) {
+      assert.ok(booleanInput(dispatchBlock, 'first-publication'), at('dispatch first-publication'));
+      assert.ok(booleanInput(callBlock, 'first-publication'), at('call first-publication'));
+    }
+
+    // Read-only by default; each job declares its own permissions, and id-token appears once.
+    assert.match(source, /^permissions:\r?\n {2}contents: read\r?\n(?! )/m, at('permissions'));
+    assert.deepEqual(jobIds(source), ['build', 'deploy'], at('jobs'));
+    assert.equal(source.match(/id-token/g).length, 1, at('id-token once'));
+    const build = jobBlock(source, 'build');
+    const deploy = jobBlock(source, 'deploy');
+    assert.match(build, /^ {4}permissions:\r?\n {6}contents: read\r?\n(?! {6})/m, at('build'));
     assert.match(
-      job,
-      /^ {10}role-to-assume: arn:aws:iam::\$\{\{ secrets\.PORTFOLIO_AWS_ACCOUNT \}\}:role\/portfolio-portfolio-gh-frontend\r?$/m,
-      name,
+      deploy,
+      /^ {4}permissions:\r?\n {6}id-token: write\r?\n {6}contents: read\r?\n(?! {6})/m,
+      at('deploy permissions'),
     );
-    assert.match(job, /^ {10}aws-region: us-east-1\r?$/m, name);
-    assert.match(job, /^ {10}mask-aws-account-id: true\r?$/m, name);
-    // OIDC only: nothing that would let the action use other credentials or hide a denial.
+    assert.doesNotMatch(build, /id-token|environment:|configure-aws-credentials|secrets\./);
+
+    // The deploy job: prod, after the build, in the one production write queue, no install.
+    assert.match(deploy, /^ {4}needs: build\r?$/m, at('needs build'));
+    assert.match(deploy, /^ {4}environment: prod\r?$/m, at('environment'));
+    assert.match(
+      deploy,
+      /^ {4}concurrency:\r?\n {6}group: prod-write\r?\n {6}cancel-in-progress: false\r?\n {6}queue: max\r?\n(?! {6})/m,
+      at('deploy concurrency'),
+    );
+    assert.doesNotMatch(source, /^concurrency:/m, at('no workflow-level concurrency'));
+    assert.doesNotMatch(build, /concurrency:/, at('the build stays outside prod-write'));
+    assert.doesNotMatch(deploy, /pnpm (?:install|i\b)|action-setup/, at('no pnpm in the OIDC job'));
+    assert.doesNotMatch(deploy, /^ {4}if:/m, at('the prod environment branch policy decides'));
+
+    // Every checkout keeps no credentials.
+    const checkouts = source.match(
+      /uses: actions\/checkout@[^\n]*\n(?: {8}with:\n(?: {10}.*\n)+)?/g,
+    );
+    assert.equal(checkouts.length, 2, at('one checkout per job'));
+    for (const checkout of checkouts) assert.match(checkout, /^ {10}persist-credentials: false$/m);
+
+    // First after checkout: freshness. A direct run skips when superseded; a chained run refuses.
+    const steps = jobSteps(deploy);
+    assert.match(steps[0], /^uses: actions\/checkout@/, at('checkout first'));
+    assert.match(steps[0], /^ {10}fetch-depth: 0\r?$/m, at('full history for freshness'));
+    const fresh = steps[1];
+    assert.match(fresh, /^ {8}id: fresh\r?$/m, at('freshness step id'));
+    assert.match(fresh, /^ {10}CHAINED: \$\{\{ inputs\.chained \}\}\r?$/m, at('chained via env'));
+    assert.match(
+      fresh,
+      new RegExp(
+        '^ {10}if \\[ "\\$CHAINED" = true \\]; then\\r?\\n' +
+          ' {12}node scripts/cd-freshness\\.mjs --refuse "\\$GITHUB_SHA" ' +
+          component +
+          '\\r?\\n {10}else\\r?\\n' +
+          ' {12}node scripts/cd-freshness\\.mjs "\\$GITHUB_SHA" ' +
+          component +
+          '\\r?\\n {10}fi\\r?$',
+        'm',
+      ),
+      at('freshness command'),
+    );
+    for (const step of steps.slice(2)) {
+      assert.ok(step.includes('\n        ' + FRESH), at('gated: ' + step.split('\n')[0]));
+    }
+    // Inputs and secrets reach scripts only through env.
+    for (const step of [...steps, ...jobSteps(build)]) {
+      const script = step.slice(step.indexOf('run:'));
+      if (step.includes('run:')) assert.doesNotMatch(script, /\$\{\{/, at('no ${{ in run'));
+    }
+
+    // Artifacts: one day, checksummed by the build and checked before use.
+    const upload = build.slice(build.indexOf('actions/upload-artifact@'));
+    assert.match(upload, /^ {10}retention-days: 1\r?$/m, at('retention'));
+    assert.match(upload, /^ {10}if-no-files-found: error\r?$/m, at('upload must find files'));
+    assert.match(build, /sha256sum \S+ > SHA256SUMS/, at('build writes SHA256SUMS'));
+    const order = (...needles) => {
+      const found = needles.map((needle) => deploy.indexOf(needle));
+      assert.ok(
+        found.every((index, i) => index >= 0 && (i === 0 || index > found[i - 1])),
+        at('in order: ' + needles.join(' | ')),
+      );
+    };
+    order(
+      'actions/download-artifact@',
+      'sha256sum -c SHA256SUMS',
+      'node scripts/artifact-archive.mjs ',
+      'aws-actions/configure-aws-credentials@',
+    );
+
+    // OIDC only, to the component's role.
+    assert.match(
+      deploy,
+      new RegExp(
+        '^ {10}role-to-assume: arn:aws:iam::\\$\\{\\{ secrets\\.PORTFOLIO_AWS_ACCOUNT \\}\\}:role/portfolio-portfolio-gh-' +
+          component +
+          '\\r?$',
+        'm',
+      ),
+      at('role'),
+    );
+    assert.match(deploy, /^ {10}aws-region: us-east-1\r?$/m, at('region'));
+    assert.match(deploy, /^ {10}mask-aws-account-id: true\r?$/m, at('mask'));
     assert.doesNotMatch(
       source,
-      /aws-access-key-id|aws-secret-access-key|aws-session-token|web-identity-token-file|role-chaining|force-skip-oidc|continue-on-error|vars\.|AWS_[A-Z_]+:/,
-      name,
+      /aws-access-key-id|aws-secret-access-key|aws-session-token|web-identity-token-file|role-chaining|force-skip-oidc|continue-on-error/,
+      at('OIDC only'),
     );
-
-    // The only command: the caller ARN, with any 12-digit number replaced even if unmasked.
-    const runs = [...job.matchAll(/^ {8}run: (.*)$/gm)].map((match) => match[1].trim());
     assert.deepEqual(
-      runs,
-      ["aws sts get-caller-identity --query Arn --output text | sed -E 's/[0-9]{12}/<account>/'"],
-      name,
-    );
-    // bash with pipefail, so a failed sts call can't hide behind sed.
-    assert.match(job, /^ {8}shell: bash\r?$/m, name);
-
-    // The script keeps only the token's payload segment, decodes it and prints six named claims; the
-    // token itself is never held in a variable, printed, saved or exported.
-    const script = job.match(/^ {10}script: \|\r?\n((?: {12}.*\r?\n|\r?\n)+)/m)?.[1];
-    assert.ok(script, name + ': inline script');
-    assert.equal(script.match(/getIDToken/g).length, 1, name);
-    assert.match(
-      script,
-      /= \(await core\.getIDToken\('sts\.amazonaws\.com'\)\)\.split\('\.'\)\[1\];\r?\n.*Buffer\.from\(\w+, 'base64url'\)/,
-      name,
-    );
-    assert.doesNotMatch(
-      script,
-      /setOutput|exportVariable|saveState|setSecret|console\.|process\.stdout|GITHUB_(OUTPUT|ENV|STATE|STEP_SUMMARY)|summary|token\s*=|JSON\.stringify\(claims\)/,
-      name,
-    );
-    const printed = script.match(/\[((?:\s*'\w+',?)+)\s*\]/)?.[1].match(/\w+/g);
-    assert.deepEqual(
-      printed,
-      ['sub', 'job_workflow_ref', 'workflow_ref', 'ref', 'event_name', 'environment'],
-      name,
+      [...new Set(source.match(/secrets\.\w+/g))],
+      ['secrets.PORTFOLIO_AWS_ACCOUNT'],
+      at('the one secret'),
     );
   }
+});
+
+test('cd-frontend builds production pages, checks the live CSP, then deploys', () => {
+  const source = workflow('cd-frontend');
+  const build = jobBlock(source, 'build');
+  const deploy = jobBlock(source, 'deploy');
+  assert.match(build, /^ {6}VITE_SITE_URL: \$\{\{ vars\.VITE_SITE_URL \}\}\r?$/m);
+  assert.match(build, /^ {8}run: pnpm install --frozen-lockfile\r?$/m);
+  assert.match(build, /^ {8}run: pnpm turbo run build --filter=@portfolio\/frontend\.\.\.\r?$/m);
+  assert.match(build, /tar -C frontend\/dist -cf site\.tar \.\r?$/m);
+  assert.match(build, /sha256sum site\.tar > SHA256SUMS\r?$/m);
+  assert.match(build, /^ {10}name: frontend-site-\$\{\{ github\.sha \}\}\r?$/m);
+  assert.match(deploy, /^ {10}name: frontend-site-\$\{\{ github\.sha \}\}\r?$/m);
+
+  // Credential-free preflight before AWS: the live /about headers must carry an enforcing CSP that
+  // covers this build; first-publication also accepts a 403 or 404.
+  const preflight = workflowStep(deploy, 'Check that the live CSP covers this build');
+  assert.ok(preflight, 'missing the preflight step');
+  assert.match(preflight, /^ {10}FIRST_PUBLICATION: \$\{\{ inputs\.first-publication \}\}\r?$/m);
+  const curl = preflight.indexOf(
+    'curl -sI https://iwamototech.ca/about > "$RUNNER_TEMP/live-headers.txt"',
+  );
+  const check = preflight.indexOf(
+    'node scripts/csp-coverage.mjs --require-enforcing frontend/dist - < "$RUNNER_TEMP/live-headers.txt"',
+  );
+  const first = preflight.indexOf(
+    'node scripts/csp-coverage.mjs --require-enforcing --first-publication frontend/dist - < "$RUNNER_TEMP/live-headers.txt"',
+  );
+  assert.ok(curl >= 0 && check > curl && first > curl, 'capture, then check');
+  assert.match(preflight, /dispatch cd-infra \(it chains cd-frontend\)/);
+  assert.match(preflight, /set -euo pipefail/);
+  assert.ok(
+    deploy.indexOf('- name: Check that the live CSP covers this build') >
+      deploy.indexOf('node scripts/artifact-archive.mjs ') &&
+      deploy.indexOf('- name: Check that the live CSP covers this build') <
+        deploy.indexOf('aws-actions/configure-aws-credentials@'),
+    'unpack, preflight, then configure AWS',
+  );
+  assert.match(
+    deploy,
+    /node scripts\/artifact-archive\.mjs "\$RUNNER_TEMP\/artifact\/site\.tar" frontend\/dist\r?$/m,
+  );
+
+  // The publisher reads the same capture after AWS is configured.
+  const publish = workflowStep(deploy, 'Deploy the site');
+  assert.ok(publish, 'missing the publish step');
+  assert.match(publish, /^ {10}FIRST_PUBLICATION: \$\{\{ inputs\.first-publication \}\}\r?$/m);
+  assert.match(
+    publish,
+    /^ {12}node scripts\/frontend-deploy\.mjs frontend\/dist "\$RUNNER_TEMP\/live-headers\.txt"\r?$/m,
+  );
+  assert.match(
+    publish,
+    /^ {12}node scripts\/frontend-deploy\.mjs --first-publication frontend\/dist "\$RUNNER_TEMP\/live-headers\.txt"\r?$/m,
+  );
+  assert.ok(
+    deploy.indexOf('aws-actions/configure-aws-credentials@') <
+      deploy.indexOf('- name: Deploy the site'),
+  );
+  assert.deepEqual(
+    (deploy.match(/uses: [\w./-]+@/g) ?? []).map((uses) => uses.slice(6, -1)),
+    [
+      'actions/checkout',
+      'actions/setup-node',
+      'actions/download-artifact',
+      'aws-actions/configure-aws-credentials',
+    ],
+  );
 });
