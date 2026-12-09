@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { COMPONENT_PATHS, SHARED_PATHS, supersededBy } from './cd-freshness.mjs';
+import { COMPONENT_PATHS, CONTROL_PATHS, SHARED_PATHS, supersededBy } from './cd-freshness.mjs';
 
 const CLI = fileURLToPath(new URL('cd-freshness.mjs', import.meta.url));
 const BASE_FILES = [
@@ -52,7 +52,26 @@ function repos(t) {
   const base = commit(...BASE_FILES);
   run(root, 'clone', '-q', origin, runner);
   const git = (args) => run(runner, ...args);
-  return { base, commit, git, runner, root };
+  /** Rewrites main: reset to the base and force-push a different commit. */
+  const rewrite = () => {
+    run(author, 'reset', '-q', '--hard', base);
+    writeFileSync(join(author, 'docs', 'rewritten.md'), 'rewritten');
+    run(author, 'add', '-A');
+    run(author, 'commit', '-q', '-m', 'rewritten');
+    run(author, 'push', '-q', '--force', 'origin', 'main');
+  };
+  /** A commit pushed only to a side branch, never to main. */
+  const sideCommit = () => {
+    run(author, 'checkout', '-q', '-b', 'side');
+    writeFileSync(join(author, 'frontend', 'src', 'side.ts'), 'side');
+    run(author, 'add', '-A');
+    run(author, 'commit', '-q', '-m', 'side');
+    run(author, 'push', '-q', 'origin', 'side');
+    const sha = run(author, 'rev-parse', 'HEAD');
+    run(author, 'checkout', '-q', 'main');
+    return sha;
+  };
+  return { base, commit, git, rewrite, sideCommit, runner, root };
 }
 
 function cli(cwd, args, root) {
@@ -88,11 +107,40 @@ describe('cd-freshness', () => {
       'tsconfig.base.json',
       '.nvmrc',
     ]);
-    assert.deepEqual(COMPONENT_PATHS.frontend, ['frontend/', ...SHARED_PATHS]);
-    assert.deepEqual(COMPONENT_PATHS.backend, ['backend/', ...SHARED_PATHS]);
+    assert.deepEqual(CONTROL_PATHS.frontend, [
+      '.github/workflows/cd-frontend.yml',
+      'scripts/frontend-deploy.mjs',
+      'scripts/csp-coverage.mjs',
+      'scripts/build-digest.mjs',
+      'scripts/cd-freshness.mjs',
+    ]);
+    assert.deepEqual(CONTROL_PATHS.backend, [
+      '.github/workflows/cd-backend.yml',
+      'scripts/cd-freshness.mjs',
+    ]);
+    assert.deepEqual(COMPONENT_PATHS.frontend, [
+      'frontend/',
+      ...SHARED_PATHS,
+      ...CONTROL_PATHS.frontend,
+    ]);
+    assert.deepEqual(COMPONENT_PATHS.backend, [
+      'backend/',
+      ...SHARED_PATHS,
+      ...CONTROL_PATHS.backend,
+    ]);
     assert.deepEqual(
       COMPONENT_PATHS.infra.toSorted(),
-      ['infra/', ':(exclude)infra/bootstrap/', 'frontend/', 'backend/', ...SHARED_PATHS].toSorted(),
+      [
+        ...new Set([
+          'infra/',
+          ':(exclude)infra/bootstrap/',
+          'frontend/',
+          'backend/',
+          ...SHARED_PATHS,
+          ...CONTROL_PATHS.frontend,
+          ...CONTROL_PATHS.backend,
+        ]),
+      ].toSorted(),
     );
   });
 
@@ -156,6 +204,60 @@ describe('cd-freshness', () => {
       ),
     );
     assert.equal(cli(runner, ['--refuse', base, 'infra'], root).status, 1);
+  });
+
+  it('a later deployment-control commit supersedes the deploys it controls', (t) => {
+    const cases = [
+      ['scripts/frontend-deploy.mjs', ['frontend', 'infra'], ['backend']],
+      ['scripts/cd-freshness.mjs', ['frontend', 'backend', 'infra'], []],
+      ['.github/workflows/cd-backend.yml', ['backend', 'infra'], ['frontend']],
+    ];
+    for (const [path, superseded, untouched] of cases) {
+      const { base, commit, git } = repos(t);
+      const sha = commit(path);
+      for (const component of superseded) {
+        assert.equal(supersededBy({ sha: base, component, git }), sha, `${path} ${component}`);
+      }
+      for (const component of untouched) {
+        assert.equal(supersededBy({ sha: base, component, git }), null, `${path} ${component}`);
+      }
+    }
+  });
+
+  it('fails closed when the commit is no longer, or never was, on main', (t) => {
+    {
+      const { commit, git, rewrite, runner, root } = repos(t);
+      const candidate = commit('frontend/src/b.ts');
+      git(['fetch', '-q', 'origin']);
+      rewrite();
+      assert.throws(
+        () => supersededBy({ sha: candidate, component: 'frontend', git }),
+        new RegExp(`${candidate} is not on origin/main; nothing to deploy`),
+      );
+      for (const args of [
+        [candidate, 'frontend'],
+        ['--refuse', candidate, 'infra'],
+      ]) {
+        const result = cli(runner, args, root);
+        assert.equal(result.status, 1, args.join(' '));
+        assert.match(result.stderr, /is not on origin\/main; nothing to deploy/);
+        assert.equal(result.output, '');
+      }
+    }
+    {
+      const { git, sideCommit, runner, root } = repos(t);
+      const side = sideCommit();
+      git(['fetch', '-q', 'origin', 'side']);
+      const result = cli(runner, [side, 'frontend'], root);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, new RegExp(`${side} is not on origin/main; nothing to deploy`));
+      assert.equal(result.output, '');
+      // An unknown object is a git error, not "not an ancestor", and still fails.
+      const unknown = cli(runner, ['f'.repeat(40), 'frontend'], root);
+      assert.equal(unknown.status, 1);
+      assert.match(unknown.stderr, /git failed/);
+      assert.doesNotMatch(unknown.stderr, /nothing to deploy/);
+    }
   });
 
   it('never answers when git fails', (t) => {
