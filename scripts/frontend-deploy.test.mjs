@@ -100,6 +100,25 @@ describe('frontend-deploy', () => {
     assert.ok(liveCspProblems(dist, headersWith("script-src 'self'")).length > 0);
   });
 
+  it('refuses to deploy behind a Report-Only CSP or a non-2xx response', (t) => {
+    const dist = site(t);
+    const csp = `default-src 'self'; script-src 'self' ${hash('t()')}; connect-src 'self'`;
+    for (const [headers, message] of [
+      [`HTTP/2 200\r\ncontent-security-policy-report-only: ${csp}\r\n\r\n`, /report-only/i],
+      ['HTTP/2 200\r\ncontent-type: text/html\r\n\r\n', /enforcing/],
+      [`HTTP/2 403\r\ncontent-security-policy: ${csp}\r\n\r\n`, /2xx/],
+      [`HTTP/2 503\r\ncontent-security-policy: ${csp}\r\n\r\n`, /2xx/],
+    ]) {
+      assert.throws(() => liveCspProblems(dist, headers), message);
+      const { aws, calls } = stubAws();
+      assert.throws(
+        () => deploySite({ distDir: dist, stack: 'PortfolioStack', aws, headers, commit: COMMIT }),
+        message,
+      );
+      assert.deepEqual(calls, []);
+    }
+  });
+
   it('refuses to upload when the live CSP does not cover the build', (t) => {
     for (const [dist, headers] of [
       // The inline-script hash is missing.

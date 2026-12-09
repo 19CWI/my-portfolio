@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { regularFiles, treeDigest } from './build-digest.mjs';
-import { buildScripts, coverageProblems, cspFromHeaders } from './csp-coverage.mjs';
+import { buildScripts, coverageProblems, enforcingCspFromHeaders } from './csp-coverage.mjs';
 
 const IMMUTABLE = 'public, max-age=31536000, immutable';
 const REVALIDATE = 'public, max-age=0, must-revalidate';
@@ -47,7 +47,7 @@ export function deployedRoutes(functionCode) {
 
 /** Problems that keep the live CSP (in raw `curl -sI` headers) from covering the build. */
 export function liveCspProblems(distDir, headers) {
-  return coverageProblems(distDir, cspFromHeaders(headers));
+  return coverageProblems(distDir, enforcingCspFromHeaders(headers));
 }
 
 /**

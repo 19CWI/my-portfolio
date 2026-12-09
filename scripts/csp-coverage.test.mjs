@@ -10,6 +10,7 @@ import {
   coverageProblems,
   cspFromHeaders,
   cspFromTemplate,
+  enforcingCspFromHeaders,
   stackTemplatePath,
 } from './csp-coverage.mjs';
 
@@ -274,4 +275,58 @@ test('the CLI exits 0 when covered and 1 with one line per problem', () => {
   assert.equal(live.status, 1);
   assert.equal(live.stderr.trim().split('\n').length, 1);
   assert.match(live.stderr, /inline script/);
+});
+
+// The deploy gate (frontend-deploy.mjs and G3's credential-free preflight) requires an enforcing
+// policy on a 2xx response; the synth and audit paths keep accepting Report-Only.
+test('enforcingCspFromHeaders accepts only an enforcing CSP on a 2xx response', () => {
+  const csp = policy();
+  assert.equal(enforcingCspFromHeaders(`HTTP/2 200\r\ncontent-security-policy: ${csp}\r\n`), csp);
+  assert.equal(
+    enforcingCspFromHeaders(`HTTP/1.1 204 No Content\nContent-Security-Policy: ${csp}\n`),
+    csp,
+  );
+  assert.throws(
+    () => enforcingCspFromHeaders(`HTTP/2 200\ncontent-security-policy-report-only: ${csp}\n`),
+    /report-only.*enforcing/i,
+  );
+  assert.throws(
+    () => enforcingCspFromHeaders('HTTP/2 200\ncontent-type: text/html\n'),
+    /enforcing/,
+  );
+  for (const status of [
+    'HTTP/2 403',
+    'HTTP/2 500',
+    'HTTP/1.1 301 Moved Permanently',
+    'HTTP/2 404',
+  ]) {
+    assert.throws(
+      () => enforcingCspFromHeaders(`${status}\ncontent-security-policy: ${csp}\n`),
+      /2xx/,
+      status,
+    );
+  }
+  assert.throws(() => enforcingCspFromHeaders(`content-security-policy: ${csp}\n`), /2xx/);
+});
+
+test('the CLI declines Report-Only or a non-2xx response with --require-enforcing', () => {
+  const dist = dir({ 'index.html': page(), 'static/index-abc.js': '' });
+  const run = (input, flags = ['--require-enforcing']) =>
+    spawnSync(process.execPath, [CLI, dist, '-', ...flags], { encoding: 'utf8', input });
+  const enforcing = run(`HTTP/2 200\ncontent-security-policy: ${policy()}\n`);
+  assert.equal(enforcing.status, 0, enforcing.stderr);
+  const reportOnly = run(`HTTP/2 200\ncontent-security-policy-report-only: ${policy()}\n`);
+  assert.equal(reportOnly.status, 1);
+  assert.match(reportOnly.stderr, /report-only/i);
+  const forbidden = run(`HTTP/2 403\ncontent-security-policy: ${policy()}\n`);
+  assert.equal(forbidden.status, 1);
+  assert.match(forbidden.stderr, /2xx/);
+  // Without the flag, the audit path still reads a Report-Only header.
+  assert.equal(run(`HTTP/2 200\ncontent-security-policy-report-only: ${policy()}\n`, []).status, 0);
+  // The flag applies to live headers only.
+  assert.equal(
+    spawnSync(process.execPath, [CLI, dist, dist, '--require-enforcing'], { encoding: 'utf8' })
+      .status,
+    2,
+  );
 });

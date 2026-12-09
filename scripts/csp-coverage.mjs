@@ -4,8 +4,11 @@
 //
 //   node scripts/csp-coverage.mjs <dist-dir> <cloud-assembly-dir> [--print]
 //   curl -sI https://example.com/about | node scripts/csp-coverage.mjs <dist-dir> - [--print]
+//     [--require-enforcing]
 //
 // Exit 0 when covered, 1 with one line per problem on stderr. --print prints the CSP value.
+// --require-enforcing (headers only) is the deploy gate's rule: the response must be 2xx and carry
+// one enforcing Content-Security-Policy; a Report-Only policy alone is declined.
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
@@ -177,6 +180,35 @@ export function cspFromHeaders(text) {
   return values[0];
 }
 
+/**
+ * The enforcing CSP from raw response headers, for the deploy gate: the response must be 2xx and
+ * carry exactly one `Content-Security-Policy`. A Report-Only header alone is declined, because it
+ * blocks nothing.
+ */
+export function enforcingCspFromHeaders(text) {
+  const lines = text.split(/\r?\n/);
+  const status = lines.find((line) => line.trim() !== '') ?? '';
+  if (!/^HTTP\/[\d.]+ 2\d\d(?:\s|$)/.test(status)) {
+    throw new Error(`Expected a 2xx response, got "${status.trim()}"`);
+  }
+  const enforcing = lines
+    .map((line) => /^content-security-policy\s*:(.*)$/i.exec(line))
+    .filter(Boolean)
+    .map((m) => m[1].trim());
+  if (enforcing.length === 1) return enforcing[0];
+  if (enforcing.length > 1) {
+    throw new Error(
+      `Expected one enforcing Content-Security-Policy header, found ${enforcing.length}`,
+    );
+  }
+  const reportOnly = lines.some((line) => /^content-security-policy-report-only\s*:/i.test(line));
+  throw new Error(
+    reportOnly
+      ? 'The live CSP is report-only; the deploy gate requires an enforcing Content-Security-Policy.'
+      : 'The response has no enforcing Content-Security-Policy header.',
+  );
+}
+
 /** The template of the one stack the cloud assembly's manifest names. */
 export function stackTemplatePath(assemblyDir) {
   const manifest = JSON.parse(readFileSync(join(assemblyDir, 'manifest.json'), 'utf8'));
@@ -192,17 +224,29 @@ export function stackTemplatePath(assemblyDir) {
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const args = process.argv.slice(2);
   const print = args.includes('--print');
-  const [distDir, source] = args.filter((arg) => arg !== '--print');
-  if (!distDir || !source) {
+  const requireEnforcing = args.includes('--require-enforcing');
+  const [distDir, source] = args.filter(
+    (arg) => arg !== '--print' && arg !== '--require-enforcing',
+  );
+  if (!distDir || !source || (requireEnforcing && source !== '-')) {
     console.error(
-      'Usage: node scripts/csp-coverage.mjs <dist-dir> <cloud-assembly-dir|-> [--print]',
+      'Usage: node scripts/csp-coverage.mjs <dist-dir> <cloud-assembly-dir> [--print]\n' +
+        '       node scripts/csp-coverage.mjs <dist-dir> - [--print] [--require-enforcing]',
     );
     process.exit(2);
   }
-  const csp =
-    source === '-'
-      ? cspFromHeaders(readFileSync(0, 'utf8'))
-      : cspFromTemplate(JSON.parse(readFileSync(stackTemplatePath(source), 'utf8')));
+  let csp;
+  if (source === '-') {
+    const headers = readFileSync(0, 'utf8');
+    try {
+      csp = requireEnforcing ? enforcingCspFromHeaders(headers) : cspFromHeaders(headers);
+    } catch (error) {
+      console.error(error.message);
+      process.exit(1);
+    }
+  } else {
+    csp = cspFromTemplate(JSON.parse(readFileSync(stackTemplatePath(source), 'utf8')));
+  }
   if (print) console.log(csp);
   const problems = coverageProblems(distDir, csp);
   if (problems.length > 0) {
