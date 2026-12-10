@@ -2368,7 +2368,8 @@ resolved, and the H2-06 limits were accepted. Now:
   `UPDATE_ROLLBACK_COMPLETE`. Failed and unrecognized states refuse, whatever `ContactOrigin` says.
   It then reads CloudFront itself: every Lambda origin of the distribution (`DistributionId`
   output) must be `live`'s function URL (`get-function-url-config --qualifier live`). That's why
-  `gh-backend` gains `lambda:GetFunctionUrlConfig` and `cloudfront:GetDistributionConfig`, a
+  `gh-backend` gains `lambda:GetFunctionUrlConfig` and `cloudfront:GetDistribution` (second
+  follow-up: it was `GetDistributionConfig`), a
   toolkit update before H3. The README now puts the cutover before backend CD, gives the
   pre-cutover comparison its own entry point, and prints `origin: alias|function` in Releasing
   step 4. It defines one procedure, under which origin changes (releases) and backend writes never
@@ -2391,11 +2392,31 @@ resolved, and the H2-06 limits were accepted. Now:
 test:tools passes 290; the script has 30 tests. Mutation checks: disabling the CloudFront comparison, the stable-status
 list or the recorded-target check each fails a test.
 
+**Second follow-up (2026-12-10,
+`docs/security-audits/PORTFOLIO_BACKEND_DEPLOY_FOLLOW_UP_2026-12-10_F021C22.md`):** H2-01's cutover
+fixes and H2-02's conditional upload were confirmed. Two changes:
+
+- **Same-version retry (H2-03):** a retry whose verified version was already on `live` wrote
+  `previous <its own version>`, which lost the real target. Rollback to that version would then
+  "succeed" without changing anything. Now a same-version deploy keeps the recorded predecessor,
+  or records none if there was none, and its summary then says so. `rollback` refuses the version
+  `live` is on. Regression tests cover the retry followed by a rollback to the original
+  predecessor, and a retry with no record.
+- **Propagation (H2-01):** the reviewer asked that `Deployed` be confirmed before H3. The script
+  now enforces it: it reads `get-distribution`, which returns the status together with the
+  origins, and refuses unless the status is `Deployed`. `gh-backend`'s grant changes from
+  `GetDistributionConfig` to `GetDistribution`. It isn't deployed yet, so there's nothing to
+  migrate. The README's resume check names it too.
+
+test:tools passes 293; the script has 33 tests. Mutation checks: dropping the preserved predecessor, the current-version
+guard or the `Deployed` check each fails a test.
+
 ### Task H3: `cd-backend.yml`
 
 **Preconditions:** H4 is done (H2-01), and a toolkit update has granted `gh-backend`
-`lambda:GetFunctionUrlConfig` and `cloudfront:GetDistributionConfig` (H2 follow-up): the script
-reads both before any write, so without them every run fails closed.
+`lambda:GetFunctionUrlConfig` and `cloudfront:GetDistribution` (H2 follow-ups): the script
+reads both before any write, so without them every run fails closed. In the operator handoff,
+`get-distribution` reports `Status: Deployed` before H3's first run.
 
 - [ ] Same structure and tests as G3. Triggers: `push` paths `COMPONENT_PATHS.backend` plus G2b's `SHARED_PATHS` (verify the trigger list against `scripts/cd-freshness.mjs` when it lands), `workflow_dispatch` (input `rollback-to`, optional version number), and
       `workflow_call`, which Part I uses. `build` runs `pnpm turbo run build --filter=@portfolio/backend...`,
