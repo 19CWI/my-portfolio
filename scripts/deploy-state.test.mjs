@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { treeDigest } from './build-digest.mjs';
-import { CONTACT_FUNCTION_ID, cliOptions, main, pendingDeploys } from './deploy-state.mjs';
+import {
+  CONTACT_FUNCTION_ID,
+  cliOptions,
+  main,
+  pendingDeploys,
+  recordShape,
+} from './deploy-state.mjs';
+import { deploySite } from './frontend-deploy.mjs';
 
 const sha = (c) => c.repeat(40);
 // main's history, oldest first. Each commit lists the paths it touched.
@@ -33,7 +41,11 @@ function stubGit({ history = HISTORY } = {}) {
       throw Object.assign(new Error('not an ancestor'), { status: 1 });
     }
     if (args[0] === 'log') {
-      const [from, to] = args[2].split('..').map(index);
+      // A linear history: --first-parent changes nothing, so only the range matters here.
+      const [from, to] = args
+        .find((arg) => arg.includes('..'))
+        .split('..')
+        .map(index);
       const specs = args.slice(args.indexOf('--') + 1);
       const matches = (path) =>
         specs.some((spec) => !spec.startsWith(':') && path.startsWith(spec));
@@ -104,11 +116,17 @@ function stubAws({
   return { aws, calls };
 }
 
-const cspFetch = (csp = `default-src 'self'; script-src 'self' ${HASH} ${ORIGIN}`) => {
+const COVERING_CSP = `default-src 'self'; script-src 'self' ${HASH} ${ORIGIN}; connect-src 'self' https://cloudflareinsights.com`;
+const cspFetch = (
+  csp = COVERING_CSP,
+  { status = 200, header = 'content-security-policy' } = {},
+) => {
   const requests = [];
   const fetch = async (url, options) => {
     requests.push({ url, options });
-    return { status: 200, headers: new Headers({ 'content-security-policy': csp }) };
+    const headers = new Headers();
+    for (const value of [csp].flat()) headers.append(header, value);
+    return { status, headers };
   };
   return { fetch, requests };
 };
@@ -218,16 +236,64 @@ describe('pendingDeploys', () => {
     });
 
     it('is pending when the live CSP misses a recorded hash or origin', async () => {
+      for (const csp of [
+        COVERING_CSP.replace(` ${HASH}`, ''),
+        COVERING_CSP.replace(` ${ORIGIN}`, ''),
+      ]) {
+        await pendingIn('frontend', { fetch: cspFetch(csp).fetch }, /CSP doesn't cover/);
+      }
+    });
+
+    it('needs the publisher gate: a 2xx and exactly one enforcing policy (DS-01)', async () => {
+      // A failed or redirected probe carrying the right policy.
+      for (const status of [301, 302, 403, 404, 500, 503]) {
+        await pendingIn(
+          'frontend',
+          { fetch: cspFetch(COVERING_CSP, { status }).fetch },
+          /could not determine the live CSP/,
+        );
+      }
+      // Report-Only alone blocks nothing.
       await pendingIn(
         'frontend',
-        { fetch: cspFetch(`script-src 'self' ${ORIGIN}`).fetch },
+        { fetch: cspFetch(COVERING_CSP, { header: 'content-security-policy-report-only' }).fetch },
+        /could not determine the live CSP/,
+      );
+      // Two enforcing policies: Fetch joins them with ", ", and the browser enforces both.
+      await pendingIn(
+        'frontend',
+        { fetch: cspFetch([COVERING_CSP, "script-src 'none'"]).fetch },
+        /could not determine the live CSP/,
+      );
+      await pendingIn(
+        'frontend',
+        { fetch: cspFetch(`${COVERING_CSP}, script-src 'none'`).fetch },
+        /could not determine the live CSP/,
+      );
+    });
+
+    it('needs the beacon connection and no unsafe keyword, as the publisher does (DS-01)', async () => {
+      await pendingIn(
+        'frontend',
+        { fetch: cspFetch(COVERING_CSP.replace(' https://cloudflareinsights.com', '')).fetch },
         /CSP doesn't cover/,
       );
       await pendingIn(
         'frontend',
-        { fetch: cspFetch(`script-src 'self' ${HASH}`).fetch },
+        {
+          fetch: cspFetch(
+            COVERING_CSP.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'"),
+          ).fetch,
+        },
         /CSP doesn't cover/,
       );
+      // A build with no external script must not leave an https:// origin open.
+      const inlineOnly = stubAws({ record: goodRecord({ scriptOrigins: [] }) }).aws;
+      await pendingIn('frontend', { aws: inlineOnly }, /CSP doesn't cover/);
+      const tight = cspFetch(
+        `default-src 'self'; script-src 'self' ${HASH}; connect-src 'self'`,
+      ).fetch;
+      assert.equal((await state({ aws: inlineOnly, fetch: tight })).frontend, false);
     });
 
     it('is pending when the live viewer function lacks a recorded route', () =>
@@ -435,5 +501,157 @@ describe('deploy-state CLI', () => {
       readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8'),
       /backend: pending\n- the live alias records no verified forward deploy/,
     );
+  });
+});
+
+/** git with a throwaway identity and no signing, in `cwd` (as cd-freshness.test.mjs does). */
+const gitIn = (cwd, ...args) =>
+  execFileSync(
+    'git',
+    ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args],
+    { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  ).trim();
+
+describe('backend history through a merge (real git, DS-02)', () => {
+  it('counts a merge that brings an older topic tree into backend/', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'deploy-state-git-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const write = (path, text) => {
+      mkdirSync(join(root, path, '..'), { recursive: true });
+      writeFileSync(join(root, path), text);
+    };
+    const commit = (message) => {
+      gitIn(root, 'add', '-A');
+      gitIn(root, 'commit', '-q', '-m', message);
+      return gitIn(root, 'rev-parse', 'HEAD');
+    };
+    gitIn(root, 'init', '-q', '-b', 'main');
+    write('backend/src/handler.ts', 'old');
+    commit('base');
+    // A topic branch from the base that never touches backend/.
+    gitIn(root, 'checkout', '-q', '-b', 'topic');
+    write('docs/topic.md', 'topic');
+    commit('topic docs');
+    // main moves backend/ on, and that commit is what live runs.
+    gitIn(root, 'checkout', '-q', 'main');
+    write('backend/src/handler.ts', 'new');
+    const deployed = commit('backend change');
+    // The merge resolves backend/ to the topic's (older) tree.
+    gitIn(root, 'merge', '-q', '--no-commit', '--no-ff', 'topic');
+    gitIn(root, 'checkout', 'topic', '--', 'backend/src/handler.ts');
+    const merge = commit('merge topic, keeping its backend');
+    gitIn(root, 'update-ref', 'refs/remotes/origin/main', merge);
+
+    // Default history simplification drops it: the merge matches its topic parent for backend/,
+    // and the topic has no backend commit in the range.
+    assert.equal(gitIn(root, 'log', '--format=%H', `${deployed}..${merge}`, '--', 'backend/'), '');
+    assert.equal(
+      gitIn(
+        root,
+        'log',
+        '--first-parent',
+        '--format=%H',
+        `${deployed}..${merge}`,
+        '--',
+        'backend/',
+      ),
+      merge,
+    );
+
+    // execFileSync errors carry the exit status, which relation() reads.
+    const git = (args) => gitIn(root, ...args);
+    const result = await state({
+      git,
+      ref: merge,
+      aws: stubAws({
+        alias: `commit ${deployed} verified ${VERIFIED}`,
+        record: goodRecord({ commit: merge }),
+      }).aws,
+    });
+    assert.equal(result.backend, true);
+    assert.deepEqual(result.reasons.backend, [
+      'backend sources changed since the live version was deployed',
+    ]);
+  });
+});
+
+describe('recordShape (DS-03)', () => {
+  const pending = { commit: sha('3'), digest: DIGEST, pending: true };
+  it('accepts the two shapes frontend-deploy writes, and only those', () => {
+    assert.equal(recordShape(goodRecord()), 'complete');
+    assert.equal(recordShape(pending), 'pending');
+    for (const bad of [
+      null,
+      [],
+      'x',
+      { ...goodRecord(), pending: false },
+      { ...goodRecord(), pending: 'true' },
+      { ...goodRecord(), pending: true },
+      { ...pending, pending: 1 },
+      { ...pending, routes: [] },
+      { ...goodRecord(), extra: 1 },
+      goodRecord({ commit: [sha('3')] }),
+      goodRecord({ commit: sha('a').toUpperCase() }),
+      goodRecord({ digest: 7 }),
+      goodRecord({ inlineScriptHashes: [7] }),
+      goodRecord({ inlineScriptHashes: ["'unsafe-inline'"] }),
+      goodRecord({ scriptOrigins: ['http://insecure.example'] }),
+      goodRecord({ scriptOrigins: ['https://example.com/path'] }),
+      goodRecord({ routes: ['about'] }),
+      goodRecord({ routes: [{}] }),
+    ]) {
+      assert.equal(recordShape(bad), 'malformed', JSON.stringify(bad));
+    }
+  });
+
+  it('reads an invalid pending value as malformed, never as complete', async () => {
+    const result = await state({
+      aws: stubAws({ record: { ...goodRecord(), pending: false } }).aws,
+    });
+    assert.equal(result.frontend, true);
+    assert.deepEqual(result.reasons.frontend, ['the frontend release record is malformed']);
+  });
+});
+
+describe('writer and reader together (F-04)', () => {
+  it('an interrupted publish over a complete record reads as pending', async (t) => {
+    const buildDir = mkdtempSync(join(tmpdir(), 'deploy-state-f04-'));
+    t.after(() => rmSync(buildDir, { recursive: true, force: true }));
+    mkdirSync(join(buildDir, 'about'), { recursive: true });
+    mkdirSync(join(buildDir, 'static'), { recursive: true });
+    writeFileSync(join(buildDir, 'about', 'index.html'), '<html><body>about</body></html>');
+    writeFileSync(join(buildDir, 'index.html'), '<html><body>home</body></html>');
+    writeFileSync(join(buildDir, 'static', 'app-1.js'), 'x');
+
+    // The bucket starts with the previous build's complete record.
+    let stored = JSON.stringify(goodRecord({ inlineScriptHashes: [], scriptOrigins: [] }));
+    const bucketAws = (args, options = {}) => {
+      if (args[0] === 's3' && args[1] === 'cp' && args[3] === 's3://b/_release/frontend.json') {
+        stored = options.input;
+        return '';
+      }
+      if (args[1] === 'describe-stacks') {
+        return JSON.stringify([
+          { OutputKey: 'SiteBucketName', OutputValue: 'b' },
+          { OutputKey: 'DistributionId', OutputValue: 'D' },
+        ]);
+      }
+      if (args[1] === 'get-function') {
+        writeFileSync(args.at(-1), 'var ROUTES = {"/about":1};\n');
+        return '{}';
+      }
+      // The first content upload lands, then the page copy fails part-way.
+      if (args[1] === 'cp' && args[3] === 's3://b/') throw new Error('upload interrupted');
+      return '';
+    };
+    const headers = "HTTP/2 200\ncontent-security-policy: default-src 'self'; script-src 'self'\n";
+    assert.throws(
+      () => deploySite({ distDir: buildDir, aws: bucketAws, headers, commit: sha('3') }),
+      /upload interrupted/,
+    );
+
+    const result = await state({ aws: stubAws({ record: JSON.parse(stored) }).aws });
+    assert.equal(result.frontend, true);
+    assert.deepEqual(result.reasons.frontend, ['a frontend deploy started and did not finish']);
   });
 });

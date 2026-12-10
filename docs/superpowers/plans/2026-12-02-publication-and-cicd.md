@@ -2911,6 +2911,36 @@ whenever the check matters.
   - The setup read (stack outputs for the bucket and function name) failing makes both pending.
   - The tests' `treeDigest` cases already existed from G2 (`build-digest.test.mjs`).
 
+**Differential review 2026-12-10 (`docs/security-audits/PORTFOLIO_DEPLOY_STATE_DIFFERENTIAL_REVIEW_2026-12-10_95745CD.md`):**
+
+- **DS-01 (medium), the frontend could read as current without a healthy, enforcing edge. Fixed.**
+  The reader uses the publisher's gate, `enforcingCspFromHeaders`: a 2xx with exactly one enforcing
+  `Content-Security-Policy`. A redirect, an error status or a Report-Only policy alone reads as
+  unknown, so the frontend is pending. Fetch joins repeated headers with `, `, so each policy is put
+  on its own line first, and two enforcing policies read as ambiguous. The comparison is the new
+  `requirementProblems` in `csp-coverage.mjs`: the policy half of `coverageProblems`, run on the
+  record's `inlineScriptHashes` and `scriptOrigins`. It covers the hashes and origins in
+  `script-src`, the beacon endpoint in `connect-src` (the beacon is recognized by its origin, since
+  a record keeps origins only), no `https://` origin for a build without external scripts, and no
+  unsafe keyword. Existing records need no new field.
+- **DS-02 (medium), a merge could hide a backend change. Fixed.** The backend history check is
+  `git log --first-parent`, as cd-freshness reads main (CD-02), so each merge is diffed against
+  its first parent. A real-git test merges a topic that never touched `backend/` while resolving
+  `backend/` to the topic's older tree: plain `git log` shows nothing, `--first-parent` shows the
+  merge, and the reader reports the backend pending.
+- **DS-03 (low), a partial record schema. Fixed.** `recordShape` accepts exactly the two shapes the
+  publisher writes: `{ commit, digest, pending: true }`, or the five complete fields with no
+  `pending`. Commits and digests must be strings, hashes `'sha256-…'`, origins bare `https://`
+  origins and routes absolute paths. Anything else, including a `pending` other than `true`, is
+  malformed, and so pending. Existing complete records (which omit `pending`) are unchanged.
+- **Linked F-04 test.** It starts from a bucket holding a complete record, runs `deploySite` until
+  the page copy fails after the bundle upload, and feeds the stored record to the reader. The
+  reader reports "a frontend deploy started and did not finish".
+- **I4 concurrency.** `complete` joins `prod-write`, recorded in I4.
+- **Backend evidence.** The reader relies on the alias's writers and the stack's update time. Direct
+  Lambda drift outside CloudFormation and backend CD stays outside its evidence, by the role
+  boundary that keeps it away from the function configuration.
+
 ### Task I2: removed (Decision 14)
 
 The pipeline keeps the asset freeze, so there is no unfrozen verification mode.
@@ -3038,8 +3068,13 @@ never check-only output`, `the analytics token reaches production builds only` a
        from main." Otherwise the old stack could be healthy and the live state clean while the
        release never happened.
     2. **Nothing is pending:** `node scripts/deploy-state.mjs "$GITHUB_SHA" "${{ needs.build.outputs.frontend-digest }}" --require-none`.
-       It fails with "Pending: <components>. Dispatch `gh workflow run cd-infra.yml --ref main`;
-       it deploys pending components even with an empty change set."
+
+    **I1b review (2026-12-10, I4 integration):** `complete` joins the writer queue,
+    `concurrency: { group: prod-write, cancel-in-progress: false, queue: max }`, so no frontend or
+    backend deploy can run between its reads of the record, the edge and the alias. It runs after
+    both chained jobs have finished, as `needs` already requires.
+    It fails with "Pending: <components>. Dispatch `gh workflow run cd-infra.yml --ref main`;
+    it deploys pending components even with an empty change set."
 
     The run is green only when this job is.
 

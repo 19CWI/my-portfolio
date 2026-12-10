@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { COMPONENT_PATHS } from './cd-freshness.mjs';
-import { cspFromHeaders } from './csp-coverage.mjs';
+import { enforcingCspFromHeaders, requirementProblems } from './csp-coverage.mjs';
 import { deployedRoutes, PROBE_PATH } from './frontend-deploy.mjs';
 
 export const SITE_ORIGIN = 'https://iwamototech.ca';
@@ -23,13 +23,41 @@ const MAIN = 'origin/main';
 const SHA = /^[0-9a-f]{40}$/;
 const FORWARD = /^commit ([0-9a-f]{40}) verified (\S+)(?: previous [1-9][0-9]*)?$/;
 
-/** The source tokens of one CSP directive. */
-function directive(csp, name) {
-  for (const part of csp.split(';')) {
-    const [key, ...tokens] = part.trim().split(/\s+/);
-    if (key?.toLowerCase() === name) return tokens;
+const DIGEST = /^[0-9a-f]{64}$/;
+const HASH_SOURCE = /^'sha256-[A-Za-z0-9+/]+={0,2}'$/;
+const ORIGIN_SOURCE = /^https:\/\/[a-z0-9.-]+(?::\d+)?$/;
+const ROUTE = /^\/[^\s?#]*$/;
+const isString = (value, pattern) => typeof value === 'string' && pattern.test(value);
+const listOf = (value, pattern) =>
+  Array.isArray(value) && value.every((item) => isString(item, pattern));
+const hasExactly = (record, keys) =>
+  Object.keys(record).toSorted().join() === keys.toSorted().join();
+
+/**
+ * The record's shape at the read boundary: 'pending' (frontend-deploy's marker, exactly
+ * `{ commit, digest, pending: true }`), 'complete' (exactly the five fields of the final record, no
+ * `pending`), or 'malformed'. Anything else, including a `pending` other than `true`, is malformed.
+ */
+export function recordShape(record) {
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return 'malformed';
+  if (!isString(record.commit, SHA) || !isString(record.digest, DIGEST)) return 'malformed';
+  if ('pending' in record) {
+    return record.pending === true && hasExactly(record, ['commit', 'digest', 'pending'])
+      ? 'pending'
+      : 'malformed';
   }
-  return [];
+  return hasExactly(record, [
+    'commit',
+    'digest',
+    'inlineScriptHashes',
+    'routes',
+    'scriptOrigins',
+  ]) &&
+    listOf(record.inlineScriptHashes, HASH_SOURCE) &&
+    listOf(record.scriptOrigins, ORIGIN_SOURCE) &&
+    listOf(record.routes, ROUTE)
+    ? 'complete'
+    : 'malformed';
 }
 
 /**
@@ -54,11 +82,20 @@ function relation(git, a, b) {
 
 const onMain = (git, sha) => ['same', 'ancestor'].includes(relation(git, sha, MAIN));
 
-/** Raw response headers, in the `curl -sI` form cspFromHeaders reads. */
+/**
+ * Raw response headers, in the `curl -sI` form the publisher's gate reads. Fetch joins repeated
+ * headers with ", ", and a CSP header's value is itself a comma-separated list of policies, so
+ * each policy goes on its own line: more than one then reads as ambiguous, as it would from curl.
+ */
 async function liveHeaders(fetch, site) {
   const response = await fetch(site + PROBE_PATH, { method: 'HEAD', redirect: 'manual' });
   const lines = [`HTTP/1.1 ${response.status}`];
-  response.headers.forEach((value, name) => lines.push(`${name}: ${value}`));
+  response.headers.forEach((value, name) => {
+    const policies = /^content-security-policy(?:-report-only)?$/i.test(name)
+      ? value.split(',').map((policy) => policy.trim())
+      : [value];
+    for (const policy of policies) lines.push(`${name}: ${policy}`);
+  });
   return lines.join('\n') + '\n';
 }
 
@@ -91,23 +128,18 @@ async function frontendReasons({
     if (reasons.length === 0) reasons.push('no frontend release record');
     return reasons;
   }
-  if (record.pending === true) return ['a frontend deploy started and did not finish'];
-  const fields = ['inlineScriptHashes', 'scriptOrigins', 'routes'];
-  if (
-    !SHA.test(record.commit ?? '') ||
-    !/^[0-9a-f]{64}$/.test(record.digest ?? '') ||
-    fields.some((field) => !Array.isArray(record[field]))
-  ) {
-    return ['the frontend release record is malformed'];
-  }
+  const shape = recordShape(record);
+  if (shape === 'pending') return ['a frontend deploy started and did not finish'];
+  if (shape !== 'complete') return ['the frontend release record is malformed'];
 
-  // Rule 2: the live edge must still serve what the recorded build needs.
+  // Rule 2: the live edge must still serve what the recorded build needs, by the publisher's own
+  // rules: a 2xx with exactly one enforcing policy (a Report-Only policy alone blocks nothing),
+  // which covers the recorded scripts and their beacon connection, with no unsafe keyword.
   await known(reasons, 'the live CSP', async () => {
-    const scriptSrc = directive(cspFromHeaders(await liveHeaders(fetch, site)), 'script-src');
-    const missing = [...record.inlineScriptHashes, ...record.scriptOrigins].filter(
-      (source) => !scriptSrc.includes(source),
-    );
-    if (missing.length) reasons.push(`the live CSP doesn't cover the recorded build`);
+    const csp = enforcingCspFromHeaders(await liveHeaders(fetch, site));
+    if (requirementProblems(record, csp).length) {
+      reasons.push(`the live CSP doesn't cover the recorded build`);
+    }
   });
   await known(reasons, 'the live viewer function', () => {
     const scratch = mkdtempSync(join(tmpdir(), 'deploy-state-'));
@@ -173,13 +205,17 @@ async function backendReasons({ aws, git, ref, stack, functionName }) {
   await known(reasons, 'the backend commit history', () => {
     // Rule 4.
     if (!onMain(git, commit)) reasons.push('the recorded backend commit is not on main');
-    // Rule 2: backend sources changed between the recorded commit and this run's.
+    // Rule 2: backend sources changed between the recorded commit and this run's, on main's
+    // first-parent line as cd-freshness reads it (CD-02). Each merge is diffed against its first
+    // parent, so a merge that brings an older topic tree into backend/ counts; default history
+    // simplification could follow the topic parent and drop it (DS-02).
     const position = relation(git, commit, ref);
     if (position === 'unrelated')
       reasons.push('the recorded backend commit is unrelated to the run');
     if (position === 'ancestor') {
       const changed = git([
         'log',
+        '--first-parent',
         '--format=%H',
         `${commit}..${ref}`,
         '--',
