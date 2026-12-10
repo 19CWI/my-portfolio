@@ -2462,22 +2462,45 @@ started a `cd-frontend` run, because `scripts/cd-freshness.mjs` is one of its de
 That's expected: it redeploys the same build and moves the frontend release record forward.
 Approve it outside the H4 release window.
 
-- [ ] **Step 3 (operator release):** the change set must have exactly these rows:
+- [x] **Step 3 (operator release):** the change set must have exactly these rows:
   - `Modify SiteDistribution390DED28`, `Replacement: False`. The only template change is
     `Origins[1].DomainName`.
-  - `CDKMetadata`.
+  - The four alias records (`AliasA…`, `AliasAAAA…`) as `Modify`, each with
+    `ChangeSource: ResourceAttribute`, `Evaluation: Dynamic` and
+    `CausingEntity: SiteDistribution390DED28.DomainName`. CloudFormation lists every reference to
+    a modified distribution's domain name; the records' template doesn't change. (Corrected at
+    release: the gate first named `CDKMetadata`, which a context-only change leaves alone.)
 
   Any `Lambda::Url` or `Lambda::Permission` row means stop. Start _Contact origin_'s probe
   before executing, and keep it running for 20 minutes after `UPDATE_COMPLETE`.
 
-- [ ] **Step 4:** Every probe line is 400. Then:
+- [x] **Step 4:** Every probe line is 400. Then:
   - Releasing step 4: the unsigned check against the origin read from the distribution, now the
     alias URL, returns 403.
   - One form submission delivers one email.
   - `get-alias live` shows the promoted version.
 
   On any 403, the rollback is a one-line PR setting `function`, and its change set is the
-  reverse origin-only modify.
+  reverse origin-only modify, with the same four dynamic alias-record rows.
+
+**Live (2026-12-10):** release run `48587323430` from `25d066d` (#48's merge). The change set
+had five rows: the distribution's `DirectModification` of `DistributionConfig`, and the four
+alias records as dynamic `ResourceAttribute` re-evaluations of its `DomainName`. A path-only
+diff of the deployed and prepared templates showed exactly
+`Origins.1.DomainName…Fn::GetAtt.0` (the function URL's logical ID becoming the alias URL's) and
+`Outputs.ContactOrigin`. Freeze `toolkit_wait=0`, `release:verify` verified 2 frozen objects
+and 1 change-set asset reference, `stack_wait=0` at 11:11:23. The probe ran from 11:09:34 to
+about 11:35, every line 400. Afterwards:
+
+- `ContactOrigin` is `alias-with-fallback`.
+- The unsigned request to the origin returns 403.
+- `origin: alias`, and the distribution is `Deployed`.
+- `live` is on version 1.
+
+One form message delivered exactly one email. Publication reopened (`reopen_wait=0`).
+
+Before this, H2's merge started `cd-frontend` (`scripts/cd-freshness.mjs` is one of its deploy
+controls). It was approved and deployed before the release, not during it.
 
 ### Task H5: remove the function URL (`alias`)
 
@@ -2488,7 +2511,7 @@ After H4 has been stable for at least a week, with backend CD in use:
 - [ ] **Operator release:** the change set must have exactly these rows:
   - `Remove ContactFunctionFunctionUrl51DE4E10`.
   - `Remove ContactFunctionCloudFrontInvokeUrl` and `Remove ContactFunctionCloudFrontInvoke`.
-  - `CDKMetadata`.
+  - `CDKMetadata`, if the construct set's metadata changes.
 
   A distribution row means stop. Run the probe for 5 minutes, then Releasing step 4.
 
