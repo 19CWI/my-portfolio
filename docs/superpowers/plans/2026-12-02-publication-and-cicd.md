@@ -2263,7 +2263,7 @@ fixture.
 - `rollback({ version, stack, aws })` runs `update-alias` to that version.
 - CLI: `node scripts/backend-deploy.mjs deploy <zip>` and `node scripts/backend-deploy.mjs rollback <version>`.
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - `it('records the commit on the alias')`: `update-alias` carries `--description commit <sha> verified <time>`,
     with a time no earlier than the `publish-version` call,
     and `rollback` sets `--description "rollback to <version>"`. That has no commit, so I1b reports
@@ -2290,8 +2290,32 @@ fixture.
   - `it('waits for no stack update')`: `UPDATE_IN_PROGRESS` throws before `update-function-code`.
   - `it('the smoke request has no side effects')`: the event body is `{}`, which the backend
     validation rejects with 400.
-- [ ] **Steps 2–4:** Fail, implement with built-ins only, pass.
-- [ ] **Step 5:** Commit `feat(release): publish, smoke-test and promote the contact Lambda`.
+- [x] **Steps 2–4:** Fail, implement with built-ins only, pass.
+- [x] **Step 5:** Commit `feat(release): publish, smoke-test and promote the contact Lambda`.
+
+**Implemented (2026-12-10, branch `feat/backend-deploy`, `04b8ffe`):** `scripts/backend-deploy.mjs`
+and its 17 tests, plus a case in `contact.lambda.spec.ts`: the real handler answers the smoke body
+`{}` with 400 and makes no S3 or SES call. Mutation checks were run because the script was written
+before its tests. Removing the configuration comparison, the smoke test, the stack-status guard or
+the reuse flag each fails tests. test:tools now passes 277.
+
+Deviations:
+
+- **Smoke event shape:** `smokeEvent()` uses the Lambda Function URL event shape, the one
+  CloudFront's origin sends and the backend spec uses. `invoke-local.cjs` uses the older API
+  Gateway shape.
+- **`--query` on every Lambda call:** each call limits its response with `--query`, which is
+  stricter than parsing the full response for a few fields. `get-function-configuration` asks for
+  `CodeSha256` plus the configuration fields above. A test checks every call, and the CLI test spies
+  stdout, stderr and the step summary for a marker in `Environment` and for the account ID.
+- **Concurrent-update guard:** before checking candidates, the script refuses unless `$LATEST`
+  holds the uploaded zip (`CodeSha256`). A concurrent update then fails with a clear error rather
+  than "no version matches".
+- **Rollback guard:** `rollback` accepts only a published version number, which it checks with
+  `list-versions-by-function` before `update-alias`.
+- **Commit guard:** `deploy` refuses unless `GITHUB_SHA` is a 40-character lowercase SHA.
+- **Testable CLI:** `main(argv, { aws, env, log, error })` is exported. On success, the step summary
+  reads `Promoted new|reused version <n> to live (previous <m>).` followed by the rollback command.
 
 ### Task H3: `cd-backend.yml`
 
