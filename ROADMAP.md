@@ -55,7 +55,9 @@ launch content and post-launch operations.
      always-reported summary job that the ruleset requires. Landed (2026-12-07); `CI result` is
      required by the `main` ruleset since 2026-12-08.
    - **Frontend CD:** build, sync the site bucket, invalidate CloudFront. The stack stops uploading
-     site files (`BucketDeployment`) and only defines the bucket and distribution.
+     site files (`BucketDeployment`) and only defines the bucket and distribution. Landed
+     (2026-12-10): pushes to `main` build in `prod-build` and deploy through `prod`, and the first
+     run (`b78bcdc`) verified headers, CSP coverage and the release record.
    - **Backend CD:** upload new Lambda code for each existing service and publish a version. Smoke-test
      it, then move a `live` alias that CloudFront's origin uses. Rollback moves the alias back.
    - **Infra CD:** the pipeline prepares and executes the CDK change set. An automated guard stops
