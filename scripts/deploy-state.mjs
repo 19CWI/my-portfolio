@@ -341,7 +341,12 @@ export async function main(argv, { aws, git, fetch, env = process.env, log = con
     );
   }
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
-  return options.requireNone && (state.frontend || state.backend) ? 1 : 0;
+  const pending = ['frontend', 'backend'].filter((component) => state[component]);
+  if (!options.requireNone || pending.length === 0) return 0;
+  log(
+    `Pending: ${pending.join(', ')}. Dispatch \`gh workflow run cd-infra.yml --ref main\`; it deploys pending components even with an empty change set.`,
+  );
+  return 1;
 }
 
 const run = (command) => (args) =>

@@ -66,6 +66,13 @@ const byRef = (source) =>
     ],
   });
 
+/** A change-set detail on a resource property. */
+const propertyDetail = (name, evaluation = 'Static') => ({
+  Target: { Attribute: 'Properties', Name: name, RequiresRecreation: 'Never' },
+  Evaluation: evaluation,
+  ChangeSource: 'DirectModification',
+});
+
 describe('guardChangeSet', () => {
   for (const [name, spec] of [
     ['a removal', { action: 'Remove', type: 'AWS::S3::Bucket' }],
@@ -92,6 +99,44 @@ describe('guardChangeSet', () => {
       reasons: [],
       reevaluated: [],
     });
+  });
+
+  // ICD-03: turning message expiration on (or shortening it) on a stack where it was off must not
+  // ride a routine approval; neither may turning it off.
+  it('trips on a bucket lifecycle change, and only on that bucket property', () => {
+    const bucket = (detailList) =>
+      guardChangeSet(
+        changeSet(row({ type: 'AWS::S3::Bucket', id: 'ContactMessages', detailList })),
+      );
+    assert.deepEqual(bucket([propertyDetail('LifecycleConfiguration')]).reasons, [
+      'Modify AWS::S3::Bucket ContactMessages (lifecycle: object expiration may change)',
+    ]);
+    assert.equal(bucket([propertyDetail('LifecycleConfiguration', 'Dynamic')]).tripped, true);
+    assert.equal(
+      bucket([propertyDetail('Tags'), propertyDetail('LifecycleConfiguration')]).reasons.length,
+      1,
+    );
+    assert.equal(bucket([propertyDetail('Tags')]).tripped, false);
+    // Fails closed: an unnamed property detail, or a modify row without details, may be lifecycle.
+    assert.equal(
+      bucket([{ Target: { Attribute: 'Properties' }, Evaluation: 'Static' }]).tripped,
+      true,
+    );
+    assert.equal(bucket([]).tripped, true);
+    assert.equal(bucket([{ Evaluation: 'Static' }]).tripped, true, 'no Target');
+    assert.equal(bucket([{ Target: { Name: 'Tags' } }]).tripped, true, 'no Target.Attribute');
+    assert.equal(bucket([{ Target: { Attribute: 'Tags' }, Evaluation: 'Static' }]).tripped, false);
+    assert.equal(
+      guardChangeSet(
+        changeSet(
+          row({
+            type: 'AWS::CloudFront::Distribution',
+            detailList: [propertyDetail('LifecycleConfiguration')],
+          }),
+        ),
+      ).tripped,
+      false,
+    );
   });
 
   it('exempts the CDKMetadata row from conditional replacement only', () => {

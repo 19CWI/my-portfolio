@@ -334,6 +334,11 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     console.log(summary);
     if (process.env.GITHUB_STEP_SUMMARY)
       writeFileSync(process.env.GITHUB_STEP_SUMMARY, summary, { flag: 'a' });
+    if (process.env.GITHUB_OUTPUT) {
+      writeFileSync(process.env.GITHUB_OUTPUT, 'assembly-sha256=' + values.digest + '\n', {
+        flag: 'a',
+      });
+    }
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

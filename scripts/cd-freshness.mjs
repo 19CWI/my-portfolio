@@ -46,6 +46,7 @@ export const CONTROL_PATHS = {
     'scripts/build-digest.mjs',
     'scripts/artifact-archive.mjs',
     'scripts/cd-freshness.mjs',
+    'scripts/oidc-claims.mjs',
   ],
   backend: [
     '.github/workflows/cd-backend.yml',
@@ -53,6 +54,21 @@ export const CONTROL_PATHS = {
     // The deploy job unpacks the build with one and zips it with the other's zipDirectory.
     'scripts/artifact-archive.mjs',
     'scripts/release-assembly.mjs',
+    'scripts/cd-freshness.mjs',
+    'scripts/oidc-claims.mjs',
+  ],
+  // ICD-01: cd-infra's own controls. A fix to one supersedes an older plan, so an approval never
+  // executes or chains under the control it replaced.
+  infra: [
+    '.github/workflows/cd-infra.yml',
+    '.github/workflows/release-build.yml',
+    'scripts/prepare-release.mjs',
+    'scripts/verify-release-assets.mjs',
+    'scripts/fetch-cdk-cli.mjs',
+    'scripts/deploy-state.mjs',
+    'scripts/release-assembly.mjs',
+    'scripts/artifact-archive.mjs',
+    'scripts/build-digest.mjs',
     'scripts/cd-freshness.mjs',
   ],
 };
@@ -75,8 +91,20 @@ export const COMPONENT_PATHS = {
       ...SHARED_PATHS,
       ...CONTROL_PATHS.frontend,
       ...CONTROL_PATHS.backend,
+      ...CONTROL_PATHS.infra,
     ]),
   ],
+};
+
+/**
+ * A chained deploy (`--refuse frontend|backend`, only cd-infra calls that) also answers to
+ * cd-infra's controls (ICD-01): the decision to chain was made under them, so a later fix to one
+ * refuses the deploy even when the plan found no stack change, and on a job-only re-run too.
+ */
+export const CHAINED_PATHS = {
+  frontend: [...new Set([...COMPONENT_PATHS.frontend, ...CONTROL_PATHS.infra])],
+  backend: [...new Set([...COMPONENT_PATHS.backend, ...CONTROL_PATHS.infra])],
+  infra: COMPONENT_PATHS.infra,
 };
 
 /** Thrown when the commit isn't on origin/main (rewritten history, or never merged). */
@@ -87,8 +115,8 @@ class NotOnMainError extends Error {}
  * paths, or null.
  * Throws when `sha` isn't an ancestor of origin/main: nothing to deploy, so never an answer.
  */
-export function supersededBy({ sha, component, git }) {
-  const paths = COMPONENT_PATHS[component];
+export function supersededBy({ sha, component, git, chained = false }) {
+  const paths = chained ? CHAINED_PATHS[component] : COMPONENT_PATHS[component];
   if (!paths) throw new Error(`Unknown component ${component}`);
   git(['fetch', '--no-tags', 'origin', 'main']);
   try {
@@ -165,7 +193,7 @@ export function main({ args, env, git, gh, log, error }) {
   }
   let newer;
   try {
-    newer = supersededBy({ sha, component, git });
+    newer = supersededBy({ sha, component, git, chained: refuse });
   } catch (caught) {
     error(
       caught instanceof NotOnMainError

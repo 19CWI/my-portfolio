@@ -1,0 +1,306 @@
+# Infra CD (I4, Decision 14): build the release, prepare and guard its change set with the prepare
+# role, then, behind prod's approval and with the toolkit's asset freeze in effect, verify and
+# execute exactly that change set. It chains cd-backend and cd-frontend when the change set touches
+# them or the live state still lacks them, and it is green only when `complete` finds nothing
+# pending. Owner sequence: README › Infra CD.
+name: Infra CD
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'infra/**'
+      - '!infra/bootstrap/**'
+  workflow_dispatch:
+    inputs:
+      allow-guarded-changes:
+        description: Continue past a tripped change-set guard (review the plan job first)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-infra
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/release-build.yml
+    permissions:
+      contents: read
+    with:
+      target: production
+      expire-messages: true
+      retention-days: 1
+      encrypt-for: pipeline
+    secrets:
+      PORTFOLIO_AWS_ACCOUNT: ${{ secrets.PORTFOLIO_AWS_ACCOUNT }}
+
+  # Read-only state with gh-infra-plan, then the prepare role (chained): no execute permission.
+  plan:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: prod-plan
+    permissions:
+      id-token: write
+      contents: read
+    outputs:
+      has-changes: ${{ steps.prepare.outputs.has-changes }}
+      change-set-ref: ${{ steps.prepare.outputs.change-set-ref }}
+      guard: ${{ steps.prepare.outputs.guard }}
+      lambda-changed: ${{ steps.prepare.outputs.lambda-changed }}
+      site-edge-changed: ${{ steps.prepare.outputs.site-edge-changed }}
+      backend-pending: ${{ steps.state.outputs.backend-pending }}
+      frontend-pending: ${{ steps.state.outputs.frontend-pending }}
+    env:
+      PORTFOLIO_AWS_ACCOUNT: ${{ secrets.PORTFOLIO_AWS_ACCOUNT }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # ICD-01: an empty plan chains straight from here, so a later infra input or control
+      # supersedes it before it reads state, prepares or chains anything.
+      - name: Check that no newer commit supersedes this plan
+        run: node scripts/cd-freshness.mjs --refuse "$GITHUB_SHA" infra
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.PORTFOLIO_AWS_ACCOUNT }}:role/portfolio-portfolio-gh-infra-plan
+          aws-region: us-east-1
+          mask-aws-account-id: true
+      - name: Read the deployment state
+        id: state
+        env:
+          FRONTEND_DIGEST: ${{ needs.build.outputs.frontend-digest }}
+        run: node scripts/deploy-state.mjs "$GITHUB_SHA" "$FRONTEND_DIGEST"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.artifact-name }}
+          path: ${{ runner.temp }}/artifact
+      - name: Install age
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/age-v1.4.0-linux-amd64.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz
+          echo "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
+      # ICD-04: the ciphertext's digest before decryption, then the archive's digest and entries
+      # before anything is extracted, into an empty directory.
+      - name: Decrypt the release
+        env:
+          AGE_IDENTITY: ${{ secrets.PORTFOLIO_PIPELINE_AGE_IDENTITY }}
+          ARTIFACT_SHA256: ${{ needs.build.outputs.artifact-sha256 }}
+          RELEASE_TAR_SHA256: ${{ needs.build.outputs.release-tar-sha256 }}
+        run: |
+          set -euo pipefail
+          echo "$ARTIFACT_SHA256  $RUNNER_TEMP/artifact/release.tar.age" | sha256sum -c -
+          umask 077
+          identity="$RUNNER_TEMP/release-age-identity.txt"
+          trap 'rm -f "$identity"' EXIT
+          printf '%s\n' "$AGE_IDENTITY" > "$identity"
+          age -d -i "$identity" -o "$RUNNER_TEMP/release.tar" "$RUNNER_TEMP/artifact/release.tar.age"
+          echo "$RELEASE_TAR_SHA256  release.tar" > "$RUNNER_TEMP/RELEASE_SHA256SUMS"
+          node scripts/artifact-archive.mjs --sha256sums "$RUNNER_TEMP/RELEASE_SHA256SUMS" "$RUNNER_TEMP/release.tar" "$RUNNER_TEMP/release"
+      - name: Fetch the reviewed CDK CLI
+        run: |
+          set -euo pipefail
+          cli=$(node scripts/fetch-cdk-cli.mjs "$RUNNER_TEMP/cdk-cli")
+          echo "PORTFOLIO_CDK_CLI=$cli" >> "$GITHUB_ENV"
+      # The prepare role only once the release and the CLI are checked (ICD-04).
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-chaining: true
+          role-skip-session-tagging: true
+          role-to-assume: arn:aws:iam::${{ secrets.PORTFOLIO_AWS_ACCOUNT }}:role/portfolio-portfolio-prepare-us-east-1
+          aws-region: us-east-1
+          mask-aws-account-id: true
+      - name: Prepare the change set
+        id: prepare
+        env:
+          PORTFOLIO_PIPELINE_PREPARE: 'true'
+          ASSEMBLY_SHA256: ${{ needs.build.outputs.assembly-sha256 }}
+        run: node scripts/prepare-release.mjs "$RUNNER_TEMP/release" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$ASSEMBLY_SHA256"
+      - name: Stop on a guarded change
+        if: steps.prepare.outputs.guard == 'tripped' && !inputs.allow-guarded-changes
+        run: |
+          echo "::error::The change set removes, replaces or touches a guarded resource (see the prepare step). Review it, then dispatch with allow-guarded-changes."
+          exit 1
+
+  # prod's approval; the owner freezes the toolkit's assets first (README › Infra CD).
+  execute:
+    needs: [build, plan]
+    if: needs.plan.outputs.has-changes == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: prod
+    concurrency:
+      group: prod-write
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      PORTFOLIO_AWS_ACCOUNT: ${{ secrets.PORTFOLIO_AWS_ACCOUNT }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Re-plan check: a later commit to infra, frontend or backend inputs makes this plan stale.
+      - name: Check that no newer commit supersedes this plan
+        run: node scripts/cd-freshness.mjs --refuse "$GITHUB_SHA" infra
+      - name: Require the planned change set
+        env:
+          CHANGE_SET_REF: ${{ needs.plan.outputs.change-set-ref }}
+        run: |
+          if [ -z "$CHANGE_SET_REF" ]; then
+            echo "::error::The plan reported changes but no change-set reference reached this job."
+            exit 1
+          fi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.artifact-name }}
+          path: ${{ runner.temp }}/artifact
+      - name: Install age
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/age-v1.4.0-linux-amd64.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz
+          echo "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
+      # ICD-04: the ciphertext's digest before decryption, then the archive's digest and entries
+      # before anything is extracted, into an empty directory.
+      - name: Decrypt the release
+        env:
+          AGE_IDENTITY: ${{ secrets.PORTFOLIO_PIPELINE_AGE_IDENTITY }}
+          ARTIFACT_SHA256: ${{ needs.build.outputs.artifact-sha256 }}
+          RELEASE_TAR_SHA256: ${{ needs.build.outputs.release-tar-sha256 }}
+        run: |
+          set -euo pipefail
+          echo "$ARTIFACT_SHA256  $RUNNER_TEMP/artifact/release.tar.age" | sha256sum -c -
+          umask 077
+          identity="$RUNNER_TEMP/release-age-identity.txt"
+          trap 'rm -f "$identity"' EXIT
+          printf '%s\n' "$AGE_IDENTITY" > "$identity"
+          age -d -i "$identity" -o "$RUNNER_TEMP/release.tar" "$RUNNER_TEMP/artifact/release.tar.age"
+          echo "$RELEASE_TAR_SHA256  release.tar" > "$RUNNER_TEMP/RELEASE_SHA256SUMS"
+          node scripts/artifact-archive.mjs --sha256sums "$RUNNER_TEMP/RELEASE_SHA256SUMS" "$RUNNER_TEMP/release.tar" "$RUNNER_TEMP/release"
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.PORTFOLIO_AWS_ACCOUNT }}:role/portfolio-portfolio-gh-infra-execute
+          aws-region: us-east-1
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-chaining: true
+          role-skip-session-tagging: true
+          role-to-assume: arn:aws:iam::${{ secrets.PORTFOLIO_AWS_ACCOUNT }}:role/portfolio-portfolio-execute-us-east-1
+          aws-region: us-east-1
+          mask-aws-account-id: true
+      # The script's only mode requires the toolkit's asset freeze in effect, and checks the change
+      # set's assets and parameters against this release; it writes the ARN it rebuilt as
+      # change-set-arn.
+      - name: Verify the frozen release
+        id: verify
+        env:
+          ASSEMBLY_SHA256: ${{ needs.build.outputs.assembly-sha256 }}
+          CHANGE_SET_REF: ${{ needs.plan.outputs.change-set-ref }}
+        run: node scripts/verify-release-assets.mjs "$RUNNER_TEMP/release" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$ASSEMBLY_SHA256" "$CHANGE_SET_REF"
+      - name: Execute the reviewed change set
+        env:
+          CHANGE_SET_ARN: ${{ steps.verify.outputs.change-set-arn }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CHANGE_SET_ARN" ]; then
+            echo "::error::Verification passed no change-set ARN to execute."
+            exit 1
+          fi
+          aws cloudformation execute-change-set --change-set-name "$CHANGE_SET_ARN"
+          aws cloudformation wait stack-update-complete --stack-name PortfolioStack
+      - name: Remind to reopen publication
+        if: always()
+        run: |
+          # shellcheck disable=SC2016 # the backticks are Markdown for the summary, not a command
+          echo 'Reopen publication: `FreezeAssets=false` through the toolkit review flow.' >> "$GITHUB_STEP_SUMMARY"
+
+  # An empty change set (execute skipped) still deploys a component the live state lacks; a refused
+  # or failed execute never chains.
+  backend:
+    needs: [plan, execute]
+    if: always() && needs.plan.result == 'success' && (needs.execute.result == 'success' || needs.execute.result == 'skipped') && (needs.plan.outputs.lambda-changed == 'true' || needs.plan.outputs.backend-pending == 'true')
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    uses: ./.github/workflows/cd-backend.yml
+    with:
+      chained: true
+    secrets:
+      PORTFOLIO_AWS_ACCOUNT: ${{ secrets.PORTFOLIO_AWS_ACCOUNT }}
+
+  frontend:
+    needs: [plan, execute]
+    if: always() && needs.plan.result == 'success' && (needs.execute.result == 'success' || needs.execute.result == 'skipped') && (needs.plan.outputs.site-edge-changed == 'true' || needs.plan.outputs.frontend-pending == 'true')
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    uses: ./.github/workflows/cd-frontend.yml
+    with:
+      chained: true
+    secrets:
+      PORTFOLIO_AWS_ACCOUNT: ${{ secrets.PORTFOLIO_AWS_ACCOUNT }}
+
+  # The release is complete only when this job is green: the stack executed when it had to, and
+  # the live state lacks nothing. It holds prod-write so no deploy lands between its reads.
+  complete:
+    needs: [build, plan, execute, backend, frontend]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: prod-plan
+    concurrency:
+      group: prod-write
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Require the execution when there were changes
+        env:
+          HAS_CHANGES: ${{ needs.plan.outputs.has-changes }}
+          EXECUTE_RESULT: ${{ needs.execute.result }}
+        run: |
+          if [ "$HAS_CHANGES" = true ] && [ "$EXECUTE_RESULT" != success ]; then
+            echo "::error::The change set wasn't executed ($EXECUTE_RESULT); the stack isn't at this commit. Re-plan from main."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.PORTFOLIO_AWS_ACCOUNT }}:role/portfolio-portfolio-gh-infra-plan
+          aws-region: us-east-1
+          mask-aws-account-id: true
+      - name: Require nothing pending
+        env:
+          FRONTEND_DIGEST: ${{ needs.build.outputs.frontend-digest }}
+        run: node scripts/deploy-state.mjs "$GITHUB_SHA" "$FRONTEND_DIGEST" --require-none

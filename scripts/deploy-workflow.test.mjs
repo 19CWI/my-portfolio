@@ -11,25 +11,97 @@ const workflow = (name) =>
 const BUILD_ENVIRONMENT =
   /^ {4}environment:\r?\n {6}name: prod-build\r?\n {6}deployment: false\r?\n(?! {6})/m;
 
-test('manual releases are main-only, publish artifacts and have no AWS access', () => {
+test('manual releases are main-only and call the reusable release build', () => {
   const source = workflow('deploy');
   const triggers = source.match(/^on:\r?\n([\s\S]*?)^permissions:/m)[1];
   assert.deepEqual(
     [...triggers.matchAll(/^  (\w+):/gm)].map((match) => match[1]),
     ['workflow_dispatch'],
   );
-  assert.match(source, /if: github\.ref == 'refs\/heads\/main'/);
+  assert.deepEqual(jobIds(source), ['build']);
+  const build = jobBlock(source, 'build');
+  assert.match(build, /^ {4}if: github\.ref == 'refs\/heads\/main'\r?$/m);
+  assert.match(build, /^ {4}uses: \.\/\.github\/workflows\/release-build\.yml\r?$/m);
+  assert.match(build, /^ {6}target: \$\{\{ inputs\.target \}\}\r?$/m);
+  assert.match(build, /^ {6}expire-messages: \$\{\{ inputs\.expire-messages \}\}\r?$/m);
+  assert.match(build, /^ {6}retention-days: 7\r?$/m);
+  assert.match(build, /^ {6}encrypt-for: owner\r?$/m);
+  assert.match(build, /^ {4}permissions:\r?\n {6}contents: read\r?\n(?! {6})/m);
+  // Decision 17: the secrets pass by name, never with inherit.
+  assert.match(
+    build,
+    /^ {4}secrets:\r?\n {6}PORTFOLIO_AWS_ACCOUNT: \$\{\{ secrets\.PORTFOLIO_AWS_ACCOUNT \}\}\r?\n {6}PORTFOLIO_VALIDATION_AWS_ACCOUNT: \$\{\{ secrets\.PORTFOLIO_VALIDATION_AWS_ACCOUNT \}\}\r?$/m,
+  );
+  assert.doesNotMatch(source, /inherit|id-token:|configure-aws-credentials|environment:/);
+});
+
+test('the release build publishes the encrypted artifact and has no AWS access', () => {
+  const source = workflow('release-build');
+  const triggers = source.match(/^on:\r?\n([\s\S]*?)^permissions:/m)[1];
+  assert.deepEqual(
+    [...triggers.matchAll(/^  (\w+):/gm)].map((match) => match[1]),
+    ['workflow_call'],
+  );
+  for (const input of ['target', 'expire-messages', 'retention-days', 'encrypt-for']) {
+    assert.match(triggers, new RegExp('^ {6}' + input + ':\\r?$', 'm'), input);
+  }
+  assert.match(
+    triggers,
+    /^ {4}secrets:\r?\n {6}PORTFOLIO_AWS_ACCOUNT:\r?\n {8}required: true\r?\n {6}PORTFOLIO_VALIDATION_AWS_ACCOUNT:\r?\n {8}required: false\r?$/m,
+  );
+  for (const output of [
+    'artifact-name',
+    'assembly-sha256',
+    'frontend-digest',
+    'artifact-sha256',
+    'release-tar-sha256',
+  ]) {
+    assert.match(
+      triggers,
+      new RegExp(
+        '^ {6}' +
+          output +
+          ':\\r?\\n(?: {8}description: .*\\r?\\n)? {8}value: \\$\\{\\{ jobs\\.build\\.outputs\\.' +
+          output +
+          ' \\}\\}\\r?$',
+        'm',
+      ),
+      output,
+    );
+  }
+  assert.deepEqual(jobIds(source), ['build']);
+  const build = jobBlock(source, 'build');
+  assert.match(build, /^ {6}artifact-name: portfolio-assembly-\$\{\{ github\.sha \}\}\r?$/m);
+  assert.match(
+    build,
+    /^ {6}assembly-sha256: \$\{\{ steps\.package\.outputs\.assembly-sha256 \}\}\r?$/m,
+  );
+  assert.match(
+    build,
+    /^ {6}frontend-digest: \$\{\{ steps\.digest\.outputs\.frontend-digest \}\}\r?$/m,
+  );
+  assert.match(read('scripts/release-assembly.mjs'), /'assembly-sha256=' \+ values\.digest/);
+  assert.ok(
+    build.includes(
+      `node -e "import('./scripts/build-digest.mjs').then((m) => console.log('frontend-digest=' + m.treeDigest('frontend/dist')))" >> "$GITHUB_OUTPUT"`,
+    ),
+  );
   assert.match(source, /actions\/upload-artifact@/);
-  assert.match(source, /node scripts\/release-assembly\.mjs create/);
-  assert.match(source, /contents: read/);
-  assert.doesNotMatch(source, /id-token:|configure-aws-credentials|\bcdk deploy\b|\bdeploy-aws\b/);
+  assert.match(build, /^ {10}retention-days: \$\{\{ inputs\.retention-days \}\}\r?$/m);
+  assert.match(build, /^ {8}id: package\r?\n {8}run: node scripts\/release-assembly\.mjs create/m);
+  assert.match(source, /^permissions:\r?\n {2}contents: read\r?\n(?! )/m);
+  assert.match(build, /^ {4}permissions:\r?\n {6}contents: read\r?\n(?! {6})/m);
+  assert.doesNotMatch(
+    source,
+    /id-token|configure-aws-credentials|\bcdk deploy\b|\bdeploy-aws\b|origin-stage|PORTFOLIO_ORIGIN_STAGE/,
+  );
   // Its inputs come from prod-build alone; prod (which a deploy role trusts) never appears.
-  assert.match(jobBlock(source, 'build'), BUILD_ENVIRONMENT);
+  assert.match(build, BUILD_ENVIRONMENT);
   assert.equal(source.match(/environment:/g).length, 1);
 });
 
 test('release builds read the account IDs from secrets, which logs mask, never from variables', () => {
-  const source = workflow('deploy');
+  const source = workflow('release-build');
   assert.deepEqual([...new Set(source.match(/secrets\.\w+/g))].toSorted(), [
     'secrets.PORTFOLIO_AWS_ACCOUNT',
     'secrets.PORTFOLIO_VALIDATION_AWS_ACCOUNT',
@@ -55,7 +127,7 @@ const workflowStep = (source, name) =>
   )?.[1];
 
 test('release builds upload only the age-encrypted release, never the plaintext assembly', () => {
-  const source = workflow('deploy');
+  const source = workflow('release-build');
   const install = workflowStep(source, 'Install age');
   assert.ok(install, 'missing the "Install age" step');
   // The age v1.4.0 release tarball, pinned by the SHA-256 of the GitHub release asset. Release
@@ -77,20 +149,45 @@ test('release builds upload only the age-encrypted release, never the plaintext 
 
   const encrypt = workflowStep(source, 'Encrypt the release');
   assert.ok(encrypt, 'missing the "Encrypt the release" step');
+  assert.match(encrypt, /^ {8}id: encrypt\r?$/m);
+  assert.match(encrypt, /^ {10}ENCRYPT_FOR: \$\{\{ inputs\.encrypt-for \}\}\r?$/m);
   assert.match(
     encrypt,
-    /^ {10}AGE_RECIPIENT: \$\{\{ vars\.PORTFOLIO_RELEASE_AGE_RECIPIENT \}\}\r?$/m,
+    /^ {10}OWNER_RECIPIENT: \$\{\{ vars\.PORTFOLIO_RELEASE_AGE_RECIPIENT \}\}\r?$/m,
+  );
+  assert.match(
+    encrypt,
+    /^ {10}PIPELINE_RECIPIENT: \$\{\{ vars\.PORTFOLIO_PIPELINE_AGE_RECIPIENT \}\}\r?$/m,
   );
   const script = encrypt.slice(encrypt.indexOf('run: |'));
   assert.ok(script.startsWith('run: |'), 'the encrypt step runs a script');
-  assert.doesNotMatch(script, /\$\{\{/, 'the recipient reaches the script through env only');
+  assert.doesNotMatch(script, /\$\{\{/, 'the recipients reach the script through env only');
   assert.match(script, /set -euo pipefail/);
-  assert.match(script, /if \[\[ ! "\$AGE_RECIPIENT" =~ \^age1\[0-9a-z\]\+\$ \]\]; then/);
+  assert.match(script, /if \[\[ ! "\$OWNER_RECIPIENT" =~ \^age1\[0-9a-z\]\+\$ \]\]; then/);
   assert.match(script, /Set the PORTFOLIO_RELEASE_AGE_RECIPIENT variable/);
+  // ICD-02: the pipeline key must exist and differ from the owner's, and nothing else is chosen.
+  assert.ok(
+    script.includes(
+      'if [[ ! "$PIPELINE_RECIPIENT" =~ ^age1[0-9a-z]+$ || "$PIPELINE_RECIPIENT" == "$OWNER_RECIPIENT" ]]; then',
+    ),
+  );
+  assert.match(script, /Set the PORTFOLIO_PIPELINE_AGE_RECIPIENT variable/);
+  assert.match(script, /echo 'encrypt-for is owner or pipeline\.'\r?\n {12}exit 1/);
   assert.match(script, /exit 1/);
-  assert.match(script, /printf '%s\\n' "\$AGE_RECIPIENT" > "\$recipient_file"/);
-  // tar of "." carries hidden files, so the upload needs no include-hidden-files.
-  assert.match(script, /tar -C release -cf - \. \| age -R "\$recipient_file" -o release\.tar\.age/);
+  assert.match(script, /printf '%s\\n' "\$recipient" > "\$recipient_file"/);
+  // tar of "." carries hidden files, so the upload needs no include-hidden-files. ICD-04: both
+  // digests go out as outputs, for the consumers to check before decrypting and extracting.
+  inOrder(
+    script,
+    [
+      'tar -C release -cf "$RUNNER_TEMP/release.tar" .',
+      `echo "release-tar-sha256=$(sha256sum "$RUNNER_TEMP/release.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"`,
+      'age -R "$recipient_file" -o release.tar.age "$RUNNER_TEMP/release.tar"',
+      'rm "$RUNNER_TEMP/release.tar"',
+      `echo "artifact-sha256=$(sha256sum release.tar.age | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"`,
+    ],
+    'encrypt',
+  );
 
   const pack = source.indexOf('release-assembly.mjs create infra/cdk.out release');
   const installAt = source.indexOf('- name: Install age');
@@ -123,7 +220,14 @@ test('the README decrypts the release before prepare and names the account ID as
   }
   assert.ok(at < readme.indexOf('pnpm release:prepare "$release_dir"'), 'decrypt before prepare');
   assert.match(readme, /`PORTFOLIO_RELEASE_AGE_RECIPIENT`/);
-  assert.match(readme, /`PORTFOLIO_AWS_ACCOUNT` is the one secret in each environment/);
+  assert.match(
+    readme,
+    /`PORTFOLIO_AWS_ACCOUNT` is the one secret in each environment, apart from the age\s+identity/,
+  );
+  assert.match(
+    readme,
+    /^- \*\*`prod-plan`:\*\* the secrets `PORTFOLIO_AWS_ACCOUNT` and `PORTFOLIO_PIPELINE_AGE_IDENTITY`/m,
+  );
   assert.doesNotMatch(readme, /workflows use no secrets/);
 });
 
@@ -291,7 +395,10 @@ test('every workflow pins every action to a full commit SHA with its exact versi
   assert.ok(files.length >= 2);
   for (const name of files) {
     const source = readFileSync(new URL(name, directory), 'utf8');
-    const uses = source.match(/^\s*(?:- )?uses: .*$/gm) ?? [];
+    // A local reusable workflow (./.github/workflows/…) runs from the caller's own commit.
+    const uses = (source.match(/^\s*(?:- )?uses: .*$/gm) ?? []).filter(
+      (line) => !/uses: \.\/\.github\/workflows\/[\w-]+\.yml\r?$/.test(line),
+    );
     for (const line of uses) {
       assert.match(
         line,
@@ -317,6 +424,7 @@ test('CI also runs the frontend tests with a site URL, as the production release
 test('release builds have no contact origin stage', () => {
   const originStage = /origin-stage|PORTFOLIO_ORIGIN_STAGE/;
   assert.doesNotMatch(workflow('deploy'), originStage);
+  assert.doesNotMatch(workflow('release-build'), originStage);
   assert.doesNotMatch(read('.env.example'), originStage);
   const { tasks } = JSON.parse(read('turbo.json'));
   for (const task of ['@portfolio/infra#synth', '@portfolio/infra#synth:check']) {
@@ -342,7 +450,7 @@ test('pnpm check synthesizes only the check-only target, and CI needs no synth s
 });
 
 test('release builds package a strict synth, never check-only output', () => {
-  const source = workflow('deploy');
+  const source = workflow('release-build');
   const check = source.indexOf('run: pnpm check');
   const synth = source.search(/run: pnpm synth\r?\n/);
   const pack = source.indexOf('release-assembly.mjs create infra/cdk.out');
@@ -351,7 +459,8 @@ test('release builds package a strict synth, never check-only output', () => {
 });
 
 test('the analytics token reaches production builds only', () => {
-  const source = workflow('deploy');
+  assert.doesNotMatch(workflow('deploy'), /VITE_CF_ANALYTICS_TOKEN/);
+  const source = workflow('release-build');
   const env = source.match(/^  build:\r?\n[\s\S]*?^    env:\r?\n([\s\S]*?)^    steps:/m)[1];
   assert.match(
     env,
@@ -376,7 +485,7 @@ test('the analytics token reaches production builds only', () => {
 });
 
 test('release builds check the strict synth CSP against the built pages', () => {
-  const source = workflow('deploy');
+  const source = workflow('release-build');
   const synth = source.search(/run: pnpm synth\r?\n/);
   const coverage = source.indexOf('run: node scripts/csp-coverage.mjs frontend/dist infra/cdk.out');
   const pack = source.indexOf('release-assembly.mjs create infra/cdk.out');
@@ -757,4 +866,430 @@ test('the README documents backend CD, its rollback and its preconditions', () =
   assert.ok(text.includes('cloudfront:GetDistribution'));
   assert.ok(text.includes('lambda:GetFunctionUrlConfig'));
   assert.ok(text.includes('#contact-origin'));
+});
+
+test('chained deploy jobs check their OIDC claims before assuming a role (F-01)', () => {
+  for (const component of ['frontend', 'backend']) {
+    const file = 'cd-' + component;
+    const deploy = jobBlock(workflow(file), 'deploy');
+    const claims = workflowStep(deploy, 'Check the OIDC claims');
+    assert.ok(claims, file + ': missing the claims step');
+    assert.match(claims, /^ {10}CHAINED: \$\{\{ inputs\.chained \}\}\r?$/m);
+    assert.ok(claims.includes(`node scripts/oidc-claims.mjs ${file}.yml chained`), file);
+    assert.ok(claims.includes(`node scripts/oidc-claims.mjs ${file}.yml direct`), file);
+    const at = (needle) => deploy.indexOf(needle);
+    assert.ok(
+      at('- name: Check the OIDC claims') > at('id: fresh') &&
+        at('- name: Check the OIDC claims') < at('aws-actions/configure-aws-credentials@') &&
+        at('aws-actions/configure-aws-credentials@') < at('- name: Show the assumed role'),
+      file + ': freshness, claims, assume, then show the role',
+    );
+    assert.match(
+      workflowStep(deploy, 'Show the assumed role'),
+      /run: aws sts get-caller-identity --query Arn --output text\r?$/m,
+    );
+  }
+});
+
+/** The `needs.<job>` names a job's `if:`, `with:`, `env:` and `outputs:` lines reference. */
+const referencedNeeds = (block) =>
+  [...block.matchAll(/needs\.([\w-]+)\./g)].map((match) => match[1]);
+const declaredNeeds = (block) => {
+  const line = block.match(/^ {4}needs: (.+?)\r?$/m)?.[1];
+  if (!line) return [];
+  return line.startsWith('[')
+    ? line
+        .slice(1, -1)
+        .split(',')
+        .map((id) => id.trim())
+    : [line.trim()];
+};
+
+test('every needs.<job> a job references is one of its own needs', () => {
+  const directory = new URL('../.github/workflows/', import.meta.url);
+  for (const name of readdirSync(directory).filter((file) => file.endsWith('.yml'))) {
+    const source = readFileSync(new URL(name, directory), 'utf8');
+    if (!/^jobs:/m.test(source)) continue;
+    for (const id of jobIds(source)) {
+      const block = jobBlock(source, id);
+      const needs = declaredNeeds(block);
+      for (const used of referencedNeeds(block)) {
+        assert.ok(needs.includes(used), `${name}: job ${id} reads needs.${used}`);
+      }
+    }
+  }
+});
+
+test('cd-infra triggers on infra pushes and dispatch, and builds through the release build', () => {
+  const source = workflow('cd-infra');
+  const triggers = source.match(/^on:\r?\n([\s\S]*?)^permissions:/m)[1];
+  assert.deepEqual(
+    [...triggers.matchAll(/^ {2}([\w-]+):/gm)].map((match) => match[1]),
+    ['push', 'workflow_dispatch'],
+  );
+  assert.match(
+    triggers,
+    /^ {2}push:\r?\n {4}branches: \[main\]\r?\n {4}paths:\r?\n {6}- 'infra\/\*\*'\r?\n {6}- '!infra\/bootstrap\/\*\*'\r?$/m,
+  );
+  assert.ok(booleanInput(triggers, 'allow-guarded-changes'));
+  assert.match(source, /^permissions:\r?\n {2}contents: read\r?\n(?! )/m);
+  assert.match(
+    source,
+    /^concurrency:\r?\n {2}group: cd-infra\r?\n {2}cancel-in-progress: false\r?$/m,
+  );
+  assert.deepEqual(jobIds(source), ['build', 'plan', 'execute', 'backend', 'frontend', 'complete']);
+
+  const build = jobBlock(source, 'build');
+  assert.match(build, /^ {4}uses: \.\/\.github\/workflows\/release-build\.yml\r?$/m);
+  assert.match(build, /^ {6}target: production\r?$/m);
+  assert.match(build, /^ {6}expire-messages: true\r?$/m);
+  assert.match(build, /^ {6}retention-days: 1\r?$/m);
+  assert.match(build, /^ {6}encrypt-for: pipeline\r?$/m);
+  // ICD-01: the plan refuses a superseded commit first, since an empty plan chains from it.
+  assert.match(
+    workflowStep(jobBlock(source, 'plan'), 'Check that no newer commit supersedes this plan'),
+    /run: node scripts\/cd-freshness\.mjs --refuse "\$GITHUB_SHA" infra\r?$/m,
+  );
+  assert.match(
+    build,
+    /^ {4}secrets:\r?\n {6}PORTFOLIO_AWS_ACCOUNT: \$\{\{ secrets\.PORTFOLIO_AWS_ACCOUNT \}\}\r?$/m,
+  );
+
+  // Decision 17: two secrets, passed by name; no freeze control, no toolkit, no analytics token.
+  assert.deepEqual([...new Set(source.match(/secrets\.\w+/g))].toSorted(), [
+    'secrets.PORTFOLIO_AWS_ACCOUNT',
+    'secrets.PORTFOLIO_PIPELINE_AGE_IDENTITY',
+  ]);
+  assert.doesNotMatch(
+    source,
+    /inherit|requireFreeze|PortfolioToolkit|FreezeAssets=true|VITE_CF_ANALYTICS_TOKEN|aws-access-key-id|web-identity-token-file|continue-on-error/,
+  );
+  assert.doesNotMatch(source, /^ {6}FreezeAssets:/m, 'no freeze input');
+  for (const line of source.match(/^ {10}mask-aws-account-id: .*$/gm)) {
+    assert.match(line, /true\r?$/);
+  }
+  assert.equal(
+    source.match(/configure-aws-credentials@/g).length,
+    source.match(/mask-aws-account-id: true/g).length,
+  );
+  // Inputs, outputs and secrets reach scripts only through env.
+  for (const id of ['plan', 'execute', 'complete']) {
+    for (const step of jobSteps(jobBlock(source, id))) {
+      if (step.includes('run:')) assert.doesNotMatch(step.slice(step.indexOf('run:')), /\$\{\{/);
+    }
+  }
+  const checkouts = source.match(/uses: actions\/checkout@[^\n]*\n(?: {8}with:\n(?: {10}.*\n)+)?/g);
+  assert.equal(checkouts.length, 3);
+  for (const checkout of checkouts) {
+    assert.match(checkout, /^ {10}persist-credentials: false$/m);
+    assert.match(checkout, /^ {10}fetch-depth: 0$/m);
+  }
+});
+
+const roleLine = (name) =>
+  new RegExp(
+    '^ {10}role-to-assume: arn:aws:iam::\\$\\{\\{ secrets\\.PORTFOLIO_AWS_ACCOUNT \\}\\}:role/portfolio-portfolio-' +
+      name +
+      '\\r?$',
+    'm',
+  );
+const inOrder = (block, needles, message) => {
+  const found = needles.map((needle) =>
+    typeof needle === 'string' ? block.indexOf(needle) : block.search(needle),
+  );
+  assert.ok(
+    found.every((index, i) => index >= 0 && (i === 0 || index > found[i - 1])),
+    message + ': ' + needles.join(' | '),
+  );
+};
+
+test('cd-infra plans with gh-infra-plan, chains to the prepare role and stops on the guard', () => {
+  const plan = jobBlock(workflow('cd-infra'), 'plan');
+  assert.match(plan, /^ {4}needs: build\r?$/m);
+  assert.match(plan, /^ {4}environment: prod-plan\r?$/m);
+  assert.match(
+    plan,
+    /^ {4}permissions:\r?\n {6}id-token: write\r?\n {6}contents: read\r?\n(?! {6})/m,
+  );
+  assert.doesNotMatch(plan, /concurrency:|pnpm|action-setup/);
+  for (const output of [
+    'has-changes',
+    'change-set-ref',
+    'guard',
+    'lambda-changed',
+    'site-edge-changed',
+  ]) {
+    assert.match(
+      plan,
+      new RegExp(
+        '^ {6}' + output + ': \\$\\{\\{ steps\\.prepare\\.outputs\\.' + output + ' \\}\\}\\r?$',
+        'm',
+      ),
+      output,
+    );
+  }
+  for (const output of ['backend-pending', 'frontend-pending']) {
+    assert.match(
+      plan,
+      new RegExp(
+        '^ {6}' + output + ': \\$\\{\\{ steps\\.state\\.outputs\\.' + output + ' \\}\\}\\r?$',
+        'm',
+      ),
+      output,
+    );
+  }
+  assert.match(plan, roleLine('gh-infra-plan'));
+  assert.match(
+    plan,
+    /^ {10}role-chaining: true\r?\n {10}role-skip-session-tagging: true\r?\n {10}role-to-assume: arn:aws:iam::\$\{\{ secrets\.PORTFOLIO_AWS_ACCOUNT \}\}:role\/portfolio-portfolio-prepare-us-east-1\r?$/m,
+  );
+  const state = workflowStep(plan, 'Read the deployment state');
+  assert.match(
+    state,
+    /^ {10}FRONTEND_DIGEST: \$\{\{ needs\.build\.outputs\.frontend-digest \}\}\r?$/m,
+  );
+  assert.match(
+    state,
+    /run: node scripts\/deploy-state\.mjs "\$GITHUB_SHA" "\$FRONTEND_DIGEST"\r?$/m,
+  );
+  const prepare = workflowStep(plan, 'Prepare the change set');
+  assert.match(prepare, /^ {10}PORTFOLIO_PIPELINE_PREPARE: 'true'\r?$/m);
+  assert.match(
+    prepare,
+    /run: node scripts\/prepare-release\.mjs "\$RUNNER_TEMP\/release" "\$GITHUB_SHA" "\$GITHUB_RUN_ID" "\$ASSEMBLY_SHA256"\r?$/m,
+  );
+  assert.match(
+    workflowStep(plan, 'Fetch the reviewed CDK CLI'),
+    /cli=\$\(node scripts\/fetch-cdk-cli\.mjs "\$RUNNER_TEMP\/cdk-cli"\)\r?\n {10}echo "PORTFOLIO_CDK_CLI=\$cli" >> "\$GITHUB_ENV"/,
+  );
+  const guard = workflowStep(plan, 'Stop on a guarded change');
+  assert.match(
+    guard,
+    /^ {8}if: steps\.prepare\.outputs\.guard == 'tripped' && !inputs\.allow-guarded-changes\r?$/m,
+  );
+  assert.match(guard, /exit 1\r?$/m);
+  inOrder(
+    plan,
+    [
+      '- name: Check that no newer commit supersedes this plan',
+      roleLine('gh-infra-plan'),
+      '- name: Read the deployment state',
+      '- name: Decrypt the release',
+      '- name: Fetch the reviewed CDK CLI',
+      'role-chaining: true',
+      '- name: Prepare the change set',
+      '- name: Stop on a guarded change',
+    ],
+    'plan order',
+  );
+});
+
+test('cd-infra executes only the verified change set, in prod-write, after the re-plan check', () => {
+  const execute = jobBlock(workflow('cd-infra'), 'execute');
+  assert.match(execute, /^ {4}needs: \[build, plan\]\r?$/m);
+  assert.match(execute, /^ {4}if: needs\.plan\.outputs\.has-changes == 'true'\r?$/m);
+  assert.match(execute, /^ {4}environment: prod\r?$/m);
+  assert.match(
+    execute,
+    /^ {4}concurrency:\r?\n {6}group: prod-write\r?\n {6}cancel-in-progress: false\r?\n {6}queue: max\r?\n(?! {6})/m,
+  );
+  assert.match(
+    execute,
+    /^ {4}permissions:\r?\n {6}id-token: write\r?\n {6}contents: read\r?\n(?! {6})/m,
+  );
+  assert.match(execute, roleLine('gh-infra-execute'));
+  assert.match(
+    execute,
+    /^ {10}role-chaining: true\r?\n {10}role-skip-session-tagging: true\r?\n {10}role-to-assume: arn:aws:iam::\$\{\{ secrets\.PORTFOLIO_AWS_ACCOUNT \}\}:role\/portfolio-portfolio-execute-us-east-1\r?$/m,
+  );
+  assert.match(
+    workflowStep(execute, 'Check that no newer commit supersedes this plan'),
+    /run: node scripts\/cd-freshness\.mjs --refuse "\$GITHUB_SHA" infra\r?$/m,
+  );
+  const required = workflowStep(execute, 'Require the planned change set');
+  assert.match(
+    required,
+    /^ {10}CHANGE_SET_REF: \$\{\{ needs\.plan\.outputs\.change-set-ref \}\}\r?$/m,
+  );
+  assert.match(required, /if \[ -z "\$CHANGE_SET_REF" \]; then[\s\S]*exit 1/);
+  const verify = workflowStep(execute, 'Verify the frozen release');
+  assert.match(verify, /^ {8}id: verify\r?$/m);
+  assert.match(
+    verify,
+    /run: node scripts\/verify-release-assets\.mjs "\$RUNNER_TEMP\/release" "\$GITHUB_SHA" "\$GITHUB_RUN_ID" "\$ASSEMBLY_SHA256" "\$CHANGE_SET_REF"\r?$/m,
+  );
+  assert.match(read('scripts/verify-release-assets.mjs'), /'change-set-arn=' \+ arn/);
+  const run = workflowStep(execute, 'Execute the reviewed change set');
+  assert.match(
+    run,
+    /^ {10}CHANGE_SET_ARN: \$\{\{ steps\.verify\.outputs\.change-set-arn \}\}\r?$/m,
+  );
+  inOrder(
+    run,
+    [
+      'if [ -z "$CHANGE_SET_ARN" ]; then',
+      'exit 1',
+      'aws cloudformation execute-change-set --change-set-name "$CHANGE_SET_ARN"',
+      'aws cloudformation wait stack-update-complete --stack-name PortfolioStack',
+    ],
+    'execute',
+  );
+  assert.equal(execute.match(/execute-change-set/g).length, 1);
+  const reminder = workflowStep(execute, 'Remind to reopen publication');
+  assert.match(reminder, /^ {8}if: always\(\)\r?$/m);
+  assert.ok(
+    reminder.includes(
+      'Reopen publication: `FreezeAssets=false` through the toolkit review flow.\' >> "$GITHUB_STEP_SUMMARY"',
+    ),
+  );
+  inOrder(
+    execute,
+    [
+      '- name: Check that no newer commit supersedes this plan',
+      '- name: Require the planned change set',
+      '- name: Decrypt the release',
+      roleLine('gh-infra-execute'),
+      'role-chaining: true',
+      '- name: Verify the frozen release',
+      '- name: Execute the reviewed change set',
+      '- name: Remind to reopen publication',
+    ],
+    'execute order',
+  );
+  assert.ok(jobSteps(execute).at(-1).startsWith('name: Remind to reopen publication'));
+});
+
+test('cd-infra checks, decrypts with its own key and checks again before extracting', () => {
+  const source = workflow('cd-infra');
+  for (const id of ['plan', 'execute']) {
+    const block = jobBlock(source, id);
+    assert.match(
+      block,
+      /^ {10}name: \$\{\{ needs\.build\.outputs\.artifact-name \}\}\r?\n {10}path: \$\{\{ runner\.temp \}\}\/artifact\r?$/m,
+    );
+    const decrypt = workflowStep(block, 'Decrypt the release');
+    // ICD-02: the pipeline's own identity, never the owner's workstation key.
+    assert.match(
+      decrypt,
+      /^ {10}AGE_IDENTITY: \$\{\{ secrets\.PORTFOLIO_PIPELINE_AGE_IDENTITY \}\}\r?$/m,
+    );
+    assert.match(
+      decrypt,
+      /^ {10}ARTIFACT_SHA256: \$\{\{ needs\.build\.outputs\.artifact-sha256 \}\}\r?$/m,
+    );
+    assert.match(
+      decrypt,
+      /^ {10}RELEASE_TAR_SHA256: \$\{\{ needs\.build\.outputs\.release-tar-sha256 \}\}\r?$/m,
+    );
+    // ICD-04: ciphertext digest, decrypt to a private file, then the archive script checks the
+    // tar's digest and every entry before extracting into an empty directory.
+    inOrder(
+      decrypt,
+      [
+        'set -euo pipefail',
+        'echo "$ARTIFACT_SHA256  $RUNNER_TEMP/artifact/release.tar.age" | sha256sum -c -',
+        'umask 077',
+        `trap 'rm -f "$identity"' EXIT`,
+        `printf '%s\\n' "$AGE_IDENTITY" > "$identity"`,
+        'age -d -i "$identity" -o "$RUNNER_TEMP/release.tar" "$RUNNER_TEMP/artifact/release.tar.age"',
+        'echo "$RELEASE_TAR_SHA256  release.tar" > "$RUNNER_TEMP/RELEASE_SHA256SUMS"',
+        'node scripts/artifact-archive.mjs --sha256sums "$RUNNER_TEMP/RELEASE_SHA256SUMS" "$RUNNER_TEMP/release.tar" "$RUNNER_TEMP/release"',
+      ],
+      id + ' decrypt',
+    );
+    assert.doesNotMatch(
+      decrypt,
+      /tar -x|\| tar/,
+      id + ': no extraction outside the archive script',
+    );
+    // The plan assumes the prepare role only after the release and the CLI are checked.
+    if (id === 'plan') {
+      inOrder(
+        block,
+        [
+          '- name: Decrypt the release',
+          '- name: Fetch the reviewed CDK CLI',
+          'role-chaining: true',
+        ],
+        'plan: check, then chain',
+      );
+    }
+    assert.ok(
+      workflowStep(block, 'Install age').includes(
+        'echo "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  $archive" | sha256sum -c -',
+      ),
+    );
+  }
+  assert.doesNotMatch(jobBlock(source, 'complete'), /AGE_IDENTITY|download-artifact/);
+  assert.doesNotMatch(source, /upload-artifact/);
+});
+
+test('cd-infra chains both deploys after a successful or skipped execute', () => {
+  const source = workflow('cd-infra');
+  for (const [id, changed, pending] of [
+    ['backend', 'lambda-changed', 'backend-pending'],
+    ['frontend', 'site-edge-changed', 'frontend-pending'],
+  ]) {
+    const block = jobBlock(source, id);
+    assert.match(block, /^ {4}needs: \[plan, execute\]\r?$/m, id);
+    assert.ok(
+      block.includes(
+        `    if: always() && needs.plan.result == 'success' && (needs.execute.result == 'success' || needs.execute.result == 'skipped') && (needs.plan.outputs.${changed} == 'true' || needs.plan.outputs.${pending} == 'true')\n`,
+      ),
+      id + ' if',
+    );
+    assert.match(
+      block,
+      new RegExp('^ {4}uses: \\./\\.github/workflows/cd-' + id + '\\.yml\\r?$', 'm'),
+    );
+    assert.match(block, /^ {4}with:\r?\n {6}chained: true\r?$/m, id);
+    // The called deploy job needs id-token and actions: read; a caller can't grant less.
+    assert.match(
+      block,
+      /^ {4}permissions:\r?\n {6}contents: read\r?\n {6}id-token: write\r?\n {6}actions: read\r?\n(?! {6})/m,
+      id,
+    );
+    assert.match(
+      block,
+      /^ {4}secrets:\r?\n {6}PORTFOLIO_AWS_ACCOUNT: \$\{\{ secrets\.PORTFOLIO_AWS_ACCOUNT \}\}\r?$/m,
+    );
+  }
+});
+
+test('cd-infra is complete only when the execute ran when needed and nothing is pending', () => {
+  const complete = jobBlock(workflow('cd-infra'), 'complete');
+  assert.match(complete, /^ {4}needs: \[build, plan, execute, backend, frontend\]\r?$/m);
+  assert.match(complete, /^ {4}if: always\(\) && needs\.plan\.result == 'success'\r?$/m);
+  assert.match(complete, /^ {4}environment: prod-plan\r?$/m);
+  assert.match(
+    complete,
+    /^ {4}concurrency:\r?\n {6}group: prod-write\r?\n {6}cancel-in-progress: false\r?\n {6}queue: max\r?\n(?! {6})/m,
+  );
+  assert.match(complete, roleLine('gh-infra-plan'));
+  assert.doesNotMatch(complete, /role-chaining/);
+  const executed = workflowStep(complete, 'Require the execution when there were changes');
+  assert.match(executed, /^ {10}HAS_CHANGES: \$\{\{ needs\.plan\.outputs\.has-changes \}\}\r?$/m);
+  assert.match(executed, /^ {10}EXECUTE_RESULT: \$\{\{ needs\.execute\.result \}\}\r?$/m);
+  assert.ok(
+    executed.includes(`if [ "$HAS_CHANGES" = true ] && [ "$EXECUTE_RESULT" != success ]; then`),
+  );
+  assert.ok(
+    executed.includes(
+      "The change set wasn't executed ($EXECUTE_RESULT); the stack isn't at this commit. Re-plan from main.",
+    ),
+  );
+  const none = workflowStep(complete, 'Require nothing pending');
+  assert.match(
+    none,
+    /run: node scripts\/deploy-state\.mjs "\$GITHUB_SHA" "\$FRONTEND_DIGEST" --require-none\r?$/m,
+  );
+  inOrder(
+    complete,
+    [
+      '- name: Require the execution when there were changes',
+      roleLine('gh-infra-plan'),
+      '- name: Require nothing pending',
+    ],
+    'complete order',
+  );
 });

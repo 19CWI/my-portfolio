@@ -494,13 +494,25 @@ describe('deploy-state CLI', () => {
     const root = mkdtempSync(join(tmpdir(), 'deploy-state-cli-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const env = { GITHUB_OUTPUT: join(root, 'out'), GITHUB_STEP_SUMMARY: join(root, 'summary') };
+    const logged = [];
     const run = (argv, aws) =>
-      main(argv, { aws, git: stubGit(), fetch: cspFetch().fetch, env, log: () => {} });
+      main(argv, {
+        aws,
+        git: stubGit(),
+        fetch: cspFetch().fetch,
+        env,
+        log: (line) => logged.push(line),
+      });
 
     assert.equal(await run([sha('3'), DIGEST, '--require-none'], stubAws().aws), 0);
     const pending = stubAws({ alias: 'rollback to 1 from 3' }).aws;
     assert.equal(await run([sha('3'), DIGEST], pending), 0);
+    assert.ok(!logged.some((line) => line.startsWith('Pending:')));
     assert.equal(await run([sha('3'), DIGEST, '--require-none'], pending), 1);
+    assert.equal(
+      logged.at(-1),
+      'Pending: backend. Dispatch `gh workflow run cd-infra.yml --ref main`; it deploys pending components even with an empty change set.',
+    );
     assert.equal(
       readFileSync(env.GITHUB_OUTPUT, 'utf8'),
       'backend-pending=false\nfrontend-pending=false\n'.repeat(1) +

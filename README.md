@@ -189,15 +189,16 @@ that change set. The stack doesn't upload the site: [frontend CD](#frontend-cd) 
    `portfolio-execute`).
 
 3. **Pinned CDK CLI.** Preparation refuses any CLI other than the version pinned in
-   `infra/package.json`. Install it outside the workspace without running install scripts, and check
-   its integrity against `pnpm-lock.yaml`:
+   `infra/package.json`. Fetch it outside the workspace into a new or empty directory:
 
    ```sh
-   mkdir -p ~/portfolio-cdk-cli && cd ~/portfolio-cdk-cli
-   npm pack aws-cdk@2.1149.0 --ignore-scripts --json   # "integrity" must equal the lockfile entry
-   grep -A1 '^  aws-cdk@2.1149.0:' "$OLDPWD/pnpm-lock.yaml"
-   tar -xzf aws-cdk-2.1149.0.tgz && node package/bin/cdk --version
+   node scripts/fetch-cdk-cli.mjs ~/portfolio-cdk-cli   # prints the path for PORTFOLIO_CDK_CLI
    ```
+
+   The script runs `npm pack aws-cdk@2.1149.0 --ignore-scripts`, hashes the downloaded
+   `aws-cdk-2.1149.0.tgz` and accepts it only if the sha512 equals the `pnpm-lock.yaml` entry. It
+   extracts the tarball only after that check and after confirming that every member is under
+   `package/`. No install scripts run.
 
 4. **Root `.env`.** `pnpm release:prepare` and `pnpm assets:sync` read it. Shell values take
    precedence. Keep AWS credentials out of it.
@@ -211,19 +212,30 @@ that change set. The stack doesn't upload the site: [frontend CD](#frontend-cd) 
    | `PORTFOLIO_VALIDATION`                                    | `false` (`true` targets the validation stack)                                                                             |
    | `MESSAGES_BUCKET`                                         | Leave empty, or `pnpm dev` sends real email using `OWNER_EMAIL`                                                           |
 
-Every workflow job that reads a value is tied to an environment, and both environments accept only
-`main`. `PORTFOLIO_AWS_ACCOUNT` is the one secret in each environment.
-The build jobs (the release build and frontend CD's build) use `prod-build`, which has no
-reviewer. Frontend CD's deploy uses `prod`, which requires one. The repository level holds none.
+Every workflow job that reads a value is tied to an environment, and every environment accepts
+only `main`. `PORTFOLIO_AWS_ACCOUNT` is the one secret in each environment, apart from the age
+identity that `cd-infra` decrypts its own release with. The build jobs (the release build and the CD
+builds) use `prod-build`, which has no reviewer. `cd-infra`'s read-only jobs use `prod-plan`,
+which has none either. Every production write uses `prod`, which requires one. The repository level
+holds none, and callers pass secrets by name, never with `inherit`.
 
 - **`prod-build`:** the secret `PORTFOLIO_AWS_ACCOUNT` (GitHub masks secrets in logs, not
   variables, and the account ID is never shown publicly) and the variables `HOSTED_ZONE_ID`,
-  `VITE_SITE_URL`, `VITE_CF_ANALYTICS_TOKEN` and `PORTFOLIO_RELEASE_AGE_RECIPIENT` (the owner's
-  age public key). Check with `gh secret list --env prod-build` and
+  `VITE_SITE_URL`, `VITE_CF_ANALYTICS_TOKEN`, `PORTFOLIO_RELEASE_AGE_RECIPIENT` (the owner's
+  age public key, for operator releases) and `PORTFOLIO_PIPELINE_AGE_RECIPIENT` (`cd-infra`'s own
+  age public key, which must differ from the owner's). Check with `gh secret list --env prod-build` and
   `gh variable list --env prod-build`. For validation releases, also set the secret
   `PORTFOLIO_VALIDATION_AWS_ACCOUNT` there. `PORTFOLIO_BOOTSTRAP_QUALIFIER` is optional and
   defaults to `portfolio`.
-- **`prod`:** the secret `PORTFOLIO_AWS_ACCOUNT`, for the deploy role's ARN.
+- **`prod-plan`:** the secrets `PORTFOLIO_AWS_ACCOUNT` and `PORTFOLIO_PIPELINE_AGE_IDENTITY`,
+  for `cd-infra`'s plan.
+- **`prod`:** the secret `PORTFOLIO_AWS_ACCOUNT`, for the deploy roles' ARNs, and
+  `PORTFOLIO_PIPELINE_AGE_IDENTITY`, for `cd-infra`'s execute.
+
+The pipeline key is a separate age key pair, made for `cd-infra` alone: `age-keygen` prints the
+public key for `PORTFOLIO_PIPELINE_AGE_RECIPIENT`, and its `AGE-SECRET-KEY-…` line is the secret.
+Keep no copy of it outside the two environments. The owner's identity never goes into GitHub: it
+opens operator releases only, and a pipeline release is encrypted to the pipeline key alone.
 
 ### Releasing
 
@@ -527,8 +539,44 @@ alias, the one CloudFront calls ([contact origin](#contact-origin)).
   [Contact origin](#contact-origin)). Anything else is a forward deploy of a revert commit.
 
 - **After an infra release** that changed the function, Releasing step 4 shows `live` differing
-  from `$LATEST` until this workflow promotes the result. Until `cd-infra` chains it, dispatch it:
-  `gh workflow run cd-backend.yml --ref main`.
+  from `$LATEST` until this workflow promotes the result. `cd-infra` chains it; after an operator
+  release, dispatch it: `gh workflow run cd-backend.yml --ref main`.
+- **Claims.** Before assuming its role, the deploy job prints its OIDC claims (never the token) and
+  stops unless a chained run comes from `cd-infra.yml` on `main` and a direct one from its own
+  file ([`scripts/oidc-claims.mjs`](scripts/oidc-claims.mjs)). Frontend CD does the same.
+
+### Infra CD
+
+[`cd-infra`](.github/workflows/cd-infra.yml) releases the stack from `main` with the same
+reviewed change set an operator release uses (Releasing steps 2–3). It runs on a push to `main`
+under `infra/` (not `infra/bootstrap/`) and on a manual dispatch.
+
+1. **`build`** runs the [release build](.github/workflows/release-build.yml), the one
+   `deploy.yml` runs, with a one-day artifact.
+2. **`plan`** (`prod-plan`, no reviewer) reads the deployment state with `gh-infra-plan`, then
+   assumes the prepare role. It fetches the [pinned CDK CLI](scripts/fetch-cdk-cli.mjs), prepares
+   the change set with the previous parameter values, and runs the guard. A tripped guard
+   (removals, replacements, IAM or other guarded types) fails the job. To continue after
+   reviewing it, dispatch `gh workflow run cd-infra.yml --ref main -f allow-guarded-changes=true`.
+   With nothing to change, `execute` is skipped and no approval is asked for.
+3. **Freeze, then approve.** `execute` waits for `prod`. Before approving, set
+   `FreezeAssets=true` through the toolkit review flow and wait for `UPDATE_COMPLETE`
+   ([freeze procedure](infra/bootstrap/README.md#prepare-freeze-and-execute)). The job refuses if
+   a later commit touched the infra, frontend or backend inputs ("Superseded by …: re-plan from
+   main"), verifies the frozen release and its parameters, then executes exactly that change set.
+   Without the freeze it executes nothing.
+4. **Chained deploys.** `backend` and `frontend` call [backend CD](#backend-cd) and
+   [frontend CD](#frontend-cd) when the change set touched the function or the site edge, or when
+   the live state still lacks this commit's component. Each waits for its own `prod` approval.
+5. **Reopen** with `FreezeAssets=false` through the toolkit review flow once the chained deploys
+   finish. The run summary says so.
+6. **`complete`** decides the release. It fails if the change set had changes and wasn't
+   executed, or if [`deploy-state`](scripts/deploy-state.mjs) still finds a component pending
+   ("Pending: …"). Then reopen if needed and dispatch `gh workflow run cd-infra.yml --ref main`:
+   it deploys pending components even with an empty change set.
+
+`execute`, both deploys and `complete` share the `prod-write` queue, so only one production
+write runs at a time.
 
 ### Toolkit changes and troubleshooting
 
@@ -691,7 +739,9 @@ frame-ancestors 'none'; object-src 'none'; upgrade-insecure-requests
 
 Under `messages/`, lifecycle rules expire current objects after 180 days (about six months) and
 noncurrent versions after 7 days, and remove expired delete markers. The `expire-messages` release
-input keeps them on by default. S3 expires objects asynchronously, and deleting older versions is
+input keeps them on by default, and `cd-infra` always builds with them on. Any change to a bucket's
+lifecycle trips `cd-infra`'s guard, so turning expiration on or off, or shortening it, needs an
+explicit `allow-guarded-changes` dispatch after review. S3 expires objects asynchronously, and deleting older versions is
 irreversible. Notification copies in the owner's mailbox, archive, trash and any exports have their
 own retention controls, so apply the same period there.
 [S3 lifecycle expiration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-expire-general-considerations.html)

@@ -99,7 +99,7 @@ test('release guards refuse exactly the check-only synth fixture values', () => 
   assert.match(account, /^[0-9]{12}$/);
   assert.ok(read('scripts/prepare-release.mjs').includes("target.account === '" + account + "'"));
   assert.ok(
-    read('.github/workflows/deploy.yml').includes('"$target_account" == ' + account + ' ]]'),
+    read('.github/workflows/release-build.yml').includes('"$target_account" == ' + account + ' ]]'),
   );
 });
 
