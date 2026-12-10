@@ -3210,6 +3210,24 @@ addressed. ICD-01 and ICD-03 are now fixed too.**
     detail missing either now trips as ambiguous. **The reviewer confirmed the fix at `3d4138b`
     (2026-12-10), so all four findings are closed.** Hosted verification remains part of rollout:
     secret placement, the first run's claims and the no-op path.
+  - **Rollout, stage 1 (2026-12-10, PR #55 merged as `0cf1b8b`):**
+    - Setup confirmed:
+      - `prod-plan` holds `PORTFOLIO_AWS_ACCOUNT` and `PORTFOLIO_PIPELINE_AGE_IDENTITY`, and `prod`
+        holds `PORTFOLIO_PIPELINE_AGE_IDENTITY`.
+      - `PORTFOLIO_PIPELINE_AGE_RECIPIENT` in `prod-build` differs from the owner's. Both are
+        post-quantum `age1pq1…` keys, which age v1.4.0 supports.
+      - `gh-infra-plan` and `gh-infra-execute` exist. The prepare and execute roles each trust the
+        operator role and their GitHub role.
+    - The merge's direct runs, `cd-frontend` 48672200754 and `cd-backend` 48672200744, both
+      succeeded. Their OIDC claims step printed the direct-run claims:
+      - `workflow_ref` equals `job_workflow_ref` (the called file `@refs/heads/main`);
+      - `event_name` is `push`, `ref` is `refs/heads/main` and `environment` is `prod`;
+      - each `sub` is `repo:19CWI@70977642/my-portfolio@1478693279:environment:prod:job_workflow_ref:19CWI/my-portfolio/.github/workflows/<file>@refs/heads/main`.
+    - Log scan: the backend log holds no standalone 12-digit number. The frontend log holds one,
+      14 times, and it's the tail of a UUID in `actions/checkout`'s temporary credentials file
+      name, not the account ID. The exact-ID count is the operator's step.
+    - Next: the first `cd-infra` dispatch (I4 › Verification, case 1), then a chained run to
+      confirm `workflow_ref` = `cd-infra.yml@refs/heads/main` (F-01).
   - Rollout check (operator, optional now that it fails closed): when a retention change is next
     prepared on the validation stack, save its `describe-change-set` and confirm the
     `LifecycleConfiguration` detail.
