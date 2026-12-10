@@ -2068,7 +2068,7 @@ Do G4 first where possible.
     attached through `Roles: [CloudFormationExecutionRole]`, like `AlarmProvisioningPolicy`.
 - Test: `infra/test/portfolio-stack.test.ts` and `infra/bootstrap/policy.test.mjs`
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - `it('serves the contact API through the live alias URL')`: one `AWS::Lambda::Alias` named
     `live` whose `FunctionVersion` is `GetAtt` of the one `AWS::Lambda::Version`. One
     `AWS::Lambda::Url` with `Qualifier: 'live'`. The CloudFront `lambda:InvokeFunctionUrl` and
@@ -2078,20 +2078,61 @@ Do G4 first where possible.
   - Policy: `it('the execution role can manage the contact alias and versions')` pins the exact F0
     action union. `it('the inline application policy keeps a 500-character margin')` asserts the
     resolved length ≤ 9,740, and if the managed policy is used, a size test like the alarm policy's.
-- [ ] **Step 2:** Infra tests and `pnpm test:tools` should fail.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Both suites pass. In the `synth:check` diff, expect adds `Version`, `Alias`, `Url`
+- [x] **Step 2:** Infra tests and `pnpm test:tools` should fail.
+- [x] **Step 3:** Implement.
+- [x] **Step 4:** Both suites pass. In the `synth:check` diff, expect adds `Version`, `Alias`, `Url`
       (qualified) and permissions; remove the unqualified `Url` and its permissions; and modify
       the `Distribution` origin domain. Also record the template-level dependency chain from
       `ContactFunction` to the alias, URL, permissions and distribution in the PR: I1's post-H1
       fixture is checked against it.
-- [ ] **Step 5:** Run the full gate and commit `feat(infra): route CloudFront to the contact live alias`.
+- [x] **Step 5:** Run the full gate and commit `feat(infra): route CloudFront to the contact live alias`.
 
 **Rollout (operator):** the toolkit review flow (policy change only: `Modify CloudFormationExecutionRole`,
 or `Add ContactReleaseProvisioningPolicy`), then the operator release. Step 4's change set is
 expected. A `Replacement: True` on the `Distribution` means stop. After executing, README Releasing
 step 4's unsigned check against the **new** URL (`get-function-url-config --qualifier live`) should
 return 403, and the live form should deliver one email.
+
+**Implemented (2026-12-10, branch `feat/contact-live-alias`, `a5b3200`):**
+
+- **Policy:** inline, because the margin allowed it. The statement is renamed
+  `ContactAndDeploymentFunctions` → `ContactFunctions` (G4's follow-up, done with this toolkit
+  change) and gains `PublishVersion`, `ListVersionsByFunction`, `CreateAlias`, `GetAlias`,
+  `UpdateAlias` and `DeleteAlias` on the same `function:${AppStackName}-*`. That pattern already
+  covers a version's qualified ARN for its `DeleteFunction`, and the `Url` and `Permission`
+  actions were already granted. The resolved inline policy is 8,213 → 8,337 characters. Tests:
+  `the execution role can manage the contact alias and versions` pins the 25-action list and that
+  no other statement grants `lambda:`. The existing size test is replaced by
+  `the inline application policy keeps a 500-character margin` (≤ 9,740).
+- **Deviation, permission target:** CDK's `FunctionUrlOrigin` grants CloudFront both invoke
+  permissions on the URL's `FunctionArn` attribute. The CloudFormation docs don't say whether that
+  attribute carries the `live` qualifier. For the unqualified URL it was the function ARN, which
+  is what the old permissions used. The stack now sets both permissions' `FunctionName` to the
+  alias `Ref` (the documented alias ARN), and it throws unless it finds exactly those two
+  CloudFront permissions. The test asserts `{ Ref: <alias> }`.
+- **`synth:check` diff against `main`:**
+  - Remove `ContactFunctionFunctionUrl51DE4E10` (`Url`).
+  - Add `ContactInitialVersion3FD99A5E` (`Version`), `ContactLiveCA6364C0` (`Alias`) and
+    `ContactLiveFunctionUrl8E249A5B` (`Url`, `Qualifier: live`).
+  - Modify both CloudFront `Permission`s (`FunctionName`). They are replace-only, so they are
+    recreated on the alias.
+  - Modify `SiteDistribution390DED28`: only `Origins[1].DomainName`, which now reads the new URL.
+  - Modify `CDKMetadata`, and add the `ContactFunctionName` output.
+- **Dependency chain, for I1's post-H1 fixture:**
+  - `ContactFunction1CFEEAD3` → `ContactInitialVersion…` (`FunctionName: Ref`).
+  - `ContactLive…` (`FunctionName: Ref` of the function, `FunctionVersion: GetAtt Version.Version`).
+  - `ContactLiveFunctionUrl…` (`TargetFunctionArn: GetAtt Function.Arn`, `DependsOn` the alias).
+  - The two `Permission`s (`FunctionName: Ref` of the alias, `SourceArn` from `Ref` of the
+    distribution).
+  - `SiteDistribution…` (origin domain from `GetAtt Url.FunctionUrl`).
+- **README:**
+  - Releasing step 4 reads the `ContactFunctionName` output and checks `--qualifier live`.
+  - The Releasing intro says a release changes only `$LATEST`, and backend CD moves `live`.
+- **Gap until H3:** after this release, an infra release that changes contact code or
+  configuration doesn't reach visitors until backend CD promotes it. Don't release contact
+  changes between H1 and H3.
+- **Rollout order:** first the toolkit (`Modify CloudFormationExecutionRole` only), then the
+  release. This is also the first `deploy.yml` build in `prod-build`.
 
 **Post-H1 change-set shape (agent):** the first operator release after H1 that carries a contact-code
 change records its `describe-change-set` rows (action, type, logical ID, replacement, each detail's
