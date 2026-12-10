@@ -2491,7 +2491,21 @@ changed `scripts/cd-freshness.mjs`, a frontend deploy control). The backend's de
   replay the live sequence (versions 1 and 2 of one build, `live` rolled back to 1): the re-run
   reuses 2, with no upload, no publish and `previous 1`. A deploy, rollback and re-run of one
   build publishes once. Against the merged script, these and the strengthened reuse test fail
-  (version 3 again); with the fix they pass. The script has 36 tests.
+  (version 3 again); with the fix they pass.
+- **Review of the fix (2026-12-10):** two findings, both fixed.
+  - **P2:** reuse skips `publish-version`, and with it that call's `$LATEST` revision check. So
+    `deploy` now re-reads `$LATEST` after the smoke test, just before moving `live`. It refuses
+    if an update is in progress (`State`/`LastUpdateStatus`), or if the code or any
+    `CONFIG_FIELDS` value differs from the snapshot the version was checked against. Without a
+    publish, it also refuses if the `RevisionId` moved. After a publish only the content counts:
+    Lambda doesn't document whether publishing moves `$LATEST`'s revision, so a revision check
+    there could refuse every deploy that publishes. The commit's "verified" time is taken after
+    this re-check.
+  - **P3:** `list-versions-by-function` returns each version's `CodeSha256`, so only versions of
+    this build get a configuration read. A new build reads none before publishing, where it
+    used to read one per historical version while holding `prod-write`.
+  - Mutation checks: dropping the re-check, its revision clause or the digest filter each fails
+    a test. The script has 38 tests.
 - **Re-run the gate after the fix merges:** dispatch `cd-backend` (deploy, from `main`). The
   merge itself starts a run, since `scripts/backend-deploy.mjs` is a push path, and that run
   serves as the gate. `live` is on 3 with `previous 1`, so expect

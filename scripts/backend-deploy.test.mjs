@@ -113,6 +113,7 @@ function stubAws({
     latest: config(latestSha),
     latestRevision: 'latest-rev-1',
     changed: false,
+    updateStatus: 'Successful',
   };
   const add = () => {
     const next = String(Math.max(0, ...Object.keys(state.versions).map(Number)) + 1);
@@ -150,7 +151,13 @@ function stubAws({
           Description: state.description,
         });
       case 'list-versions-by-function':
-        return JSON.stringify(['$LATEST', ...Object.keys(state.versions)]);
+        return JSON.stringify([
+          { Version: '$LATEST', CodeSha256: state.latest.CodeSha256 },
+          ...Object.entries(state.versions).map(([Version, { CodeSha256 }]) => ({
+            Version,
+            CodeSha256,
+          })),
+        ]);
       case 'update-function-code':
         precondition(args, state.latestRevision);
         state.latest = config(zipSha, latestOverrides);
@@ -180,7 +187,16 @@ function stubAws({
         const qualifier = args.includes('--qualifier') ? option(args, '--qualifier') : undefined;
         const found = qualifier ? state.versions[qualifier] : state.latest;
         if (!found) throw new Error('ResourceNotFoundException');
-        return JSON.stringify(qualifier ? found : { ...found, RevisionId: state.latestRevision });
+        return JSON.stringify(
+          qualifier
+            ? found
+            : {
+                ...found,
+                RevisionId: state.latestRevision,
+                State: 'Active',
+                LastUpdateStatus: state.updateStatus,
+              },
+        );
       }
       case 'invoke':
         writeFileSync(
@@ -452,6 +468,75 @@ describe('deployFunction', () => {
     const again = deploy(stub, path);
     assert.deepEqual([again.version, again.reused], ['8', true]);
     assert.deepEqual(Object.keys(stub.state.versions), ['7', '8']);
+  });
+
+  it('re-checks $LATEST before promoting a reused version (H3 review P2)', (t) => {
+    const { path, sha } = zip(t);
+    const reuse = () =>
+      stubAws({
+        zipSha: sha,
+        latestSha: sha,
+        versions: { 7: config('old-sha'), 8: config(sha) },
+      });
+    /** Runs deploy with `change` applied to the stub while the smoke test runs. */
+    const during = (stub, change) => {
+      const aws = (args) => {
+        if (args[1] === 'invoke') change(stub.state);
+        return stub.aws(args);
+      };
+      return () => deployFunction({ zipPath: path, aws, commit: COMMIT });
+    };
+    for (const [label, change, message] of [
+      [
+        'configuration',
+        (state) => (state.latest = config(sha, { Environment: { Variables: { X: MARKER } } })),
+        /\$LATEST changed during the deploy \(Environment\); live is unchanged/,
+      ],
+      ['revision only', (state) => (state.latestRevision = 'latest-rev-other'), /\(RevisionId\)/],
+      ['update in progress', (state) => (state.updateStatus = 'InProgress'), /being updated/],
+    ]) {
+      const stub = reuse();
+      assert.throws(
+        during(stub, change),
+        (error) => message.test(error.message) && !error.message.includes(MARKER),
+        label,
+      );
+      assert.ok(!commands(stub.calls).includes('publish-version'), label);
+      assert.ok(!commands(stub.calls).includes('update-alias'), label);
+      assert.equal(stub.state.alias, '7', label);
+    }
+
+    // After a publish only the content counts: a revision move alone (as publishing itself may
+    // cause) still promotes, while a content change refuses.
+    const published = stubAws({ zipSha: sha });
+    assert.equal(
+      during(published, (state) => (state.latestRevision = 'latest-rev-after-publish'))().version,
+      '8',
+    );
+    const changed = stubAws({ zipSha: sha });
+    assert.throws(
+      during(changed, (state) => (state.latest = config(sha, { Timeout: 30 }))),
+      /changed during the deploy \(Timeout\)/,
+    );
+    assert.equal(changed.state.alias, '7');
+  });
+
+  it('reads configuration only for versions of this build (H3 review P3)', (t) => {
+    const { path, sha } = zip(t);
+    const history = Object.fromEntries(
+      Array.from({ length: 40 }, (_, i) => [String(i + 1), config(`old-${i}`)]),
+    );
+    const stub = stubAws({ zipSha: sha, versions: history, alias: '40' });
+    stub.state.description = DEPLOYED.replace('previous 6', 'previous 39');
+    assert.equal(deploy(stub, path).version, '41');
+    const qualified = stub.calls.filter(
+      (args) => args[1] === 'get-function-configuration' && args.includes('--qualifier'),
+    );
+    assert.deepEqual(
+      qualified.map((args) => option(args, '--qualifier')),
+      ['41'],
+      'only the new version is read',
+    );
   });
 
   it('does not trust the publish response', (t) => {

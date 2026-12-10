@@ -17,7 +17,9 @@
 // (GITHUB_SHA) and the version `live` served before, the only routine rollback target (H2-03).
 // rollback moves `live` back to that recorded version if it still shares $LATEST's
 // configuration and passes the smoke test again. Each write (upload, publish, alias) is
-// conditional on the revision read before it (H2-02).
+// conditional on the revision read before it (H2-02), and deploy re-checks $LATEST just before
+// moving `live`. A deploy uploads only when $LATEST holds other code, and publishes only when no
+// version holds this build and configuration: Lambda publishes after any upload.
 //
 // Lambda configuration responses carry the owner and sender addresses (Environment). Every call
 // that returns configuration uses `--query` for the fields it needs, comparisons happen in memory,
@@ -239,16 +241,22 @@ const lambda = (aws, args) =>
 
 const isVersion = (value) => typeof value === 'string' && /^[1-9][0-9]*$/.test(value);
 
-/** The function's published version numbers, newest first. */
+/**
+ * The function's published versions with their code digests, newest first. The digest lets a
+ * search skip versions of other code without reading their configuration (H3 review P3).
+ */
 function publishedVersions(aws, functionName) {
   const versions = lambda(aws, [
     'list-versions-by-function',
     '--function-name',
     functionName,
     '--query',
-    'Versions[].Version',
+    'Versions[].{Version: Version, CodeSha256: CodeSha256}',
   ]);
-  return (versions ?? []).filter(isVersion).toSorted((a, b) => Number(b) - Number(a));
+  return (Array.isArray(versions) ? versions : [])
+    .filter((entry) => isVersion(entry?.Version))
+    .map((entry) => ({ version: entry.Version, codeSha256: entry.CodeSha256 }))
+    .toSorted((a, b) => Number(b.version) - Number(a.version));
 }
 
 /** `live`'s version and the alias revision a conditional write must match. */
@@ -360,11 +368,17 @@ export function deployFunction({
     }
   }
 
-  /** The first of `candidates` that holds this build and $LATEST's configuration. */
+  /**
+   * The first of `candidates` that holds this build and $LATEST's configuration. Only versions
+   * whose listed digest matches get a configuration read.
+   */
   const find = (candidates) => {
     let firstDifference;
-    for (const candidate of candidates) {
-      const fields = differences(configuration(aws, functionName, candidate), latest, codeSha256);
+    for (const { version: candidate, codeSha256: listed } of candidates) {
+      const fields =
+        listed === codeSha256
+          ? differences(configuration(aws, functionName, candidate), latest, codeSha256)
+          : ['CodeSha256'];
       if (fields.length === 0) return { version: candidate };
       firstDifference ??= `version ${candidate} differs in ${fields.join(', ')}`;
     }
@@ -374,6 +388,7 @@ export function deployFunction({
   // An existing version that already holds this build and configuration is reused: publishing
   // would add only an identical copy.
   let { version, firstDifference } = find(before);
+  const reused = Boolean(version);
   if (!version) {
     // Lambda doesn't document the response when nothing changed since the last version: the
     // returned Version is a hint, verified below. The preconditions refuse if $LATEST changed
@@ -390,8 +405,10 @@ export function deployFunction({
       '{Version: Version}',
     ]).Version;
     const published = publishedVersions(aws, functionName);
+    const hinted = published.find((entry) => entry.version === hint);
     ({ version, firstDifference } = find([
-      ...new Set([...(isVersion(hint) ? [hint] : []), ...published]),
+      ...(hinted ? [hinted] : []),
+      ...published.filter((entry) => entry !== hinted),
     ]));
   }
   if (!version) {
@@ -399,9 +416,9 @@ export function deployFunction({
       `No published version holds this build and configuration${firstDifference ? ` (${firstDifference})` : ''}; live is unchanged.`,
     );
   }
-  const verifiedAt = now().toISOString();
-
   smokeTest(aws, functionName, version);
+  assertLatestUnchanged(aws, functionName, latest, codeSha256, { sameRevision: reused });
+  const verifiedAt = now().toISOString();
   // The version that served before this one. A retry that finds its version already on `live`
   // keeps the existing record: the alias's own version is never its rollback target.
   const rollbackTarget =
@@ -421,10 +438,36 @@ export function deployFunction({
     functionName,
     previous: alias.FunctionVersion,
     version,
-    reused: before.includes(version),
+    reused: before.some((entry) => entry.version === version),
     rollbackTarget,
     verifiedAt,
   };
+}
+
+/**
+ * Refuses unless $LATEST still holds the snapshot the promoted version was checked against: no
+ * update in progress, and the same code and configuration (H3 review P2). Without a publish, whose
+ * precondition covered $LATEST until then, the revision must be unchanged too. After a publish
+ * only the content is compared, since Lambda doesn't document whether publishing moves it.
+ */
+function assertLatestUnchanged(aws, functionName, latest, codeSha256, { sameRevision }) {
+  const current = lambda(aws, [
+    'get-function-configuration',
+    '--function-name',
+    functionName,
+    '--query',
+    query(['CodeSha256', ...CONFIG_FIELDS, 'RevisionId', 'State', 'LastUpdateStatus']),
+  ]);
+  if (current.State !== 'Active' || current.LastUpdateStatus !== 'Successful') {
+    throw new Error(
+      '$LATEST is being updated; live is unchanged. Re-run once the update has finished.',
+    );
+  }
+  const fields = differences(current, latest, codeSha256);
+  if (sameRevision && current.RevisionId !== latest.RevisionId) fields.push('RevisionId');
+  if (fields.length > 0) {
+    throw new Error(`$LATEST changed during the deploy (${fields.join(', ')}); live is unchanged.`);
+  }
 }
 
 /** Invokes `version` with the smoke event and asserts the validation rejection. */
@@ -486,7 +529,7 @@ export function rollback({ version, stack = DEFAULT_STACK, aws }) {
       `The recorded rollback target is version ${recorded}, not ${version}; for any other version deploy a fix forward.`,
     );
   }
-  if (!publishedVersions(aws, functionName).includes(version)) {
+  if (!publishedVersions(aws, functionName).some((entry) => entry.version === version)) {
     throw new Error(`Version ${version} is not a published version of the contact function.`);
   }
   const fields = differences(
