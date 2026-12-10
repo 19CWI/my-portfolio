@@ -220,6 +220,7 @@ describe('cd-freshness', () => {
           ...SHARED_PATHS,
           ...CONTROL_PATHS.frontend,
           ...CONTROL_PATHS.backend,
+          ...CONTROL_PATHS.infra,
         ]),
       ].toSorted(),
     );
@@ -297,6 +298,13 @@ describe('cd-freshness', () => {
       // H3: the backend deploy job unpacks with the archive script and zips with zipDirectory.
       ['scripts/artifact-archive.mjs', ['frontend', 'backend', 'infra'], []],
       ['scripts/release-assembly.mjs', ['backend', 'infra'], ['frontend']],
+      // ICD-01: a fix to an infra control alone supersedes an older infra plan, and only that.
+      ['.github/workflows/cd-infra.yml', ['infra'], ['frontend', 'backend']],
+      ['.github/workflows/release-build.yml', ['infra'], ['frontend', 'backend']],
+      ['scripts/prepare-release.mjs', ['infra'], ['frontend', 'backend']],
+      ['scripts/verify-release-assets.mjs', ['infra'], ['frontend', 'backend']],
+      ['scripts/fetch-cdk-cli.mjs', ['infra'], ['frontend', 'backend']],
+      ['scripts/deploy-state.mjs', ['infra'], ['frontend', 'backend']],
     ];
     for (const [path, superseded, untouched] of cases) {
       const { base, commit, git } = repos(t);

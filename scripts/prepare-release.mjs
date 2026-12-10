@@ -158,6 +158,13 @@ function provenReevaluations(rows, template) {
   return new Set(rows.filter((change) => isProven(change)));
 }
 
+/** A row whose details name the bucket's LifecycleConfiguration, statically or not. */
+const changesLifecycle = (change) =>
+  details(change).some(
+    (detail) =>
+      detail.Target?.Attribute === 'Properties' && detail.Target?.Name === 'LifecycleConfiguration',
+  );
+
 /** Resource types whose change alters who may do what, so a pipeline never applies them unasked. */
 const GUARDED_TYPES = ['AWS::Lambda::Permission', 'AWS::S3::BucketPolicy', 'AWS::SNS::TopicPolicy'];
 
@@ -190,6 +197,10 @@ export function guardChangeSet(changeSet, { template } = {}) {
       change.ResourceType === 'AWS::SES::EmailIdentity'
     ) {
       reasons.push(label);
+    } else if (change.ResourceType === 'AWS::S3::Bucket' && changesLifecycle(change)) {
+      // ICD-03: expiration deletes objects, and the pipeline's synth fixes the retention choice,
+      // so a retention change needs the same explicit acknowledgement as a removal.
+      reasons.push(label + ' (lifecycle: object expiration may change)');
     }
   }
   return { tripped: reasons.length > 0, reasons, reevaluated };

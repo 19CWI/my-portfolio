@@ -214,22 +214,28 @@ that change set. The stack doesn't upload the site: [frontend CD](#frontend-cd) 
 
 Every workflow job that reads a value is tied to an environment, and every environment accepts
 only `main`. `PORTFOLIO_AWS_ACCOUNT` is the one secret in each environment, apart from the age
-identity that `cd-infra` decrypts the release with. The build jobs (the release build and the CD
+identity that `cd-infra` decrypts its own release with. The build jobs (the release build and the CD
 builds) use `prod-build`, which has no reviewer. `cd-infra`'s read-only jobs use `prod-plan`,
 which has none either. Every production write uses `prod`, which requires one. The repository level
 holds none, and callers pass secrets by name, never with `inherit`.
 
 - **`prod-build`:** the secret `PORTFOLIO_AWS_ACCOUNT` (GitHub masks secrets in logs, not
   variables, and the account ID is never shown publicly) and the variables `HOSTED_ZONE_ID`,
-  `VITE_SITE_URL`, `VITE_CF_ANALYTICS_TOKEN` and `PORTFOLIO_RELEASE_AGE_RECIPIENT` (the owner's
-  age public key). Check with `gh secret list --env prod-build` and
+  `VITE_SITE_URL`, `VITE_CF_ANALYTICS_TOKEN`, `PORTFOLIO_RELEASE_AGE_RECIPIENT` (the owner's
+  age public key, for operator releases) and `PORTFOLIO_PIPELINE_AGE_RECIPIENT` (`cd-infra`'s own
+  age public key, which must differ from the owner's). Check with `gh secret list --env prod-build` and
   `gh variable list --env prod-build`. For validation releases, also set the secret
   `PORTFOLIO_VALIDATION_AWS_ACCOUNT` there. `PORTFOLIO_BOOTSTRAP_QUALIFIER` is optional and
   defaults to `portfolio`.
-- **`prod-plan`:** the secrets `PORTFOLIO_AWS_ACCOUNT` and `PORTFOLIO_RELEASE_AGE_IDENTITY`
-  (the owner's age identity, the file's `AGE-SECRET-KEY-…` line), for `cd-infra`'s plan.
+- **`prod-plan`:** the secrets `PORTFOLIO_AWS_ACCOUNT` and `PORTFOLIO_PIPELINE_AGE_IDENTITY`,
+  for `cd-infra`'s plan.
 - **`prod`:** the secret `PORTFOLIO_AWS_ACCOUNT`, for the deploy roles' ARNs, and
-  `PORTFOLIO_RELEASE_AGE_IDENTITY`, for `cd-infra`'s execute.
+  `PORTFOLIO_PIPELINE_AGE_IDENTITY`, for `cd-infra`'s execute.
+
+The pipeline key is a separate age key pair, made for `cd-infra` alone: `age-keygen` prints the
+public key for `PORTFOLIO_PIPELINE_AGE_RECIPIENT`, and its `AGE-SECRET-KEY-…` line is the secret.
+Keep no copy of it outside the two environments. The owner's identity never goes into GitHub: it
+opens operator releases only, and a pipeline release is encrypted to the pipeline key alone.
 
 ### Releasing
 
@@ -733,7 +739,9 @@ frame-ancestors 'none'; object-src 'none'; upgrade-insecure-requests
 
 Under `messages/`, lifecycle rules expire current objects after 180 days (about six months) and
 noncurrent versions after 7 days, and remove expired delete markers. The `expire-messages` release
-input keeps them on by default. S3 expires objects asynchronously, and deleting older versions is
+input keeps them on by default, and `cd-infra` always builds with them on. Any change to a bucket's
+lifecycle trips `cd-infra`'s guard, so turning expiration on or off, or shortening it, needs an
+explicit `allow-guarded-changes` dispatch after review. S3 expires objects asynchronously, and deleting older versions is
 irreversible. Notification copies in the owner's mailbox, archive, trash and any exports have their
 own retention controls, so apply the same period there.
 [S3 lifecycle expiration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-expire-general-considerations.html)

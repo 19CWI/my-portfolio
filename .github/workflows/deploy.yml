@@ -33,6 +33,7 @@ jobs:
       target: ${{ inputs.target }}
       expire-messages: ${{ inputs.expire-messages }}
       retention-days: 7
+      encrypt-for: owner
     secrets:
       PORTFOLIO_AWS_ACCOUNT: ${{ secrets.PORTFOLIO_AWS_ACCOUNT }}
       PORTFOLIO_VALIDATION_AWS_ACCOUNT: ${{ secrets.PORTFOLIO_VALIDATION_AWS_ACCOUNT }}

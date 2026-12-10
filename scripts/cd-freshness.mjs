@@ -57,6 +57,20 @@ export const CONTROL_PATHS = {
     'scripts/cd-freshness.mjs',
     'scripts/oidc-claims.mjs',
   ],
+  // ICD-01: cd-infra's own controls. A fix to one supersedes an older plan, so an approval never
+  // executes or chains under the control it replaced.
+  infra: [
+    '.github/workflows/cd-infra.yml',
+    '.github/workflows/release-build.yml',
+    'scripts/prepare-release.mjs',
+    'scripts/verify-release-assets.mjs',
+    'scripts/fetch-cdk-cli.mjs',
+    'scripts/deploy-state.mjs',
+    'scripts/release-assembly.mjs',
+    'scripts/artifact-archive.mjs',
+    'scripts/build-digest.mjs',
+    'scripts/cd-freshness.mjs',
+  ],
 };
 
 /**
@@ -77,6 +91,7 @@ export const COMPONENT_PATHS = {
       ...SHARED_PATHS,
       ...CONTROL_PATHS.frontend,
       ...CONTROL_PATHS.backend,
+      ...CONTROL_PATHS.infra,
     ]),
   ],
 };

@@ -25,6 +25,7 @@ test('manual releases are main-only and call the reusable release build', () => 
   assert.match(build, /^ {6}target: \$\{\{ inputs\.target \}\}\r?$/m);
   assert.match(build, /^ {6}expire-messages: \$\{\{ inputs\.expire-messages \}\}\r?$/m);
   assert.match(build, /^ {6}retention-days: 7\r?$/m);
+  assert.match(build, /^ {6}encrypt-for: owner\r?$/m);
   assert.match(build, /^ {4}permissions:\r?\n {6}contents: read\r?\n(?! {6})/m);
   // Decision 17: the secrets pass by name, never with inherit.
   assert.match(
@@ -41,14 +42,20 @@ test('the release build publishes the encrypted artifact and has no AWS access',
     [...triggers.matchAll(/^  (\w+):/gm)].map((match) => match[1]),
     ['workflow_call'],
   );
-  for (const input of ['target', 'expire-messages', 'retention-days']) {
+  for (const input of ['target', 'expire-messages', 'retention-days', 'encrypt-for']) {
     assert.match(triggers, new RegExp('^ {6}' + input + ':\\r?$', 'm'), input);
   }
   assert.match(
     triggers,
     /^ {4}secrets:\r?\n {6}PORTFOLIO_AWS_ACCOUNT:\r?\n {8}required: true\r?\n {6}PORTFOLIO_VALIDATION_AWS_ACCOUNT:\r?\n {8}required: false\r?$/m,
   );
-  for (const output of ['artifact-name', 'assembly-sha256', 'frontend-digest']) {
+  for (const output of [
+    'artifact-name',
+    'assembly-sha256',
+    'frontend-digest',
+    'artifact-sha256',
+    'release-tar-sha256',
+  ]) {
     assert.match(
       triggers,
       new RegExp(
@@ -142,20 +149,45 @@ test('release builds upload only the age-encrypted release, never the plaintext 
 
   const encrypt = workflowStep(source, 'Encrypt the release');
   assert.ok(encrypt, 'missing the "Encrypt the release" step');
+  assert.match(encrypt, /^ {8}id: encrypt\r?$/m);
+  assert.match(encrypt, /^ {10}ENCRYPT_FOR: \$\{\{ inputs\.encrypt-for \}\}\r?$/m);
   assert.match(
     encrypt,
-    /^ {10}AGE_RECIPIENT: \$\{\{ vars\.PORTFOLIO_RELEASE_AGE_RECIPIENT \}\}\r?$/m,
+    /^ {10}OWNER_RECIPIENT: \$\{\{ vars\.PORTFOLIO_RELEASE_AGE_RECIPIENT \}\}\r?$/m,
+  );
+  assert.match(
+    encrypt,
+    /^ {10}PIPELINE_RECIPIENT: \$\{\{ vars\.PORTFOLIO_PIPELINE_AGE_RECIPIENT \}\}\r?$/m,
   );
   const script = encrypt.slice(encrypt.indexOf('run: |'));
   assert.ok(script.startsWith('run: |'), 'the encrypt step runs a script');
-  assert.doesNotMatch(script, /\$\{\{/, 'the recipient reaches the script through env only');
+  assert.doesNotMatch(script, /\$\{\{/, 'the recipients reach the script through env only');
   assert.match(script, /set -euo pipefail/);
-  assert.match(script, /if \[\[ ! "\$AGE_RECIPIENT" =~ \^age1\[0-9a-z\]\+\$ \]\]; then/);
+  assert.match(script, /if \[\[ ! "\$OWNER_RECIPIENT" =~ \^age1\[0-9a-z\]\+\$ \]\]; then/);
   assert.match(script, /Set the PORTFOLIO_RELEASE_AGE_RECIPIENT variable/);
+  // ICD-02: the pipeline key must exist and differ from the owner's, and nothing else is chosen.
+  assert.ok(
+    script.includes(
+      'if [[ ! "$PIPELINE_RECIPIENT" =~ ^age1[0-9a-z]+$ || "$PIPELINE_RECIPIENT" == "$OWNER_RECIPIENT" ]]; then',
+    ),
+  );
+  assert.match(script, /Set the PORTFOLIO_PIPELINE_AGE_RECIPIENT variable/);
+  assert.match(script, /echo 'encrypt-for is owner or pipeline\.'\r?\n {12}exit 1/);
   assert.match(script, /exit 1/);
-  assert.match(script, /printf '%s\\n' "\$AGE_RECIPIENT" > "\$recipient_file"/);
-  // tar of "." carries hidden files, so the upload needs no include-hidden-files.
-  assert.match(script, /tar -C release -cf - \. \| age -R "\$recipient_file" -o release\.tar\.age/);
+  assert.match(script, /printf '%s\\n' "\$recipient" > "\$recipient_file"/);
+  // tar of "." carries hidden files, so the upload needs no include-hidden-files. ICD-04: both
+  // digests go out as outputs, for the consumers to check before decrypting and extracting.
+  inOrder(
+    script,
+    [
+      'tar -C release -cf "$RUNNER_TEMP/release.tar" .',
+      `echo "release-tar-sha256=$(sha256sum "$RUNNER_TEMP/release.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"`,
+      'age -R "$recipient_file" -o release.tar.age "$RUNNER_TEMP/release.tar"',
+      'rm "$RUNNER_TEMP/release.tar"',
+      `echo "artifact-sha256=$(sha256sum release.tar.age | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"`,
+    ],
+    'encrypt',
+  );
 
   const pack = source.indexOf('release-assembly.mjs create infra/cdk.out release');
   const installAt = source.indexOf('- name: Install age');
@@ -194,7 +226,7 @@ test('the README decrypts the release before prepare and names the account ID as
   );
   assert.match(
     readme,
-    /^- \*\*`prod-plan`:\*\* the secrets `PORTFOLIO_AWS_ACCOUNT` and `PORTFOLIO_RELEASE_AGE_IDENTITY`/m,
+    /^- \*\*`prod-plan`:\*\* the secrets `PORTFOLIO_AWS_ACCOUNT` and `PORTFOLIO_PIPELINE_AGE_IDENTITY`/m,
   );
   assert.doesNotMatch(readme, /workflows use no secrets/);
 });
@@ -912,6 +944,12 @@ test('cd-infra triggers on infra pushes and dispatch, and builds through the rel
   assert.match(build, /^ {6}target: production\r?$/m);
   assert.match(build, /^ {6}expire-messages: true\r?$/m);
   assert.match(build, /^ {6}retention-days: 1\r?$/m);
+  assert.match(build, /^ {6}encrypt-for: pipeline\r?$/m);
+  // ICD-01: the plan refuses a superseded commit first, since an empty plan chains from it.
+  assert.match(
+    workflowStep(jobBlock(source, 'plan'), 'Check that no newer commit supersedes this plan'),
+    /run: node scripts\/cd-freshness\.mjs --refuse "\$GITHUB_SHA" infra\r?$/m,
+  );
   assert.match(
     build,
     /^ {4}secrets:\r?\n {6}PORTFOLIO_AWS_ACCOUNT: \$\{\{ secrets\.PORTFOLIO_AWS_ACCOUNT \}\}\r?$/m,
@@ -920,7 +958,7 @@ test('cd-infra triggers on infra pushes and dispatch, and builds through the rel
   // Decision 17: two secrets, passed by name; no freeze control, no toolkit, no analytics token.
   assert.deepEqual([...new Set(source.match(/secrets\.\w+/g))].toSorted(), [
     'secrets.PORTFOLIO_AWS_ACCOUNT',
-    'secrets.PORTFOLIO_RELEASE_AGE_IDENTITY',
+    'secrets.PORTFOLIO_PIPELINE_AGE_IDENTITY',
   ]);
   assert.doesNotMatch(
     source,
@@ -1033,11 +1071,12 @@ test('cd-infra plans with gh-infra-plan, chains to the prepare role and stops on
   inOrder(
     plan,
     [
+      '- name: Check that no newer commit supersedes this plan',
       roleLine('gh-infra-plan'),
       '- name: Read the deployment state',
-      'role-chaining: true',
       '- name: Decrypt the release',
       '- name: Fetch the reviewed CDK CLI',
+      'role-chaining: true',
       '- name: Prepare the change set',
       '- name: Stop on a guarded change',
     ],
@@ -1120,7 +1159,7 @@ test('cd-infra executes only the verified change set, in prod-write, after the r
   assert.ok(jobSteps(execute).at(-1).startsWith('name: Remind to reopen publication'));
 });
 
-test('cd-infra decrypts the release with the environment identity and removes it', () => {
+test('cd-infra checks, decrypts with its own key and checks again before extracting', () => {
   const source = workflow('cd-infra');
   for (const id of ['plan', 'execute']) {
     const block = jobBlock(source, id);
@@ -1129,21 +1168,52 @@ test('cd-infra decrypts the release with the environment identity and removes it
       /^ {10}name: \$\{\{ needs\.build\.outputs\.artifact-name \}\}\r?\n {10}path: \$\{\{ runner\.temp \}\}\/artifact\r?$/m,
     );
     const decrypt = workflowStep(block, 'Decrypt the release');
+    // ICD-02: the pipeline's own identity, never the owner's workstation key.
     assert.match(
       decrypt,
-      /^ {10}AGE_IDENTITY: \$\{\{ secrets\.PORTFOLIO_RELEASE_AGE_IDENTITY \}\}\r?$/m,
+      /^ {10}AGE_IDENTITY: \$\{\{ secrets\.PORTFOLIO_PIPELINE_AGE_IDENTITY \}\}\r?$/m,
     );
+    assert.match(
+      decrypt,
+      /^ {10}ARTIFACT_SHA256: \$\{\{ needs\.build\.outputs\.artifact-sha256 \}\}\r?$/m,
+    );
+    assert.match(
+      decrypt,
+      /^ {10}RELEASE_TAR_SHA256: \$\{\{ needs\.build\.outputs\.release-tar-sha256 \}\}\r?$/m,
+    );
+    // ICD-04: ciphertext digest, decrypt to a private file, then the archive script checks the
+    // tar's digest and every entry before extracting into an empty directory.
     inOrder(
       decrypt,
       [
         'set -euo pipefail',
+        'echo "$ARTIFACT_SHA256  $RUNNER_TEMP/artifact/release.tar.age" | sha256sum -c -',
         'umask 077',
+        `trap 'rm -f "$identity"' EXIT`,
         `printf '%s\\n' "$AGE_IDENTITY" > "$identity"`,
-        'age -d -i "$identity" "$RUNNER_TEMP/artifact/release.tar.age" | tar -xf - -C "$RUNNER_TEMP/release"',
-        'rm "$identity"',
+        'age -d -i "$identity" -o "$RUNNER_TEMP/release.tar" "$RUNNER_TEMP/artifact/release.tar.age"',
+        'echo "$RELEASE_TAR_SHA256  release.tar" > "$RUNNER_TEMP/RELEASE_SHA256SUMS"',
+        'node scripts/artifact-archive.mjs --sha256sums "$RUNNER_TEMP/RELEASE_SHA256SUMS" "$RUNNER_TEMP/release.tar" "$RUNNER_TEMP/release"',
       ],
       id + ' decrypt',
     );
+    assert.doesNotMatch(
+      decrypt,
+      /tar -x|\| tar/,
+      id + ': no extraction outside the archive script',
+    );
+    // The plan assumes the prepare role only after the release and the CLI are checked.
+    if (id === 'plan') {
+      inOrder(
+        block,
+        [
+          '- name: Decrypt the release',
+          '- name: Fetch the reviewed CDK CLI',
+          'role-chaining: true',
+        ],
+        'plan: check, then chain',
+      );
+    }
     assert.ok(
       workflowStep(block, 'Install age').includes(
         'echo "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  $archive" | sha256sum -c -',

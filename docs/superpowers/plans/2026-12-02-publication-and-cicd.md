@@ -81,7 +81,7 @@ From the 2026-12-04 re-evaluation after merging `main` (`3e48f87`). The owner an
 17. **Q5 reversed for the AWS account ID: it is never publicly visible** (owner, 2026-12-07). Q5 still accepts the hosted zone ID, bucket names and change-set ARNs, but each of those that embeds the account ID is masked with it. A1 found the ID in no commit (all 203 published commits, the root stash and the 16 orphaned commits: 0), in no PR, issue or run metadata, and in exactly two places. It's in 176 step-header env echoes across the logs of the 12 `deploy.yml` "Build release artifact" runs. It's also in all 11 unexpired `portfolio-assembly-*` artifacts (`manifest.json`, `PortfolioStack.assets.json`, `PortfolioStack.template.json`, `tree.json`). So:
     - **A4 Step 5 deletes those 12 runs**, with their logs and artifacts, plus any later run whose log or artifact holds the ID (rescanned there). The plan's links to run `47429787494` (Decision 5, the CSP plan) stay as plain IDs; the recorded fixture is in the repo.
     - **Task A2b keeps it out from then on**, and merges before A3 Step 0. The account ID becomes the repository secret `PORTFOLIO_AWS_ACCOUNT`, which GitHub masks in logs, replacing the variable. The release assembly can't drop the ID while synth targets a real account, and any signed-in user can download a public repo's artifacts. So every artifact that holds an assembly is age-encrypted to the owner's public key, and the operator decrypts locally (owner's choice over private S3 upload and environment-agnostic synth).
-    - **CD (Parts F–I, K) follows the same rule.** Every workflow reads `secrets.PORTFOLIO_AWS_ACCOUNT`, never a variable. Every `configure-aws-credentials` step sets `mask-aws-account-id: true` (default `false`). Reusable calls pass the secret explicitly, not with `secrets: inherit`. Every artifact carrying an assembly or change-set data is age-encrypted, and the jobs that decrypt it get the identity from the environment secret `PORTFOLIO_RELEASE_AGE_IDENTITY` in `prod-plan` and `prod`. The first run of each new workflow is scanned for the ID (count only, expected 0) before it counts as done.
+    - **CD (Parts F–I, K) follows the same rule.** Every workflow reads `secrets.PORTFOLIO_AWS_ACCOUNT`, never a variable. Every `configure-aws-credentials` step sets `mask-aws-account-id: true` (default `false`). Reusable calls pass the secret explicitly, not with `secrets: inherit`. Every artifact carrying an assembly or change-set data is age-encrypted, and the jobs that decrypt it get the identity from the environment secret `PORTFOLIO_PIPELINE_AGE_IDENTITY` in `prod-plan` and `prod`. The first run of each new workflow is scanned for the ID (count only, expected 0) before it counts as done.
 
 18. **Decision 12's residual exposure: keep the repo private for now** (owner, 2026-12-07, after A4b). The purge cleaned `main`, but the 20 read-only PR refs still point at pre-purge commits, so the full old history (both gmail addresses and the three domain addresses) stays fetchable through `refs/pull/*/head`, and one PR diff still shows addresses. Garbage collection can't help while those refs exist; only GitHub Support (removing the PR refs and cached commits) or a new repository would finish the removal. A6 (G2) does not run. Work that needs a public repo waits: B1 secret scanning, B2 ruleset and C3, B4 environments, and therefore Parts F–I and K5/K6. Parts C1/C2, D, E and K1/K2 need no public repo and can land. The owner revisits Support, a new repository, or accepting, before any G2.
 
@@ -464,7 +464,7 @@ supersedes it: accept the residual exposure and make the repo public.
   the secret `PORTFOLIO_AWS_ACCOUNT`, every `configure-aws-credentials` step sets
   `mask-aws-account-id: true`, reusable calls pass the secret explicitly, and every artifact that
   holds an assembly or change-set data is age-encrypted (`vars.PORTFOLIO_RELEASE_AGE_RECIPIENT`;
-  decrypting jobs read `secrets.PORTFOLIO_RELEASE_AGE_IDENTITY` from `prod-plan` or `prod`). Each
+  decrypting jobs read `secrets.PORTFOLIO_PIPELINE_AGE_IDENTITY` from `prod-plan` or `prod`). Each
   new workflow's first run is scanned for the ID (count only, expected 0).
 - Full gate before every commit: `env -u HOSTED_ZONE_ID -u CDK_DEFAULT_ACCOUNT pnpm check`. Baselines
   on 2026-12-04: `test:tools` 124, infra 107, frontend 148, backend 22. The tests occasionally time
@@ -3030,7 +3030,7 @@ never check-only output`, `the analytics token reaches production builds only` a
     `inputs.allow-guarded-changes`.
   - `execute`: `environment: prod`, role `gh-infra-execute` chained to
     `…portfolio-portfolio-execute-us-east-1`. It downloads the release artifact, decrypts it with
-    `secrets.PORTFOLIO_RELEASE_AGE_IDENTITY` (Decision 17), checks its
+    `secrets.PORTFOLIO_PIPELINE_AGE_IDENTITY` (Decision 17), checks its
     digest, and runs `node scripts/verify-release-assets.mjs <release-dir> <commit> <run-id> <assembly-sha256> <change-set-ref>`
     with the plan job's `change-set-ref` output (I1-01: a full ARN contains the masked account, so
     GitHub would drop it from a job output). The verifier rebuilds the ARN from its trusted account
@@ -3140,10 +3140,52 @@ never check-only output`, `the analytics token reaches production builds only` a
   (`-ignore 'unexpected key "queue" for "concurrency" section'`). The one finding, SC2016 on the
   reopen reminder's literal Markdown backticks, is suppressed in place.
 - **Operator prerequisites before the first run:**
-  - set `PORTFOLIO_AWS_ACCOUNT` and `PORTFOLIO_RELEASE_AGE_IDENTITY` in `prod-plan`;
-  - set `PORTFOLIO_RELEASE_AGE_IDENTITY` in `prod`;
+  - set `PORTFOLIO_AWS_ACCOUNT` and `PORTFOLIO_PIPELINE_AGE_IDENTITY` in `prod-plan`;
+  - set `PORTFOLIO_PIPELINE_AGE_IDENTITY` in `prod`;
+  - generate that pipeline key with `age-keygen`, and set its public key as
+    `PORTFOLIO_PIPELINE_AGE_RECIPIENT` in `prod-build`;
   - confirm that `GitHubDeploy` is on in the toolkit, so the `gh-infra-plan` and
     `gh-infra-execute` roles and their chaining trust exist.
+
+**Review 2026-12-10 (`docs/security-audits/PORTFOLIO_INFRA_CD_DIFFERENTIAL_REVIEW_2026-12-10_27BB7DD.md`):
+conditional approval, three medium and one low. All four are fixed.**
+
+- **ICD-01 (medium), an older plan survives a fix to an infra control. Fixed.**
+  `CONTROL_PATHS.infra` names `cd-infra`'s own controls and joins `COMPONENT_PATHS.infra`. Those
+  controls are `cd-infra.yml`, `release-build.yml`, `prepare-release.mjs`,
+  `verify-release-assets.mjs`, `fetch-cdk-cli.mjs`, `deploy-state.mjs`, `release-assembly.mjs`,
+  `artifact-archive.mjs`, `build-digest.mjs` and `cd-freshness.mjs`.
+  - `execute` refuses a superseded plan as before.
+  - The plan job now runs the same `--refuse … infra` check first, because an empty change set
+    chains straight from the plan.
+  - Tests: each control-only commit supersedes `infra` and neither component.
+  - What stays as it is: re-running only a chained job later. Its component's own freshness check
+    covers the controls that deploy it, while the infra controls only decided whether to chain.
+  - Rollout: no `cd-infra` run exists before this merge, so no older run needs cancelling.
+- **ICD-02 (medium), the no-review `prod-plan` receives the workstation's identity. Fixed.**
+  - `release-build.yml` takes `encrypt-for: owner | pipeline`. `deploy.yml` encrypts to the
+    owner's key, and `cd-infra` encrypts to `PORTFOLIO_PIPELINE_AGE_RECIPIENT`, a separate key.
+  - The build refuses a missing pipeline key, and one equal to the owner's.
+  - `prod-plan` and `prod` hold only `PORTFOLIO_PIPELINE_AGE_IDENTITY`. The owner's identity never
+    enters GitHub, so an Actions job can't open an operator release.
+  - The live configuration had no identity in Actions yet (`prod-plan` held no secrets), so
+    nothing needs rotating.
+- **ICD-03 (medium), Infra CD can switch message expiration on. Fixed through the guard.** Any
+  `AWS::S3::Bucket` row with a `LifecycleConfiguration` detail, static or dynamic, trips with
+  "`<row>` (lifecycle: object expiration may change)". The plan summary names the bucket. So
+  turning expiration on or off, or shortening it, needs `allow-guarded-changes` after review. Tests
+  cover a lifecycle-only row, a mixed row, a non-lifecycle bucket row and a non-bucket row. The
+  real fixtures still pass unchanged. `cd-infra` keeps `expire-messages: true`, which is the
+  production setting and `deploy.yml`'s default, and the README says so.
+- **ICD-04 (low), extraction before validation. Fixed.**
+  - The release build outputs `artifact-sha256` (the ciphertext) and `release-tar-sha256` (the
+    plaintext tar).
+  - Both consumers check the ciphertext before decrypting. They then decrypt to a private file and
+    run `artifact-archive.mjs`, which checks the tar's digest and every entry type and path before
+    extracting into an empty directory.
+  - The identity file is removed on exit, error included.
+  - The plan job assumes the prepare role only after the archive check and the CLI fetch.
+  - The archive script accepted a tar built the way the release build builds it (`./` entries).
 
 **Owner sequence for a pipeline infra release (Decision 14):**
 

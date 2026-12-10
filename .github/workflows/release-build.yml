@@ -18,6 +18,10 @@ on:
         description: Days to keep the encrypted release artifact
         type: number
         required: true
+      encrypt-for:
+        description: owner (the workstation's age key) or pipeline (cd-infra's own key)
+        type: string
+        required: true
     secrets:
       PORTFOLIO_AWS_ACCOUNT:
         required: true
@@ -33,6 +37,12 @@ on:
       frontend-digest:
         description: treeDigest of the frontend build the assembly's CSP and routes describe
         value: ${{ jobs.build.outputs.frontend-digest }}
+      artifact-sha256:
+        description: SHA-256 of release.tar.age, checked before decryption
+        value: ${{ jobs.build.outputs.artifact-sha256 }}
+      release-tar-sha256:
+        description: SHA-256 of the decrypted release.tar, checked before extraction
+        value: ${{ jobs.build.outputs.release-tar-sha256 }}
 
 permissions:
   contents: read
@@ -51,6 +61,8 @@ jobs:
       artifact-name: portfolio-assembly-${{ github.sha }}
       assembly-sha256: ${{ steps.package.outputs.assembly-sha256 }}
       frontend-digest: ${{ steps.digest.outputs.frontend-digest }}
+      artifact-sha256: ${{ steps.encrypt.outputs.artifact-sha256 }}
+      release-tar-sha256: ${{ steps.encrypt.outputs.release-tar-sha256 }}
     env:
       PRODUCTION_AWS_ACCOUNT: ${{ secrets.PORTFOLIO_AWS_ACCOUNT }}
       VALIDATION_AWS_ACCOUNT: ${{ secrets.PORTFOLIO_VALIDATION_AWS_ACCOUNT }}
@@ -116,18 +128,39 @@ jobs:
           echo "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  $archive" | sha256sum -c -
           tar -xzf "$archive" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
+      # ICD-02: operator releases are encrypted to the owner's key, which stays on the workstation;
+      # cd-infra's to a separate pipeline key, the only one its environments hold.
       - name: Encrypt the release
+        id: encrypt
         env:
-          AGE_RECIPIENT: ${{ vars.PORTFOLIO_RELEASE_AGE_RECIPIENT }}
+          ENCRYPT_FOR: ${{ inputs.encrypt-for }}
+          OWNER_RECIPIENT: ${{ vars.PORTFOLIO_RELEASE_AGE_RECIPIENT }}
+          PIPELINE_RECIPIENT: ${{ vars.PORTFOLIO_PIPELINE_AGE_RECIPIENT }}
         run: |
           set -euo pipefail
-          if [[ ! "$AGE_RECIPIENT" =~ ^age1[0-9a-z]+$ ]]; then
+          if [[ ! "$OWNER_RECIPIENT" =~ ^age1[0-9a-z]+$ ]]; then
             echo "Set the PORTFOLIO_RELEASE_AGE_RECIPIENT variable to the owner's age public key."
             exit 1
           fi
+          if [[ "$ENCRYPT_FOR" == owner ]]; then
+            recipient="$OWNER_RECIPIENT"
+          elif [[ "$ENCRYPT_FOR" == pipeline ]]; then
+            if [[ ! "$PIPELINE_RECIPIENT" =~ ^age1[0-9a-z]+$ || "$PIPELINE_RECIPIENT" == "$OWNER_RECIPIENT" ]]; then
+              echo "Set the PORTFOLIO_PIPELINE_AGE_RECIPIENT variable to cd-infra's own age public key, not the owner's."
+              exit 1
+            fi
+            recipient="$PIPELINE_RECIPIENT"
+          else
+            echo 'encrypt-for is owner or pipeline.'
+            exit 1
+          fi
           recipient_file="$RUNNER_TEMP/release-age-recipient.txt"
-          printf '%s\n' "$AGE_RECIPIENT" > "$recipient_file"
-          tar -C release -cf - . | age -R "$recipient_file" -o release.tar.age
+          printf '%s\n' "$recipient" > "$recipient_file"
+          tar -C release -cf "$RUNNER_TEMP/release.tar" .
+          echo "release-tar-sha256=$(sha256sum "$RUNNER_TEMP/release.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          age -R "$recipient_file" -o release.tar.age "$RUNNER_TEMP/release.tar"
+          rm "$RUNNER_TEMP/release.tar"
+          echo "artifact-sha256=$(sha256sum release.tar.age | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
