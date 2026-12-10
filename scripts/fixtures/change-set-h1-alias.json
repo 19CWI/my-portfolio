@@ -1,0 +1,108 @@
+{
+  "_note": "H1's operator release (2026-12-10): the 10 rows as recorded, adding the live alias with its grants and removing the origin's automatic permissions. Details reconstructed.",
+  "ChangeSetId": "<elided>",
+  "Status": "CREATE_COMPLETE",
+  "Changes": [
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "CDKMetadata",
+        "ResourceType": "AWS::CDK::Metadata",
+        "Replacement": "Conditional",
+        "Details": [
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "Analytics",
+              "RequiresRecreation": "Never"
+            },
+            "Evaluation": "Static",
+            "ChangeSource": "DirectModification"
+          }
+        ]
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Add",
+        "LogicalResourceId": "ContactFunctionCloudFrontInvokeUrl",
+        "ResourceType": "AWS::Lambda::Permission",
+        "Details": []
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Add",
+        "LogicalResourceId": "ContactFunctionCloudFrontInvoke",
+        "ResourceType": "AWS::Lambda::Permission",
+        "Details": []
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Add",
+        "LogicalResourceId": "ContactInitialVersion3FD99A5E",
+        "ResourceType": "AWS::Lambda::Version",
+        "Details": []
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Add",
+        "LogicalResourceId": "ContactLiveCA6364C0",
+        "ResourceType": "AWS::Lambda::Alias",
+        "Details": []
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Add",
+        "LogicalResourceId": "ContactLiveCloudFrontInvokeUrl",
+        "ResourceType": "AWS::Lambda::Permission",
+        "Details": []
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Add",
+        "LogicalResourceId": "ContactLiveCloudFrontInvoke",
+        "ResourceType": "AWS::Lambda::Permission",
+        "Details": []
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Add",
+        "LogicalResourceId": "ContactLiveFunctionUrl8E249A5B",
+        "ResourceType": "AWS::Lambda::Url",
+        "Details": []
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Remove",
+        "LogicalResourceId": "SiteDistributionOrigin2InvokeFromApiForPortfolioStackSiteDistributionOrigin294167E012F6D9836",
+        "ResourceType": "AWS::Lambda::Permission",
+        "Details": []
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Remove",
+        "LogicalResourceId": "SiteDistributionOrigin2InvokeFunctionFromCloudFrontForPortfolioStackSiteDistributionOrigin294167E01B0D07D72",
+        "ResourceType": "AWS::Lambda::Permission",
+        "Details": []
+      }
+    }
+  ]
+}

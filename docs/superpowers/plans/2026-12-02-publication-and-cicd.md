@@ -2625,10 +2625,14 @@ template, ARNs and values elided)
 
 - `guardChangeSet(changeSet): { tripped: boolean, reasons: string[], reevaluated: string[] }`
   (Decision 5):
-  - A row is **re-evaluated only** when it's `Modify`, `Replacement` isn't `True`, and every
-    `Details[]` entry has `ChangeSource: ResourceAttribute` and `Evaluation: Dynamic` (no `Static`
-    detail). Such rows go to `reevaluated` and never trip, whatever their type, including
-    `AWS::Lambda::Permission` and `Replacement: Conditional`.
+  - A row is **re-evaluated only** (amended by the I1-02 review and follow-up below) when it's
+    `Modify`, `Replacement` isn't `True`, and every `Details[]` entry is `Evaluation: Dynamic` and
+    names a value that is proven fixed: a `ResourceAttribute` `<source>.<attribute>` or a
+    `ResourceReference` `<source>` (its Ref), where the source's type (from its row, or the reviewed
+    template when it has none) lists that attribute or Ref as fixed, and the source keeps its
+    physical identity (no row but present in the template, `Replacement: False`, or itself proven).
+    Such rows go to `reevaluated` and never trip, including `AWS::Lambda::Permission` and
+    `Replacement: Conditional`. Any other dynamic row is judged by the rules below.
   - Every other row trips on: any `Remove`; `Replacement` `True` or `Conditional`; `ResourceType`
     starting `AWS::IAM::`, or equal to `AWS::Lambda::Permission`, `AWS::S3::BucketPolicy` or
     `AWS::SNS::TopicPolicy`; any `AWS::SES::EmailIdentity` change.
@@ -2646,8 +2650,10 @@ template, ARNs and values elided)
   sender values.
 - In pipeline mode the script appends `has-changes=true|false` (`false`, with no ARN and exit 0,
   when CDK reports no changes or the change set fails with "didn't contain changes"),
-  `change-set-arn=…`, `guard=tripped|clean`,
-  `lambda-changed=true|false` (any `Modify` on `AWS::Lambda::Function` with a `Static` detail) and
+  `change-set-ref=<name>/<uuid>` (the ARN without the account; see I1-01 below),
+  `guard=tripped|clean`,
+  `lambda-changed=true|false` (an Add, Remove, replacement or `Static` Modify of the contact
+  function, logical ID `ContactFunction…`; see I1-05) and
   `site-edge-changed=true|false` to `$GITHUB_OUTPUT`, and the reasons plus the re-evaluated rows to
   `$GITHUB_STEP_SUMMARY`.
 
@@ -2664,14 +2670,129 @@ template, ARNs and values elided)
   - After H1's post-release record: `it('the post-H1 contact-code change set is clean')` with that
     fixture.
   - `it('an empty change set is a successful no-op')`: both no-change signatures give
-    `has-changes=false`, no `change-set-arn` and exit 0.
+    `has-changes=false`, no `change-set-ref` and exit 0.
   - `prepareContext` rejects the wrong workflow ref, a non-main ref and a missing flag.
     `cdkPrepareArgs` in pipeline mode contains no `--parameters`.
   - The existing `inspectChangeSet` tests stay green (exit code 2 behavior unchanged for operators).
   - `guard <file>` CLI: trips on `change-set-g1-removals.json` with exactly its `Remove` rows, and is
     clean on the 11-row contact-code fixture. It makes no AWS call.
-- [ ] **Steps 2–4:** Fail, implement, pass.
+- [x] **Steps 2–4:** Fail, implement, pass. Tests are in `scripts/prepare-release.test.mjs` (27).
 - [ ] **Step 5:** Commit `feat(release): guard change sets and allow prepare from the infra pipeline`.
+- [x] **Step 6 (M-01):** the parameter check in `release:verify` and README step 3.
+
+**M-01 probe 2026-12-10 (production stack, never executed, deleted):** a change set with the
+previous template and every parameter `UsePreviousValue=true` failed with "didn't contain
+changes". Its `DescribeChangeSet` output:
+
+- `UsePreviousValue` is absent from every parameter, so "the pipeline used previous values" can't be
+  read back. The check compares results instead.
+- `CreateOwnerSesIdentity` and `CreateSenderSesIdentity` return their plain values (`false`), so they
+  are compared directly with `describe-stacks`.
+- `OwnerEmail` and `SenderEmail` return `****`. Both always reach the function's environment and
+  its SES conditions, so a changed email always produces a `ParameterReference` detail naming it.
+  H4's operator prepare passed both emails explicitly and produced none, so an explicit value equal
+  to the live one isn't reported as a change.
+- `BootstrapVersion` returns its SSM name, compared directly.
+
+`checkParameters` (in `verify-release-assets.mjs`) requires the change set's keys to equal the
+reviewed template's, and each to be unchanged against the live stack. A changed visible value, a
+`ParameterReference` detail, or an added or removed key counts as a change, and every change must
+be named in `PORTFOLIO_PARAMETER_CHANGES`. Only an operator can set it: `release:verify` refuses
+it under GitHub Actions. Verify also requires the change set's `StackName` to equal the target
+stack. It prints names and statuses only.
+
+**Review 2026-12-10 (`docs/security-audits/PORTFOLIO_INFRA_GUARD_DIFFERENTIAL_REVIEW_2026-12-10_72B5D86.md`):**
+
+- **I1-01 (medium), masked ARN as a job output. Fixed.** Pipeline mode outputs
+  `change-set-ref=<name>/<uuid>` instead of the ARN. `release:verify` accepts that reference (or
+  a full ARN for the operator), checks its shape, and rebuilds the ARN from the trusted account and
+  region. I4 passes the same reference to verify and execute. A test asserts no 12-digit run
+  appears in any output. The GitHub handoff itself is an I4 acceptance test.
+- **I1-02 (medium), dynamic rows suppressing review. Fixed, with the noise exception kept but
+  proven.** A dynamic-only row is exempt only when every causing entity is a fixed attribute
+  (`Arn`, `DomainName`, `FunctionArn`, `FunctionUrl`, `Id`) or the Ref of a resource that keeps
+  its physical identity in this change set: no row, `Modify` with `Replacement: False`, or itself
+  proven (cycles fail). Then the referenced value is the same after execution, so no property
+  changes and nothing is recreated. A replaced or conditionally replaced source, an attribute
+  outside the list, or a missing or malformed cause trips the normal rules. The proof is the
+  narrowing the review asked for, so guarded types aren't tripped unconditionally. A contact code
+  release always re-evaluates both CloudFront invoke permissions off `ContactFunction.Arn`. Tripping
+  them would make every code release a guarded dispatch and teach the reviewer to approve guarded
+  dispatches routinely. The CDK metadata exemption is limited to `Conditional`. The contact-code
+  fixture's reconstructed `RequiresRecreation` was corrected to `Always` for the function URL and
+  both permissions.
+- **I1-03 (medium), masked parameters reported unchanged. Fixed.** A hidden value is `unchanged`
+  only with a witness: an unconditional template resource that uses it (a Ref or `${name}` in
+  `Fn::Sub`) and already exists (no row, or a `Modify` row, whose details list every changed
+  property). Otherwise the value is `unverified`, which fails like a change unless named.
+  The pipeline also passes no parameters, so CDK keeps the previous values by construction, and
+  verify is the independent check. Tests cover an Add-only consumer, an add plus remove, a Modify
+  consumer, a conditional-only consumer and a named override.
+- **I1-04 (low), missing plan as a no-op. Fixed.** `preparedOutcome` reports no changes only on
+  CDK's own no-change line or an empty-set `FAILED` reason. A `ChangeSetNotFound` without CDK's
+  line, any other describe error, or a status other than `CREATE_COMPLETE` with
+  `ExecutionStatus: AVAILABLE` fails. Prepare now keeps CDK's stderr, where CDK reports.
+- **I1-05 (low), lifecycle rows and flags. Fixed.** Add, Remove and replacement rows set the flags
+  as well as `Static` modifies. `lambda-changed` is scoped to the contact function, which backend
+  CD promotes, so G1's handler removal doesn't set it.
+
+**Follow-up 2026-12-10 (`docs/security-audits/PORTFOLIO_INFRA_GUARD_FOLLOW_UP_2026-12-10_BE7363C.md`):**
+
+- **I1-02, attribute stability by type. Fixed.** `STABLE_VALUES` lists, per resource type, whether
+  its Ref and which `Fn::GetAtt` attributes stay fixed while the resource isn't replaced:
+  `AWS::Lambda::Function` (Ref, `Arn`), `AWS::Lambda::Url` (`FunctionArn`, `FunctionUrl`),
+  `AWS::Lambda::Alias` (Ref, `AliasArn`), `AWS::CloudFront::Distribution` (Ref, `DomainName`,
+  `Id`). No custom resource type is listed. The source's type comes from its row, or from the
+  reviewed template when it has none, and the two must agree. A source with no row must exist in
+  the template, so without the template (the offline CLI without its optional template argument)
+  such a source isn't proven. A `ResourceAttribute` detail must name `<source>.<attribute>` and a
+  `ResourceReference` detail a bare `<source>`. Every hop of a chain needs the same evidence.
+  Prepare reads the reviewed template from the verified assembly and passes it to the guard. The
+  four fixtures keep their verdicts, because every source in them has its own row.
+- **I1-03, inactive references and detail-less rows. Fixed.** A witness must use the parameter
+  directly: a value that is exactly `{ "Ref": <name> }`, reached from `Properties` through plain
+  keys and array indexes, with no intrinsic function on the path (`Fn::If`, `Fn::Sub`,
+  `Fn::Join` and the rest don't count). A Modify row counts as a witness only when it has details.
+  Verify names the witness path. On today's template both emails are witnessed by the function
+  role's SES policy conditions (`ses:Recipients`, `ses:FromAddress`). The before/after behavior
+  (that a changed email puts a `ParameterReference` on that resource) is confirmed by the
+  changed-value probe recorded below.
+
+**Changed-value probe 2026-12-10 (production, previous template, never executed, deleted):**
+`OwnerEmail` set to a placeholder, every other parameter `UsePreviousValue=true`. The change set
+was `CREATE_COMPLETE`/`AVAILABLE` with 12 rows. Three carry `Static ParameterReference OwnerEmail`:
+the witness `ContactFunctionServiceRoleDefaultPolicyE28D1695` (`PolicyDocument`), the contact
+function (`Environment`) and the alarm subscription (`Endpoint`, `Replacement: True`). So the
+verifier reports `OwnerEmail changed`, and the guard trips on the policy and the subscription. The
+other nine rows (4 alias records, both fallback CloudFront permissions, both function URLs, the
+distribution) are dynamic re-evaluations off `ContactFunction1CFEEAD3.Arn`,
+`ContactLiveFunctionUrl8E249A5B.FunctionUrl` and `SiteDistribution390DED28.DomainName`, and the
+type-aware proof accepts all nine. Saved, sanitized, as
+`scripts/fixtures/change-set-owner-email-probe.json`: the first alias-era fixture with recorded
+details. Both scripts have regression tests against it.
+
+**Follow-up 2026-12-10 (`docs/security-audits/PORTFOLIO_INFRA_GUARD_FOLLOW_UP_2026-12-10_83BA388.md`):**
+I1-02 and I1-03 resolved, and I1 ready to push. The review's advisory was that a release that
+rewires a witness should also be checked against the deployed template. That is now enforced: the
+verifier reads the stack's deployed template (`get-template --template-stage Original`, covered
+by the existing `readStack` grant), and a witness must have the same resource, type, no
+condition, and the same direct-use path there. Otherwise the value is `unverified`. On today's
+template both emails are still witnessed. The hosted handoff remains an I4 acceptance check.
+
+**Deviations recorded 2026-12-10:**
+
+- `AWS::CDK::Metadata` is exempt from the `Conditional`-replacement rule. Every recorded change set
+  shows it as `Replacement: Conditional`, and it carries no runtime behavior.
+- G1's recorded change set trips on its 7 `Remove` rows **and** the static
+  `Modify AWS::S3::BucketPolicy SiteSiteBucketPolicy0953BA94` (the bucket policy dropped the
+  deployment role's grant). The step above expected only the removals. Tripping it is correct.
+- The four fixtures (`change-set-{contact-code,g1-removals,h1-alias,h4-cutover}.json`) are
+  reconstructed from the change-set tables recorded during G1, H1 and H4. Only H4's `Details` were
+  queried directly. The others follow the recorded Static/Dynamic split. ARNs are `<elided>`.
+- The post-H1 contact-code fixture waits for the first code release after H1. The H4 fixture
+  covers the alias-era re-evaluation of the 4 alias records in the meantime.
+- A `ChangeSetNotFound` after CDK ran counts as a no-change result only when CDK's own output
+  also reported no changes (I1-04 below).
 
 ### Task I1b: deployment state (fourth review, finding 1; fifth review)
 
@@ -2839,7 +2960,11 @@ never check-only output`, `the analytics token reaches production builds only` a
   - `execute`: `environment: prod`, role `gh-infra-execute` chained to
     `…portfolio-portfolio-execute-us-east-1`. It downloads the release artifact, decrypts it with
     `secrets.PORTFOLIO_RELEASE_AGE_IDENTITY` (Decision 17), checks its
-    digest, and runs `node scripts/verify-release-assets.mjs <release-dir> <commit> <run-id> <assembly-sha256> <change-set-arn>`
+    digest, and runs `node scripts/verify-release-assets.mjs <release-dir> <commit> <run-id> <assembly-sha256> <change-set-ref>`
+    with the plan job's `change-set-ref` output (I1-01: a full ARN contains the masked account, so
+    GitHub would drop it from a job output). The verifier rebuilds the ARN from its trusted account
+    and region, and the execute step uses that same rebuilt ARN. A missing `change-set-ref` when
+    `has-changes == 'true'` fails the job,
     with the freeze required (the script's only mode), so it refuses unless
     `FreezeAssets=true` is in effect. Only then `aws cloudformation execute-change-set` and
     `wait stack-update-complete`. The workflow contains no `requireFreeze`, no freeze-skipping

@@ -1,0 +1,294 @@
+{
+  "_note": "M-01 changed-value probe (2026-12-10, production, previous template, OwnerEmail set to a placeholder, never executed, deleted): the 12 rows and their details as printed. The probe printed Evaluation, ChangeSource, CausingEntity and Target; RequiresRecreation was not captured. ARN and parameter values elided.",
+  "ChangeSetId": "<elided>",
+  "Status": "CREATE_COMPLETE",
+  "ExecutionStatus": "AVAILABLE",
+  "Parameters": [
+    {
+      "ParameterKey": "CreateOwnerSesIdentity",
+      "ParameterValue": "false"
+    },
+    {
+      "ParameterKey": "CreateSenderSesIdentity",
+      "ParameterValue": "false"
+    },
+    {
+      "ParameterKey": "BootstrapVersion",
+      "ParameterValue": "/cdk-bootstrap/portfolio/version"
+    },
+    {
+      "ParameterKey": "SenderEmail",
+      "ParameterValue": "****"
+    },
+    {
+      "ParameterKey": "OwnerEmail",
+      "ParameterValue": "****"
+    }
+  ],
+  "Changes": [
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "AliasA040FEB8BA",
+        "ResourceType": "AWS::Route53::RecordSet",
+        "Replacement": "False",
+        "Details": [
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "AliasTarget"
+            },
+            "Evaluation": "Dynamic",
+            "ChangeSource": "ResourceAttribute",
+            "CausingEntity": "SiteDistribution390DED28.DomainName"
+          }
+        ]
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "AliasA189FE2762",
+        "ResourceType": "AWS::Route53::RecordSet",
+        "Replacement": "False",
+        "Details": [
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "AliasTarget"
+            },
+            "Evaluation": "Dynamic",
+            "ChangeSource": "ResourceAttribute",
+            "CausingEntity": "SiteDistribution390DED28.DomainName"
+          }
+        ]
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "AliasAAAA0089C2F1D",
+        "ResourceType": "AWS::Route53::RecordSet",
+        "Replacement": "False",
+        "Details": [
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "AliasTarget"
+            },
+            "Evaluation": "Dynamic",
+            "ChangeSource": "ResourceAttribute",
+            "CausingEntity": "SiteDistribution390DED28.DomainName"
+          }
+        ]
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "AliasAAAA1509A1B0A",
+        "ResourceType": "AWS::Route53::RecordSet",
+        "Replacement": "False",
+        "Details": [
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "AliasTarget"
+            },
+            "Evaluation": "Dynamic",
+            "ChangeSource": "ResourceAttribute",
+            "CausingEntity": "SiteDistribution390DED28.DomainName"
+          }
+        ]
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "ContactFunction1CFEEAD3",
+        "ResourceType": "AWS::Lambda::Function",
+        "Replacement": "False",
+        "Details": [
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "Environment"
+            },
+            "Evaluation": "Dynamic",
+            "ChangeSource": "DirectModification"
+          },
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "Environment"
+            },
+            "Evaluation": "Static",
+            "ChangeSource": "ParameterReference",
+            "CausingEntity": "OwnerEmail"
+          }
+        ]
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "ContactFunctionCloudFrontInvokeUrl",
+        "ResourceType": "AWS::Lambda::Permission",
+        "Replacement": "Conditional",
+        "Details": [
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "FunctionName"
+            },
+            "Evaluation": "Dynamic",
+            "ChangeSource": "ResourceAttribute",
+            "CausingEntity": "ContactFunction1CFEEAD3.Arn"
+          }
+        ]
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "ContactFunctionCloudFrontInvoke",
+        "ResourceType": "AWS::Lambda::Permission",
+        "Replacement": "Conditional",
+        "Details": [
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "FunctionName"
+            },
+            "Evaluation": "Dynamic",
+            "ChangeSource": "ResourceAttribute",
+            "CausingEntity": "ContactFunction1CFEEAD3.Arn"
+          }
+        ]
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "ContactFunctionFunctionUrl51DE4E10",
+        "ResourceType": "AWS::Lambda::Url",
+        "Replacement": "Conditional",
+        "Details": [
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "TargetFunctionArn"
+            },
+            "Evaluation": "Dynamic",
+            "ChangeSource": "ResourceAttribute",
+            "CausingEntity": "ContactFunction1CFEEAD3.Arn"
+          }
+        ]
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "ContactFunctionServiceRoleDefaultPolicyE28D1695",
+        "ResourceType": "AWS::IAM::Policy",
+        "Replacement": "False",
+        "Details": [
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "PolicyDocument"
+            },
+            "Evaluation": "Static",
+            "ChangeSource": "ParameterReference",
+            "CausingEntity": "OwnerEmail"
+          },
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "PolicyDocument"
+            },
+            "Evaluation": "Dynamic",
+            "ChangeSource": "DirectModification"
+          }
+        ]
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "ContactLiveFunctionUrl8E249A5B",
+        "ResourceType": "AWS::Lambda::Url",
+        "Replacement": "Conditional",
+        "Details": [
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "TargetFunctionArn"
+            },
+            "Evaluation": "Dynamic",
+            "ChangeSource": "ResourceAttribute",
+            "CausingEntity": "ContactFunction1CFEEAD3.Arn"
+          }
+        ]
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "OperationalAlarmsTopicTokenSubscription1AC2746BF",
+        "ResourceType": "AWS::SNS::Subscription",
+        "Replacement": "True",
+        "Details": [
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "Endpoint"
+            },
+            "Evaluation": "Dynamic",
+            "ChangeSource": "DirectModification"
+          },
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "Endpoint"
+            },
+            "Evaluation": "Static",
+            "ChangeSource": "ParameterReference",
+            "CausingEntity": "OwnerEmail"
+          }
+        ]
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "SiteDistribution390DED28",
+        "ResourceType": "AWS::CloudFront::Distribution",
+        "Replacement": "False",
+        "Details": [
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "DistributionConfig"
+            },
+            "Evaluation": "Dynamic",
+            "ChangeSource": "ResourceAttribute",
+            "CausingEntity": "ContactLiveFunctionUrl8E249A5B.FunctionUrl"
+          }
+        ]
+      }
+    }
+  ]
+}

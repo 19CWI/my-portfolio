@@ -288,6 +288,18 @@ missing or changed, which also completes a sync that stopped part-way.
    AWS_PROFILE=admin pnpm release:verify "$release_dir" "$commit" "$run_id" "$assembly_sha256" "$change_set_arn"
    ```
 
+   Verify also compares the change set's parameters with the live stack's, by name only, and
+   prints one `Parameter <key> <status>` line each. Every one should read `unchanged`, or
+   `unchanged (hidden, shown by <resource>.<property path>)` for the two `NoEcho` emails.
+   `DescribeChangeSet` returns those as `****`, so verify needs evidence instead: an existing,
+   unconditional resource uses the email directly at that path (a plain `Ref`, not inside `Fn::If`
+   or `Fn::Sub`) and stays in place, so a changed email would have modified it with a
+   `ParameterReference` detail, and there is none. Without such a resource the email is
+   `unverified`. A change, an `unverified` email, or an added or removed parameter fails
+   verification. To change a parameter on purpose, review the change, then name it for this one
+   command, for example `PORTFOLIO_PARAMETER_CHANGES=CreateSenderSesIdentity`. The pipeline can
+   never allow one.
+
    ```sh
    export AWS_PROFILE=portfolio-execute AWS_REGION=us-east-1
    aws cloudformation describe-change-set --change-set-name "$change_set_arn" --output table \
