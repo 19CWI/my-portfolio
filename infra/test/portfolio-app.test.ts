@@ -64,10 +64,10 @@ describe('definePortfolioApp', () => {
     });
   });
 
-  it('stages the contact origin on the function URL from cdk.json', () => {
-    // H1 stage 1: the alias URL and its grants exist, and CloudFront still calls the function URL.
-    // The cutover to alias-with-fallback waits for backend CD (H3) (H1-02).
-    expect(loadConfig(newApp()).contactOrigin).toBe('function');
+  it('serves the contact origin from the live alias, with the function URL as fallback', () => {
+    // H4: CloudFront calls the live alias URL; the function URL and its grants remain the rollback.
+    // The cutover comes before backend CD (H2-01), which writes only once CloudFront calls the alias.
+    expect(loadConfig(newApp()).contactOrigin).toBe('alias-with-fallback');
   });
 
   it('keeps access logs for 30 days from cdk.json', () => {
@@ -81,7 +81,7 @@ describe('definePortfolioApp', () => {
     const resources = Object.values<CfnResource>(synth(app).template.Resources);
 
     expect(resources.filter(({ Type }) => Type === 'AWS::WAFv2::WebACL')).toHaveLength(1);
-    // cdk.json's contactOrigin is `function`: the function URL serves and the alias URL is staged.
+    // cdk.json's contactOrigin is `alias-with-fallback`: the alias URL serves, the function URL stays.
     const urls = resources.filter(({ Type }) => Type === 'AWS::Lambda::Url');
     expect(urls).toHaveLength(2);
     for (const url of urls) expect(url.Properties?.AuthType).toBe('AWS_IAM');
