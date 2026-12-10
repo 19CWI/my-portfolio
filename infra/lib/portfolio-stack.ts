@@ -157,6 +157,8 @@ export class PortfolioStack extends Stack {
     new CfnOutput(this, 'SiteBucketName', { value: site.bucket.bucketName });
     new CfnOutput(this, 'MessagesBucketName', { value: contact.messagesBucket.bucketName });
     new CfnOutput(this, 'ContactFunctionName', { value: contact.fn.functionName });
+    // Backend CD writes only once CloudFront calls the alias: before that, $LATEST serves (H2-01).
+    new CfnOutput(this, 'ContactOrigin', { value: config.contactOrigin });
     new CfnOutput(this, 'AccessLogBucketName', { value: site.accessLogs.bucket.bucketName });
     new CfnOutput(this, 'AlarmTopicArn', { value: alarms.topic.topicArn });
   }

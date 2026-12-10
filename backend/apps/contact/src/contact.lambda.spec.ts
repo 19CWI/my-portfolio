@@ -141,10 +141,16 @@ describe('contact Lambda Function URL', () => {
   });
 
   it("rejects backend CD's smoke request without storing or sending anything", async () => {
-    // scripts/backend-deploy.mjs smoke-tests each version with this body and promotes it only on 400.
+    // scripts/backend-deploy.mjs smoke-tests each version with this body and promotes it only on
+    // this validation rejection (assertSmoke): any other 400 fails the deploy.
     const response = await handler(event('{}'), context);
 
     expect(response.statusCode).toBe(400);
+    const body = JSON.parse(response.body as string);
+    expect(body).toMatchObject({ ok: false, message: 'Validation failed' });
+    for (const field of ['name', 'email', 'message']) {
+      expect(body.fieldErrors[field]).toEqual(expect.arrayContaining([expect.any(String)]));
+    }
     expect(sendS3).not.toHaveBeenCalled();
     expect(sendSes).not.toHaveBeenCalled();
   });

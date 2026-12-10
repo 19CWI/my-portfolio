@@ -328,9 +328,13 @@ missing or changed, which also completes a sync that stopped part-way.
    cfg() { aws lambda get-function-configuration --function-name "$fn" --profile admin --output json "$@"; }
    node.exe -e '
      const [live, latest] = process.argv.slice(1).map((json) => JSON.parse(json));
+     // CodeSha256 plus CONFIG_FIELDS in scripts/backend-deploy.mjs: keep the two lists in step.
      const fields = ["CodeSha256", "Environment", "MemorySize", "Timeout", "Role", "Runtime", "Handler",
-       "Architectures", "Layers", "LoggingConfig", "Description", "EphemeralStorage"];
-     const differ = fields.filter((f) => JSON.stringify(live[f]) !== JSON.stringify(latest[f]));
+       "Architectures", "Layers", "LoggingConfig", "Description", "EphemeralStorage", "KMSKeyArn",
+       "VpcConfig", "TracingConfig", "DeadLetterConfig", "FileSystemConfigs", "SnapStart",
+       "PackageType", "ImageConfigResponse"];
+     const value = (config, f) => JSON.stringify(config[f] ?? null);
+     const differ = fields.filter((f) => value(live, f) !== value(latest, f));
      console.log(differ.length ? "live (version " + live.Version + ") differs in: " + differ.join(", ")
        : "live (version " + live.Version + ") matches $LATEST");
    ' "$(cfg --qualifier live)" "$(cfg)"

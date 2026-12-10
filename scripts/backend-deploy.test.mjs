@@ -30,6 +30,16 @@ function zip(t, contents = 'bundle-v2') {
 /** The value after `name` in an argument list. */
 const option = (args, name) => args[args.indexOf(name) + 1];
 
+/** The contact module's answer to an empty request: what the smoke test must see. */
+const VALIDATION = {
+  statusCode: 400,
+  body: JSON.stringify({
+    ok: false,
+    message: 'Validation failed',
+    fieldErrors: { name: ['Required'], email: ['Required'], message: ['Required'] },
+  }),
+};
+
 const config = (codeSha256, overrides = {}) => ({
   CodeSha256: codeSha256,
   Environment: { Variables: { OWNER_EMAIL: MARKER, NODE_ENV: 'production' } },
@@ -43,8 +53,24 @@ const config = (codeSha256, overrides = {}) => ({
   LoggingConfig: { LogFormat: 'Text', LogGroup: '/aws/lambda/contact' },
   Description: 'Contact form handler (NestJS)',
   EphemeralStorage: { Size: 512 },
+  KMSKeyArn: null,
+  VpcConfig: null,
+  TracingConfig: { Mode: 'PassThrough' },
+  DeadLetterConfig: null,
+  FileSystemConfigs: null,
+  SnapStart: { ApplyOn: 'None', OptimizationStatus: 'Off' },
+  PackageType: 'Zip',
+  ImageConfigResponse: null,
   ...overrides,
 });
+
+/** Lambda's conditional writes: a stale revision fails as PreconditionFailedException. */
+function precondition(args, current) {
+  if (option(args, '--revision-id') !== current) throw new Error('PreconditionFailedException');
+}
+
+/** A 400 Function URL response with `value` as its JSON body. */
+const badRequest = (value) => ({ statusCode: 400, body: JSON.stringify(value) });
 
 /**
  * A stub `aws` over a small Lambda model. `versions` maps published numbers to configurations;
@@ -57,10 +83,17 @@ function stubAws({
   status = 'UPDATE_COMPLETE',
   publish = 'new',
   latestOverrides = {},
-  smoke = { statusCode: 400 },
+  smoke = VALIDATION,
   functionError,
+  origin = 'alias-with-fallback',
 } = {}) {
-  const state = { versions: { ...versions }, alias, latest: config('old-sha') };
+  const state = {
+    versions: { ...versions },
+    alias,
+    aliasRevision: 'alias-rev-1',
+    latest: config('old-sha'),
+    latestRevision: 'latest-rev-1',
+  };
   const calls = [];
   const aws = (args) => {
     calls.push(args);
@@ -68,21 +101,29 @@ function stubAws({
     if (service === 'cloudformation' && command === 'describe-stacks') {
       return JSON.stringify({
         Status: status,
-        Outputs: [{ OutputKey: 'ContactFunctionName', OutputValue: FUNCTION }],
+        Outputs: [
+          { OutputKey: 'ContactFunctionName', OutputValue: FUNCTION },
+          ...(origin ? [{ OutputKey: 'ContactOrigin', OutputValue: origin }] : []),
+        ],
       });
     }
     assert.equal(service, 'lambda');
     switch (command) {
       case 'get-alias':
-        return JSON.stringify({ FunctionVersion: state.alias });
+        return JSON.stringify({ FunctionVersion: state.alias, RevisionId: state.aliasRevision });
       case 'list-versions-by-function':
         return JSON.stringify(['$LATEST', ...Object.keys(state.versions)]);
       case 'update-function-code':
         state.latest = config(zipSha, latestOverrides);
+        state.latestRevision = 'latest-rev-2';
         return JSON.stringify({ CodeSha256: zipSha });
       case 'wait':
         return '';
       case 'publish-version': {
+        precondition(args, state.latestRevision);
+        if (option(args, '--code-sha256') !== state.latest.CodeSha256) {
+          throw new Error('InvalidParameterValueException');
+        }
         if (publish === 'new') {
           const next = String(Math.max(0, ...Object.keys(state.versions).map(Number)) + 1);
           state.versions[next] = { ...state.latest };
@@ -94,7 +135,7 @@ function stubAws({
         const qualifier = args.includes('--qualifier') ? option(args, '--qualifier') : undefined;
         const found = qualifier ? state.versions[qualifier] : state.latest;
         if (!found) throw new Error('ResourceNotFoundException');
-        return JSON.stringify(found);
+        return JSON.stringify(qualifier ? found : { ...found, RevisionId: state.latestRevision });
       }
       case 'invoke':
         writeFileSync(
@@ -103,6 +144,8 @@ function stubAws({
         );
         return JSON.stringify({ FunctionError: functionError ?? null });
       case 'update-alias':
+        precondition(args, state.aliasRevision);
+        state.aliasRevision = 'alias-rev-2';
         state.alias = option(args, '--function-version');
         return JSON.stringify({ FunctionVersion: state.alias });
       default:
@@ -128,9 +171,55 @@ describe('smoke request', () => {
       event.headers['x-amz-content-sha256'],
       createHash('sha256').update('{}').digest('hex'),
     );
-    assert.doesNotThrow(() => assertSmoke({ statusCode: 400 }));
+    assert.doesNotThrow(() => assertSmoke(VALIDATION));
     for (const payload of [{ statusCode: 200 }, { statusCode: 502 }, {}, null]) {
-      assert.throws(() => assertSmoke(payload), /Smoke test failed/);
+      assert.throws(() => assertSmoke(payload), /Smoke test failed: expected status 400/);
+    }
+  });
+
+  it('accepts only the contact validation rejection, not any 400 (H2-04)', () => {
+    const valid = JSON.parse(VALIDATION.body);
+    for (const [label, payload] of [
+      ['generic 400', badRequest({ message: 'Bad Request', statusCode: 400 })],
+      ['ok true', badRequest({ ...valid, ok: true })],
+      ['other message', badRequest({ ...valid, message: 'Too many requests' })],
+      ['field missing', badRequest({ ...valid, fieldErrors: { name: ['Required'] } })],
+      ['empty field', badRequest({ ...valid, fieldErrors: { ...valid.fieldErrors, email: [] } })],
+    ]) {
+      assert.throws(
+        () => assertSmoke(payload),
+        /Smoke test failed: the 400 is not the contact validation response/,
+        label,
+      );
+    }
+    for (const payload of [{ statusCode: 400 }, { statusCode: 400, body: '<html>' + MARKER }]) {
+      assert.throws(
+        () => assertSmoke(payload),
+        (error) => /body is not JSON/.test(error.message) && !error.message.includes(MARKER),
+      );
+    }
+  });
+});
+
+describe('contact origin gate (H2-01)', () => {
+  it('refuses deploy and rollback until CloudFront calls the alias', (t) => {
+    const { path, sha } = zip(t);
+    for (const origin of [null, 'function', 'something-else']) {
+      const label = origin ?? 'missing';
+      const stub = stubAws({ zipSha: sha, origin });
+      assert.throws(
+        () => deploy(stub, path),
+        /CloudFront still serves \$LATEST on PortfolioStack .*Cut the contact origin over/,
+        label,
+      );
+      assert.deepEqual(commands(stub.calls), ['describe-stacks'], label);
+
+      const back = stubAws({ versions: { 6: config('a'), 7: config('b') }, origin });
+      assert.throws(() => rollback({ version: '6', aws: back.aws }), /CloudFront still serves/);
+      assert.deepEqual(commands(back.calls), ['describe-stacks'], label);
+    }
+    for (const origin of ['alias-with-fallback', 'alias']) {
+      assert.equal(deploy(stubAws({ zipSha: sha, origin }), path).version, '8', origin);
     }
   });
 });
@@ -156,6 +245,10 @@ describe('deployFunction', () => {
     const update = stub.calls.find((args) => args[1] === 'update-alias');
     assert.equal(update[update.indexOf('--function-version') + 1], '8');
     assert.equal(update[update.indexOf('--name') + 1], ALIAS);
+    const publish = stub.calls.find((args) => args[1] === 'publish-version');
+    assert.equal(publish[publish.indexOf('--code-sha256') + 1], sha);
+    assert.equal(publish[publish.indexOf('--revision-id') + 1], 'latest-rev-2');
+    assert.equal(update[update.indexOf('--revision-id') + 1], 'alias-rev-1');
     // No --publish: publishing is a separate, verified step.
     assert.ok(!stub.calls.some((args) => args.includes('--publish')));
     assert.equal(stub.state.alias, '8');
@@ -278,14 +371,50 @@ describe('deployFunction', () => {
     const aws = (args) => {
       const out = stub.aws(args);
       // A concurrent update replaces $LATEST between the upload and the check.
-      if (args[1] === 'publish-version') stub.state.latest = config('concurrent-sha');
+      if (args[1] === 'wait') stub.state.latest = config('concurrent-sha');
       return out;
     };
     assert.throws(
       () => deployFunction({ zipPath: path, aws, commit: COMMIT }),
       /\$LATEST does not hold this build/,
     );
+    assert.ok(!commands(stub.calls).includes('publish-version'));
     assert.ok(!commands(stub.calls).includes('update-alias'));
+  });
+
+  it('publishes only the $LATEST it verified (H2-02)', (t) => {
+    const { path, sha } = zip(t);
+    const stub = stubAws({ zipSha: sha });
+    const aws = (args) => {
+      // A configuration change lands between the verification read and publish-version.
+      if (args[1] === 'publish-version') stub.state.latestRevision = 'latest-rev-concurrent';
+      return stub.aws(args);
+    };
+    assert.throws(
+      () => deployFunction({ zipPath: path, aws, commit: COMMIT }),
+      /PreconditionFailedException/,
+    );
+    assert.ok(!commands(stub.calls).includes('invoke'));
+    assert.equal(stub.state.alias, '7');
+    assert.deepEqual(Object.keys(stub.state.versions), ['7']);
+  });
+
+  it('moves live only from the version it read (H2-02)', (t) => {
+    const { path, sha } = zip(t);
+    const stub = stubAws({ zipSha: sha });
+    const aws = (args) => {
+      // Someone else moves live (a rollback, another deploy) while this one smoke-tests.
+      if (args[1] === 'update-alias') {
+        stub.state.alias = '6';
+        stub.state.aliasRevision = 'alias-rev-concurrent';
+      }
+      return stub.aws(args);
+    };
+    assert.throws(
+      () => deployFunction({ zipPath: path, aws, commit: COMMIT }),
+      /PreconditionFailedException/,
+    );
+    assert.equal(stub.state.alias, '6', 'the concurrent move stands');
   });
 
   it('leaves live untouched when the smoke test fails', (t) => {
@@ -323,6 +452,13 @@ describe('deployFunction', () => {
       assert.ok(args.includes('--query'), args[1] + ' limits its response with --query');
     }
     const query = stub.calls.find((args) => args[1] === 'get-function-configuration');
+    // The README's release check compares the same fields (H2-06).
+    const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+    const listed = /const fields = \[([^\]]+)\]/.exec(readme)[1].match(/"[A-Za-z0-9]+"/g);
+    assert.deepEqual(
+      listed.map((field) => field.slice(1, -1)),
+      ['CodeSha256', ...CONFIG_FIELDS],
+    );
     for (const field of ['CodeSha256', ...CONFIG_FIELDS]) {
       assert.ok(query[query.indexOf('--query') + 1].includes(`${field}: ${field}`), field);
     }
@@ -340,6 +476,47 @@ describe('rollback', () => {
     assert.equal(stub.state.alias, '6');
     assert.ok(!commands(stub.calls).includes('update-function-code'));
     assert.ok(!commands(stub.calls).includes('publish-version'));
+    const invoke = stub.calls.find((args) => args[1] === 'invoke');
+    assert.equal(invoke[invoke.indexOf('--qualifier') + 1], '6', 'smoke-tests the target again');
+    const update = stub.calls.find((args) => args[1] === 'update-alias');
+    assert.equal(update[update.indexOf('--revision-id') + 1], 'alias-rev-1');
+  });
+
+  it('refuses a version whose configuration differs from the current one (H2-03)', () => {
+    const stub = stubAws({
+      versions: {
+        6: config('a', { Environment: { Variables: { OWNER_EMAIL: 'old-' + MARKER } } }),
+        7: config('b'),
+      },
+    });
+    assert.throws(
+      () => rollback({ version: '6', aws: stub.aws }),
+      (error) => {
+        assert.match(
+          error.message,
+          /Version 6 differs from the current configuration in Environment/,
+        );
+        assert.ok(!error.message.includes(MARKER));
+        return true;
+      },
+    );
+    assert.ok(!commands(stub.calls).includes('invoke'));
+    assert.equal(stub.state.alias, '7');
+  });
+
+  it('refuses a version that fails the smoke test now (H2-03)', () => {
+    for (const failure of [{ smoke: { statusCode: 500 } }, { functionError: 'Unhandled' }]) {
+      const stub = stubAws({ versions: { 6: config('a'), 7: config('b') }, ...failure });
+      assert.throws(() => rollback({ version: '6', aws: stub.aws }), /Smoke test failed/);
+      assert.ok(!commands(stub.calls).includes('update-alias'));
+      assert.equal(stub.state.alias, '7');
+    }
+  });
+
+  it('refuses the version live is already on', () => {
+    const stub = stubAws({ versions: { 7: config('b') } });
+    assert.throws(() => rollback({ version: '7', aws: stub.aws }), /already on version 7/);
+    assert.ok(!commands(stub.calls).includes('update-alias'));
   });
 
   it('refuses an unknown or malformed version', () => {
@@ -432,6 +609,17 @@ describe('CLI', () => {
     const env = { GITHUB_SHA: COMMIT, GITHUB_STEP_SUMMARY: summaryFile };
     assert.equal(main(['deploy', path], { aws: stub.aws, env, log: () => {}, error: () => {} }), 0);
     assert.match(readFileSync(summaryFile, 'utf8'), /Promoted reused version 8 to live/);
+  });
+
+  it('names a non-default stack in the rollback command (H2-07)', (t) => {
+    const { path, sha } = zip(t);
+    const stub = stubAws({ zipSha: sha });
+    const printed = [];
+    const env = { GITHUB_SHA: COMMIT };
+    const log = (line) => printed.push(line);
+    assert.equal(main(['deploy', path, 'OtherStack'], { aws: stub.aws, env, log, error: log }), 0);
+    assert.ok(printed.includes('Rollback: node scripts/backend-deploy.mjs rollback 7 OtherStack'));
+    assert.equal(option(stub.calls[0], '--stack-name'), 'OtherStack');
   });
 
   it('prints usage and exits 2 on bad arguments', () => {

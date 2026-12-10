@@ -36,7 +36,7 @@ export const SHARED_PATHS = [
 /**
  * The files that decide how each component deploys. A later commit to one supersedes an older
  * queued or re-run deploy, and (through the workflow's push paths) runs its own deploy with the new
- * controls. Part H adds the backend deploy script.
+ * controls.
  */
 export const CONTROL_PATHS = {
   frontend: [
@@ -47,7 +47,11 @@ export const CONTROL_PATHS = {
     'scripts/artifact-archive.mjs',
     'scripts/cd-freshness.mjs',
   ],
-  backend: ['.github/workflows/cd-backend.yml', 'scripts/cd-freshness.mjs'],
+  backend: [
+    '.github/workflows/cd-backend.yml',
+    'scripts/backend-deploy.mjs',
+    'scripts/cd-freshness.mjs',
+  ],
 };
 
 /**
