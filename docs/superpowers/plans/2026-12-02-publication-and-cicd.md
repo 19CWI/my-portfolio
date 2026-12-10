@@ -2758,6 +2758,19 @@ stack. It prints names and statuses only.
   (that a changed email puts a `ParameterReference` on that resource) is confirmed by the
   changed-value probe recorded below.
 
+**Changed-value probe 2026-12-10 (production, previous template, never executed, deleted):**
+`OwnerEmail` set to a placeholder, every other parameter `UsePreviousValue=true`. The change set
+was `CREATE_COMPLETE`/`AVAILABLE` with 12 rows. Three carry `Static ParameterReference OwnerEmail`:
+the witness `ContactFunctionServiceRoleDefaultPolicyE28D1695` (`PolicyDocument`), the contact
+function (`Environment`) and the alarm subscription (`Endpoint`, `Replacement: True`). So the
+verifier reports `OwnerEmail changed`, and the guard trips on the policy and the subscription. The
+other nine rows (4 alias records, both fallback CloudFront permissions, both function URLs, the
+distribution) are dynamic re-evaluations off `ContactFunction1CFEEAD3.Arn`,
+`ContactLiveFunctionUrl8E249A5B.FunctionUrl` and `SiteDistribution390DED28.DomainName`, and the
+type-aware proof accepts all nine. Saved, sanitized, as
+`scripts/fixtures/change-set-owner-email-probe.json`: the first alias-era fixture with recorded
+details. Both scripts have regression tests against it.
+
 **Deviations recorded 2026-12-10:**
 
 - `AWS::CDK::Metadata` is exempt from the `Conditional`-replacement rule. Every recorded change set

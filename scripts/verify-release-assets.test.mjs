@@ -532,3 +532,52 @@ test('needs details on a Modify witness: missing details are not evidence', () =
     'OwnerEmail unchanged (hidden, shown by Sub.Properties.Endpoint)',
   ]);
 });
+
+test('reports the recorded changed-email probe as an OwnerEmail change, by name only', () => {
+  const probe = JSON.parse(
+    readFileSync(new URL('./fixtures/change-set-owner-email-probe.json', import.meta.url), 'utf8'),
+  );
+  const policy = 'ContactFunctionServiceRoleDefaultPolicyE28D1695';
+  // The parameters and the witness resource as the synthesized stack template declares them.
+  const template = {
+    Parameters: Object.fromEntries(
+      probe.Parameters.map(({ ParameterKey }) => [ParameterKey, { Type: 'String' }]),
+    ),
+    Resources: {
+      [policy]: {
+        Type: 'AWS::IAM::Policy',
+        Properties: {
+          PolicyDocument: {
+            Statement: [
+              {
+                Condition: {
+                  StringEquals: { 'ses:FromAddress': { Ref: 'SenderEmail' } },
+                  'ForAllValues:StringEquals': { 'ses:Recipients': { Ref: 'OwnerEmail' } },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  };
+  const check = (allowed) =>
+    checkParameters({ changeSet: probe, live: probe.Parameters, template, allowed });
+  assert.throws(
+    () => check([]),
+    (error) => {
+      assert.match(error.message, /^Unexpected parameter changes: OwnerEmail changed\./);
+      assert.doesNotMatch(error.message, /@|\*\*\*\*/);
+      return true;
+    },
+  );
+  assert.deepEqual(check(['OwnerEmail']), [
+    'CreateOwnerSesIdentity unchanged',
+    'CreateSenderSesIdentity unchanged',
+    'BootstrapVersion unchanged',
+    'SenderEmail unchanged (hidden, shown by ' +
+      policy +
+      '.Properties.PolicyDocument.Statement[0].Condition.StringEquals.ses:FromAddress)',
+    'OwnerEmail changed',
+  ]);
+});

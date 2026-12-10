@@ -559,3 +559,18 @@ function fixtureFile(name) {
     '$1',
   );
 }
+
+describe('recorded alias-era change set (M-01 changed-email probe)', () => {
+  it('trips on the policy and the replaced subscription, and proves all 9 re-evaluations', () => {
+    const set = fixture('owner-email-probe');
+    const result = guardChangeSet(set);
+    assert.deepEqual(result.reasons, [
+      'Modify AWS::IAM::Policy ContactFunctionServiceRoleDefaultPolicyE28D1695',
+      'Modify AWS::SNS::Subscription OperationalAlarmsTopicTokenSubscription1AC2746BF',
+    ]);
+    assert.equal(result.reevaluated.length, 9);
+    // The function's environment changes statically, so backend CD must promote it.
+    assert.equal(lambdaChanged(set), true);
+    assert.equal(siteEdgeChanged(set), false);
+  });
+});
