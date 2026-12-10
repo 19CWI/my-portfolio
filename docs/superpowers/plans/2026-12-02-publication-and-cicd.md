@@ -1992,16 +1992,35 @@ completed.`
 
 After the G1 release has executed, and before H1 where possible (it frees inline-policy space):
 
-- [ ] Remove the `InvokeDeploymentProvider` Sid, and the `SiteDeploy*AwsCliLayer*` resources from
+- [x] Remove the `InvokeDeploymentProvider` Sid, and the `SiteDeploy*AwsCliLayer*` resources from
       `DeploymentLayers`, in `portfolio-execution-policy.json`. Drop the whole Sid if only
       `${AppStackName}-*` layers remain unused. Replace the test
       `the execution role can publish the BucketDeployment CLI layers it creates`
       (`policy.test.mjs:328`) with `the execution role has no BucketDeployment permissions`. Record
       the resolved inline size from `policy.test.mjs:1057` before and after in the PR.
-- [ ] Update the first-deployment sentence in `infra/bootstrap/README.md`. Run the full gate and
+- [x] Update the first-deployment sentence in `infra/bootstrap/README.md`. Run the full gate and
       commit `fix(toolkit): remove BucketDeployment permissions`. Then the toolkit review flow, with
       no parameter overrides. Expected change set: only `Modify CloudFormationExecutionRole`
       (`Replacement: False`).
+
+**Implemented (2026-12-10, branch `fix/toolkit-drop-bucketdeployment`, `e1f8d0c`):**
+
+- **Policy:** both Sids are gone. `DeploymentLayers` went whole, because the synthesized
+  `PortfolioStack` creates no `AWS::Lambda::LayerVersion` and no `Custom::CDKBucketDeployment`. The
+  `PortfolioSecurityValidationStack` template in `cdk.check.out` still has them, but it is a stale
+  file from an older synth: both stacks come from the same code.
+- **Inline size:** the resolved application policy went from 8,899 to 8,213 characters (limit
+  10,240).
+- **Test:** `the execution role has no BucketDeployment permissions` checks four things: neither
+  Sid, no `CustomCDKBucketDeploy`, `AwsCliLayer` or `:layer:` resource, and no Lambda invoke or
+  layer action. It fails against the old policy. test:tools passes at 259, infra at 108.
+- **Toolkit update:** `aws cloudformation deploy` keeps the previous value of every parameter it
+  isn't given, so `SiteBucketName` and the other live values stay. Besides the one `Modify` row,
+  the three managed-policy attachments `Ref` the role. If they appear, they must be
+  `Dynamic` re-reads with no property change.
+- **Validation toolkit:** none is configured. A validation account's toolkit must not get this
+  policy while its stack still holds BucketDeployments, because deleting them invokes the
+  provider. Release the G1 code there first.
 
 ---
 
