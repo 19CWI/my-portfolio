@@ -388,9 +388,8 @@ describe('PortfolioStack', () => {
     template.resourceCountIs('AWS::ApiGatewayV2::Api', 0);
   });
 
-  it('serves the contact API through the live alias URL', () => {
-    // Backend CD (H2) publishes versions and moves `live`; the stack only creates the alias on
-    // one fixed initial version, so later stack updates never move it.
+  it('creates the live alias on one fixed version that stack updates never move', () => {
+    // Backend CD (H2) publishes versions and moves `live`.
     const [fnId] = Object.keys(template.findResources('AWS::Lambda::Function'));
     const versions = template.findResources('AWS::Lambda::Version');
     expect(Object.keys(versions)).toHaveLength(1);
@@ -399,27 +398,132 @@ describe('PortfolioStack', () => {
     expect(version.Properties.FunctionName).toEqual({ Ref: fnId });
     const aliases = template.findResources('AWS::Lambda::Alias');
     expect(Object.keys(aliases)).toHaveLength(1);
-    const [[aliasId, alias]] = Object.entries(aliases);
-    expect(alias.Properties).toMatchObject({
+    expect(Object.values(aliases)[0].Properties).toEqual({
       Name: 'live',
       FunctionName: { Ref: fnId },
       FunctionVersion: { 'Fn::GetAtt': [versionId, 'Version'] },
     });
-
-    const urls = Object.values(template.findResources('AWS::Lambda::Url'));
-    expect(urls).toHaveLength(1);
-    expect(urls[0].Properties).toMatchObject({ AuthType: 'AWS_IAM', Qualifier: 'live' });
-    const permissions = Object.values(template.findResources('AWS::Lambda::Permission')).map(
-      (p) => p.Properties,
-    );
-    expect(permissions.map((p) => p.Action).toSorted()).toEqual([
-      'lambda:InvokeFunction',
-      'lambda:InvokeFunctionUrl',
-    ]);
-    for (const p of permissions) expect(p.FunctionName).toEqual({ Ref: aliasId });
-
     const outputs = template.findOutputs('ContactFunctionName');
     expect(outputs.ContactFunctionName.Value).toEqual({ Ref: fnId });
+  });
+
+  describe('contact origin stages (H1-01)', () => {
+    const stages = ['function', 'alias-with-fallback', 'alias'] as const;
+    type Resources = ReturnType<Template['findResources']>;
+    interface StageShape {
+      fnId: string;
+      aliasId: string;
+      distributionId: string;
+      urls: Resources;
+      functionUrl?: string;
+      liveUrl?: string;
+      originUrl?: string;
+      permissions: Resources;
+    }
+    let shapes: Record<(typeof stages)[number], StageShape>;
+    beforeAll(() => {
+      shapes = Object.fromEntries(
+        stages.map((stage) => {
+          const t = Template.fromStack(
+            new PortfolioStack(new App(), 'TestStack', {
+              env: { account: config.account, region: config.region },
+              config: { ...config, contactOrigin: stage },
+              ...builds,
+            }),
+          );
+          const [fnId] = Object.keys(t.findResources('AWS::Lambda::Function'));
+          const [aliasId] = Object.keys(t.findResources('AWS::Lambda::Alias'));
+          const urls = t.findResources('AWS::Lambda::Url');
+          const urlFor = (qualified: boolean) =>
+            Object.keys(urls).find(
+              (id) => (urls[id].Properties.Qualifier === 'live') === qualified,
+            );
+          const [distribution] = Object.values(t.findResources('AWS::CloudFront::Distribution'));
+          const lambdaOrigins = distribution.Properties.DistributionConfig.Origins.filter(
+            (origin: { OriginAccessControlId?: unknown; DomainName: unknown }) =>
+              JSON.stringify(origin.DomainName).includes('FunctionUrl'),
+          );
+          if (lambdaOrigins.length !== 1) throw new Error(`${stage}: one Lambda URL origin`);
+          const originUrl = Object.keys(urls).find((id) =>
+            JSON.stringify(lambdaOrigins[0].DomainName).includes(`"${id}"`),
+          );
+          const distributionId = Object.keys(t.findResources('AWS::CloudFront::Distribution'))[0];
+          return [
+            stage,
+            {
+              fnId,
+              aliasId,
+              distributionId,
+              urls,
+              functionUrl: urlFor(false),
+              liveUrl: urlFor(true),
+              originUrl,
+              permissions: t.findResources('AWS::Lambda::Permission'),
+            },
+          ];
+        }),
+      ) as Record<(typeof stages)[number], StageShape>;
+    });
+
+    it('routes CloudFront to the URL each stage names', () => {
+      expect(shapes.function.originUrl).toBe(shapes.function.functionUrl);
+      expect(shapes['alias-with-fallback'].originUrl).toBe(shapes['alias-with-fallback'].liveUrl);
+      expect(shapes.alias.originUrl).toBe(shapes.alias.liveUrl);
+      expect(shapes.alias.functionUrl).toBeUndefined();
+      for (const stage of stages) {
+        const { urls, liveUrl } = shapes[stage];
+        expect(urls[liveUrl!].Properties).toMatchObject({ AuthType: 'AWS_IAM', Qualifier: 'live' });
+        expect(Object.keys(urls)).toHaveLength(stage === 'alias' ? 1 : 2);
+      }
+    });
+
+    it('grants CloudFront on every URL that exists, by function or alias ARN', () => {
+      for (const stage of stages) {
+        const { fnId, aliasId, distributionId, permissions } = shapes[stage];
+        const expected = [
+          ['lambda:InvokeFunctionUrl', { Ref: aliasId }],
+          ['lambda:InvokeFunction', { Ref: aliasId }],
+          ...(stage === 'alias'
+            ? []
+            : [
+                ['lambda:InvokeFunctionUrl', { 'Fn::GetAtt': [fnId, 'Arn'] }],
+                ['lambda:InvokeFunction', { 'Fn::GetAtt': [fnId, 'Arn'] }],
+              ]),
+        ];
+        const actual = Object.values(permissions).map((p) => [
+          p.Properties.Action,
+          p.Properties.FunctionName,
+        ]);
+        expect(actual).toHaveLength(expected.length);
+        expect(actual).toEqual(expect.arrayContaining(expected));
+        for (const p of Object.values(permissions)) {
+          expect(p.Properties.Principal).toBe('cloudfront.amazonaws.com');
+          expect(JSON.stringify(p.Properties.SourceArn)).toContain(`"Ref":"${distributionId}"`);
+          // Only the InvokeFunction grant is limited to calls through a function URL.
+          expect(p.Properties.InvokedViaFunctionUrl).toBe(
+            p.Properties.Action === 'lambda:InvokeFunction' ? true : undefined,
+          );
+        }
+      }
+    });
+
+    it('never changes a URL or grant while the origin moves', () => {
+      // Each step changes the origin or removes the fallback, never both, and the URL and grants
+      // the new origin needs already exist under the same logical IDs.
+      const ids = (stage: (typeof stages)[number]) => ({
+        urls: Object.keys(shapes[stage].urls).toSorted(),
+        permissions: Object.keys(shapes[stage].permissions).toSorted(),
+        all: { ...shapes[stage].urls, ...shapes[stage].permissions },
+      });
+      const [fn, fallback, alias] = stages.map(ids);
+      expect(fallback.urls).toEqual(fn.urls);
+      expect(fallback.permissions).toEqual(fn.permissions);
+      expect(fallback.all).toEqual(fn.all);
+      for (const id of [...alias.urls, ...alias.permissions]) {
+        expect(alias.all[id]).toEqual(fn.all[id]);
+      }
+      expect(alias.permissions).toHaveLength(2);
+    });
   });
 
   it('names CloudFront functions and the web ACL within the execution policy pattern', () => {
@@ -891,17 +995,21 @@ describe('PortfolioStack with a custom domain', () => {
   });
 });
 
+/** An app whose portfolio context names a contact origin stage, which loadConfig requires. */
+const configApp = (portfolio: Record<string, unknown> = {}) =>
+  new App({ context: { portfolio: { contactOrigin: 'function', ...portfolio } } });
+
 const retention = (retentionDays: unknown) =>
-  loadConfig(new App({ context: { portfolio: { accessLogs: { retentionDays } } } }));
+  loadConfig(configApp({ accessLogs: { retentionDays } }));
 
 describe('loadConfig', () => {
   it('expires contact messages unless explicitly disabled', () => {
     const previous = process.env.PORTFOLIO_MESSAGE_EXPIRATION;
     try {
       delete process.env.PORTFOLIO_MESSAGE_EXPIRATION;
-      expect(loadConfig(new App()).messageExpiration).toBe(true);
+      expect(loadConfig(configApp()).messageExpiration).toBe(true);
       process.env.PORTFOLIO_MESSAGE_EXPIRATION = 'false';
-      expect(loadConfig(new App()).messageExpiration).toBe(false);
+      expect(loadConfig(configApp()).messageExpiration).toBe(false);
     } finally {
       if (previous === undefined) delete process.env.PORTFOLIO_MESSAGE_EXPIRATION;
       else process.env.PORTFOLIO_MESSAGE_EXPIRATION = previous;
@@ -914,17 +1022,28 @@ describe('loadConfig', () => {
     const previous = process.env.CDK_DEFAULT_REGION;
     try {
       process.env.CDK_DEFAULT_REGION = 'us-west-2';
-      const pinned = new App({ context: { portfolio: { region: 'us-east-1' } } });
+      const pinned = configApp({ region: 'us-east-1' });
       expect(loadConfig(pinned).region).toBe('us-east-1');
-      expect(loadConfig(new App()).region).toBe('us-east-1');
+      expect(loadConfig(configApp()).region).toBe('us-east-1');
     } finally {
       if (previous === undefined) delete process.env.CDK_DEFAULT_REGION;
       else process.env.CDK_DEFAULT_REGION = previous;
     }
   });
 
+  it('requires a named contact origin stage', () => {
+    for (const stage of ['function', 'alias-with-fallback', 'alias']) {
+      expect(loadConfig(configApp({ contactOrigin: stage })).contactOrigin).toBe(stage);
+    }
+    // No default: after the cutover, falling back to the function URL would recreate it and route
+    // to it in one update, before its grants exist.
+    for (const bad of [undefined, '', 'live', 'Function']) {
+      expect(() => loadConfig(configApp({ contactOrigin: bad }))).toThrow(/contactOrigin/);
+    }
+  });
+
   it('reads the access log retention from context', () => {
-    expect(loadConfig(new App()).accessLogs).toEqual({ retentionDays: 30 });
+    expect(loadConfig(configApp()).accessLogs).toEqual({ retentionDays: 30 });
     expect(retention(7).accessLogs).toEqual({ retentionDays: 7 });
     for (const bad of [0, 366, 1.5, '30']) {
       expect(() => retention(bad)).toThrow(/retentionDays/);
@@ -932,7 +1051,7 @@ describe('loadConfig', () => {
   });
 
   it('reads the CSP mode and analytics allowlists from context', () => {
-    expect(loadConfig(new App()).csp).toEqual({
+    expect(loadConfig(configApp()).csp).toEqual({
       mode: 'report-only',
       scriptOrigins: [],
       connectOrigins: [],
@@ -942,7 +1061,7 @@ describe('loadConfig', () => {
       scriptOrigins: ['https://static.cloudflareinsights.com'],
       connectOrigins: ['https://cloudflareinsights.com'],
     };
-    expect(loadConfig(new App({ context: { portfolio: { csp } } })).csp).toEqual(csp);
+    expect(loadConfig(configApp({ csp })).csp).toEqual(csp);
     for (const bad of [
       { mode: 'off' },
       { scriptOrigins: ['http://x'] },
@@ -950,7 +1069,7 @@ describe('loadConfig', () => {
       { scriptOrigins: 'https://x.example' },
       { connectOrigins: { 0: 'https://x.example' } },
     ]) {
-      expect(() => loadConfig(new App({ context: { portfolio: { csp: bad } } }))).toThrow(/csp/);
+      expect(() => loadConfig(configApp({ csp: bad }))).toThrow(/csp/);
     }
   });
 });

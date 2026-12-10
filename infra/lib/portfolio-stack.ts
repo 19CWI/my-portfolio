@@ -1,4 +1,4 @@
-import { CfnOutput, Stack, type StackProps } from 'aws-cdk-lib';
+import { Aws, CfnOutput, Stack, type StackProps } from 'aws-cdk-lib';
 import { FunctionUrlOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
 import { CfnPermission, FunctionUrlAuthType } from 'aws-cdk-lib/aws-lambda';
 import { Certificate, CertificateValidation } from 'aws-cdk-lib/aws-certificatemanager';
@@ -45,8 +45,15 @@ export class PortfolioStack extends Stack {
     if (this.region !== 'us-east-1') {
       throw new Error('CloudFront WAF ACLs require us-east-1');
     }
+    // Staged per config.contactOrigin (see ContactOrigin): the alias URL always exists, the function
+    // URL until the `alias` stage, and CloudFront calls the one the stage names.
+    const liveUrl = contact.live.addFunctionUrl({ authType: FunctionUrlAuthType.AWS_IAM });
+    const functionUrl =
+      config.contactOrigin === 'alias'
+        ? undefined
+        : contact.fn.addFunctionUrl({ authType: FunctionUrlAuthType.AWS_IAM });
     const contactOrigin = FunctionUrlOrigin.withOriginAccessControl(
-      contact.live.addFunctionUrl({ authType: FunctionUrlAuthType.AWS_IAM }),
+      config.contactOrigin === 'function' ? functionUrl! : liveUrl,
     );
 
     // --- Optional custom domain (Route 53 + ACM, DNS-validated) -----------------------------
@@ -88,21 +95,40 @@ export class PortfolioStack extends Stack {
       csp: config.csp,
       accessLogs: config.accessLogs,
     });
-    // The origin grants CloudFront invoke on the URL's FunctionArn attribute, which the docs don't
-    // say carries the `live` qualifier. Grant on the alias ARN (an alias's Ref) instead, so the
-    // permissions cover exactly what the alias URL invokes.
-    const cloudFrontGrants = this.node
+    // The stack owns CloudFront's invoke grants instead of the origin's. The origin grants only the
+    // URL it routes to, so a stage change would replace its grants after the distribution update
+    // they reference: CloudFront would reach the new URL before Lambda allowed it (H1-01). Each URL
+    // keeps its own grants, under fixed logical IDs, for as long as the URL exists. They target the
+    // function ARN and the alias ARN (an alias's Ref), never the URL's FunctionArn attribute, whose
+    // qualifier the docs don't specify.
+    const originGrants = this.node
       .findAll()
       .filter(
         (child): child is CfnPermission =>
           child instanceof CfnPermission && child.principal === 'cloudfront.amazonaws.com',
       );
-    if (cloudFrontGrants.length !== 2) {
-      throw new Error(
-        `Expected CloudFront's two contact invoke permissions, found ${cloudFrontGrants.length}`,
-      );
+    if (originGrants.length !== 2) {
+      throw new Error(`Expected the origin's two invoke permissions, found ${originGrants.length}`);
     }
-    for (const grant of cloudFrontGrants) grant.functionName = contact.live.functionArn;
+    for (const grant of originGrants) grant.node.scope!.node.tryRemoveChild(grant.node.id);
+    const grantCloudFront = (name: string, functionName: string) => {
+      const common = {
+        principal: 'cloudfront.amazonaws.com',
+        functionName,
+        sourceArn: `arn:${Aws.PARTITION}:cloudfront::${Aws.ACCOUNT_ID}:distribution/${site.distribution.distributionId}`,
+      };
+      new CfnPermission(this, name + 'InvokeUrl', {
+        ...common,
+        action: 'lambda:InvokeFunctionUrl',
+      });
+      new CfnPermission(this, name + 'Invoke', {
+        ...common,
+        action: 'lambda:InvokeFunction',
+        invokedViaFunctionUrl: true,
+      });
+    };
+    grantCloudFront('ContactLiveCloudFront', contact.live.functionArn);
+    if (functionUrl) grantCloudFront('ContactFunctionCloudFront', contact.fn.functionArn);
 
     if (zone && domainNames) {
       const target = RecordTarget.fromAlias(new CloudFrontTarget(site.distribution));

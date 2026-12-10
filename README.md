@@ -228,10 +228,11 @@ reviewer. Frontend CD's deploy uses `prod`, which requires one. The repository l
 ### Releasing
 
 A release changes the stack: the CDN, its headers and CSP, the viewer function's routes and the
-contact service. It doesn't upload the site; [frontend CD](#frontend-cd) does. Nor does it change
-the contact code visitors reach. CloudFront invokes the function's `live` alias, and a release
-updates only the function's unpublished `$LATEST`. Backend CD publishes, smoke-tests and moves
-`live`.
+contact service. It doesn't upload the site; [frontend CD](#frontend-cd) does. Which contact code
+visitors reach depends on the [contact origin stage](#contact-origin). In the `function` stage,
+a release changes it directly. From `alias-with-fallback` on, CloudFront invokes the `live`
+alias, and a release changes only the function's unpublished `$LATEST`. Then contact code reaches
+visitors only through backend CD, and step 4 shows whether `live` serves the released code.
 
 Pages request the AVIF/WebP variants that `pnpm assets:sync` generates, so run `pnpm assets:sync`
 (from a checkout that has the variant-generating script) before releasing a frontend that uses
@@ -308,12 +309,24 @@ missing or changed, which also completes a sync that stopped part-way.
 
    ```sh
    curl -sL -o /dev/null -w '%{http_code} %{url_effective}\n' https://iwamototech.ca/   # 200 .../about
-   fn=$(aws cloudformation describe-stacks --stack-name PortfolioStack --profile admin --output text \
-     --query "Stacks[0].Outputs[?OutputKey=='ContactFunctionName'].OutputValue")
-   # CloudFront's origin is the URL of the `live` alias, which backend CD moves.
-   url=$(aws lambda get-function-url-config --function-name "$fn" --qualifier live --profile admin \
-     --query FunctionUrl --output text)
-   curl -s -o /dev/null -w '%{http_code}\n' -X POST "${url%/}/api/contact" -d '{}'   # 403: origin is IAM-only
+   out() { aws cloudformation describe-stacks --stack-name PortfolioStack --profile admin --output text \
+     --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue"; }
+   fn=$(out ContactFunctionName)
+   # The Lambda URL CloudFront calls in the current stage, read from the distribution itself.
+   origin=$(aws cloudfront get-distribution-config --id "$(out DistributionId)" --profile admin --output text \
+     --query "DistributionConfig.Origins.Items[?contains(DomainName,'.lambda-url.')].DomainName | [0]")
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST "https://$origin/api/contact" -d '{}'   # 403: origin is IAM-only
+   ```
+
+   From the `alias-with-fallback` stage on, check which build `live` serves. After a release that
+   changed contact code, the two hashes differ until backend CD promotes the build. A fix, including
+   a security fix, isn't live until they match.
+
+   ```sh
+   aws lambda get-function-configuration --function-name "$fn" --qualifier live --profile admin \
+     --query '[Version,CodeSha256]' --output text   # the version and build live serves
+   aws lambda get-function-configuration --function-name "$fn" --profile admin \
+     --query CodeSha256 --output text               # the released build ($LATEST)
    ```
 
    Then send one message from the live contact form, or with `curl` including the body's SHA-256 in
@@ -466,6 +479,53 @@ The `validation` target builds an isolated rehearsal assembly. It uses the `port
 
 CloudFront serves the contact API through an IAM-authenticated Lambda function URL. Its origin
 access control signs requests, and AWS WAF rate-limits requests to the contact API.
+
+`portfolio.contactOrigin` in [infra/cdk.json](infra/cdk.json) sets which URL CloudFront calls.
+Each stage is a one-line PR and a release. No stage moves the origin in the same update that
+creates the URL or grants the origin needs, because CloudFormation would grant the new URL only
+after the distribution had switched to it.
+
+| Stage                 | CloudFront calls             | What exists                                                |
+| --------------------- | ---------------------------- | ---------------------------------------------------------- |
+| `function`            | the unqualified function URL | both URLs and their grants; the `live` alias URL is unused |
+| `alias-with-fallback` | the `live` alias URL         | both URLs and their grants; `function` is the rollback     |
+| `alias`               | the `live` alias URL         | only the alias URL and its grants                          |
+
+**Before moving to `alias-with-fallback`:**
+
+1. **Backend CD has promoted `live`.** Backend CD must be in place and have promoted `live` to
+   the released build. Step 4 of Releasing shows the two hashes, and they must match.
+2. **The alias holds both CloudFront grants for this distribution.** Check:
+
+   ```sh
+   aws lambda get-policy --function-name "$fn" --qualifier live --profile admin --output text --query Policy |
+     node.exe -e 'for (const s of JSON.parse(require("fs").readFileSync(0, "utf8")).Statement)
+       console.log(s.Action, s.Principal.Service, s.Condition.ArnLike["AWS:SourceArn"].split("/").pop())'
+   ```
+
+   Expect two lines, `lambda:InvokeFunctionUrl` and `lambda:InvokeFunction`. Both should name
+   `cloudfront.amazonaws.com` and end in the stack's `DistributionId`.
+
+**Probe during the release and for 20 minutes after it.** Send an empty body to the contact API
+through CloudFront. It reaches the handler, which rejects it with 400 and sends no email. A 403
+means the origin refused CloudFront. The probe makes 6 requests a minute. That keeps it under
+the WAF limit of 10 per IP, whose block would also return 403.
+
+```sh
+sha=$(printf '{}' | sha256sum | cut -d' ' -f1)
+for i in $(seq 1 150); do
+  code=$(curl -s -o /dev/null -w '%{http_code}' -X POST https://iwamototech.ca/api/contact \
+    -H 'content-type: application/json' -H "x-amz-content-sha256: $sha" -d '{}')
+  echo "$(date +%T) $code"
+  sleep 10
+done
+```
+
+Every line should be 400. On any 403, set `contactOrigin` back to `function` and release. That
+rollback moves only the origin, because the function URL and its grants still exist.
+
+**Moving to `alias`:** do it only after a stable period. Its change set must remove only the
+function URL and its two grants.
 
 ### Security headers and CSP
 

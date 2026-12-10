@@ -64,6 +64,12 @@ describe('definePortfolioApp', () => {
     });
   });
 
+  it('stages the contact origin on the function URL from cdk.json', () => {
+    // H1 stage 1: the alias URL and its grants exist, and CloudFront still calls the function URL.
+    // The cutover to alias-with-fallback waits for backend CD (H3) (H1-02).
+    expect(loadConfig(newApp()).contactOrigin).toBe('function');
+  });
+
   it('keeps access logs for 30 days from cdk.json', () => {
     expect(loadConfig(newApp()).accessLogs).toEqual({ retentionDays: 30 });
   });
@@ -75,7 +81,10 @@ describe('definePortfolioApp', () => {
     const resources = Object.values<CfnResource>(synth(app).template.Resources);
 
     expect(resources.filter(({ Type }) => Type === 'AWS::WAFv2::WebACL')).toHaveLength(1);
-    expect(resources.filter(({ Type }) => Type === 'AWS::Lambda::Url')).toHaveLength(1);
+    // cdk.json's contactOrigin is `function`: the function URL serves and the alias URL is staged.
+    const urls = resources.filter(({ Type }) => Type === 'AWS::Lambda::Url');
+    expect(urls).toHaveLength(2);
+    for (const url of urls) expect(url.Properties?.AuthType).toBe('AWS_IAM');
     expect(resources.filter(({ Type }) => Type === 'AWS::ApiGatewayV2::Api')).toHaveLength(0);
     expect(resources.filter(({ Type }) => Type === 'AWS::CloudFront::Function')).toHaveLength(2);
     expect(loadConfig(app)).not.toHaveProperty('originStage');
