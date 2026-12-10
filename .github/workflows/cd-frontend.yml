@@ -1,47 +1,172 @@
-# Placeholder that G3 replaces with frontend CD. Until then it is the F4 OIDC probe under the
-# workflow name gh-frontend trusts.
-name: Frontend CD (OIDC probe)
+# Frontend CD: builds the site without AWS, then deploys it from main through the prod environment
+# (G3). cd-infra calls it with `chained: true` after an infra release. After creating or recovering
+# the stack, dispatch it on main with `first-publication`.
+name: Frontend CD
 
 on:
+  push:
+    branches: [main]
+    # COMPONENT_PATHS.frontend in scripts/cd-freshness.mjs, exactly: the freshness check skips a
+    # superseded run because the newer commit's push started its own.
+    paths:
+      - 'frontend/**'
+      - 'packages/shared/**'
+      - 'pnpm-lock.yaml'
+      - 'package.json'
+      - 'pnpm-workspace.yaml'
+      - 'turbo.json'
+      - 'tsconfig.base.json'
+      - '.nvmrc'
+      - '.github/workflows/cd-frontend.yml'
+      - 'scripts/frontend-deploy.mjs'
+      - 'scripts/csp-coverage.mjs'
+      - 'scripts/build-digest.mjs'
+      - 'scripts/artifact-archive.mjs'
+      - 'scripts/cd-freshness.mjs'
   workflow_dispatch:
+    inputs:
+      first-publication:
+        description: First publication to a new or recovered stack (the bucket must be empty)
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      chained:
+        description: Called by cd-infra; a superseded run fails instead of skipping
+        type: boolean
+        default: false
+      first-publication:
+        description: First publication to a new or recovered stack (the bucket must be empty)
+        type: boolean
+        default: false
+    secrets:
+      PORTFOLIO_AWS_ACCOUNT:
+        required: true
 
 permissions:
   contents: read
 
 jobs:
-  # Proves the gh-frontend trust boundary before any CD exists (plan F4). Prints only the token's
-  # claims and the assumed role's ARN; the only AWS call is sts:GetCallerIdentity. No `if:` on the
-  # ref: the prod environment's branch policy must be what rejects another branch.
-  probe:
+  # No AWS access: a production build (site URL and analytics token), packed and checksummed.
+  # prod-build (main only, no reviewer) holds its inputs; deployment: false records no deployment.
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
+    environment:
+      name: prod-build
+      deployment: false
+    permissions:
+      contents: read
+    env:
+      VITE_SITE_URL: ${{ vars.VITE_SITE_URL }}
+      VITE_CF_ANALYTICS_TOKEN: ${{ vars.VITE_CF_ANALYTICS_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build the site
+        run: pnpm turbo run build --filter=@portfolio/frontend...
+      - name: Pack and checksum the build
+        run: |
+          set -euo pipefail
+          tar -C frontend/dist -cf site.tar .
+          sha256sum site.tar > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frontend-site-${{ github.sha }}
+          path: |
+            site.tar
+            SHA256SUMS
+          if-no-files-found: error
+          retention-days: 1
+
+  # OIDC to gh-frontend, behind prod's approval and branch policy. No pnpm install: every script
+  # here uses Node built-ins only. One queue for every production write (prod-write).
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment: prod
+    concurrency:
+      group: prod-write
+      cancel-in-progress: false
+      queue: max
     permissions:
       id-token: write
       contents: read
+      actions: read
     steps:
-      - name: Print the OIDC claims (never the token)
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          script: |
-            const payload = (await core.getIDToken('sts.amazonaws.com')).split('.')[1];
-            const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-            for (const name of [
-              'sub',
-              'job_workflow_ref',
-              'workflow_ref',
-              'ref',
-              'event_name',
-              'environment',
-            ]) {
-              core.info(`${name}: ${claims[name]}`);
-            }
-      # OIDC only (no keys, token file or role chaining). A denied trust fails the job here.
+          fetch-depth: 0
+          persist-credentials: false
+      # A superseded direct run skips (the newer commit's run deploys); a chained run fails and
+      # asks for a re-plan, so cd-infra never goes green without its frontend. A skip first checks
+      # that a successor run exists, through gh and the job token.
+      - name: Check that no newer frontend commit supersedes this one
+        id: fresh
+        env:
+          CHAINED: ${{ inputs.chained }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$CHAINED" = true ]; then
+            node scripts/cd-freshness.mjs --refuse "$GITHUB_SHA" frontend
+          else
+            node scripts/cd-freshness.mjs "$GITHUB_SHA" frontend
+          fi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.fresh.outputs.superseded == ''
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.fresh.outputs.superseded == ''
+        with:
+          name: frontend-site-${{ github.sha }}
+          path: ${{ runner.temp }}/artifact
+      # One script checks SHA256SUMS against the exact archive it then lists, entry by entry,
+      # before extracting into an empty frontend/dist.
+      - name: Verify and unpack the build
+        if: steps.fresh.outputs.superseded == ''
+        run: |
+          node scripts/artifact-archive.mjs --sha256sums "$RUNNER_TEMP/artifact/SHA256SUMS" "$RUNNER_TEMP/artifact/site.tar" frontend/dist
+      # Credential-free: the live headers policy must enforce a CSP that covers this build.
+      - name: Check that the live CSP covers this build
+        if: steps.fresh.outputs.superseded == ''
+        env:
+          FIRST_PUBLICATION: ${{ inputs.first-publication }}
+        run: |
+          set -euo pipefail
+          curl -sI https://iwamototech.ca/about > "$RUNNER_TEMP/live-headers.txt"
+          if [ "$FIRST_PUBLICATION" = true ]; then
+            covered() { node scripts/csp-coverage.mjs --require-enforcing --first-publication frontend/dist - < "$RUNNER_TEMP/live-headers.txt"; }
+          else
+            covered() { node scripts/csp-coverage.mjs --require-enforcing frontend/dist - < "$RUNNER_TEMP/live-headers.txt"; }
+          fi
+          if ! covered; then
+            echo "::error::The live site can't serve this build: dispatch cd-infra (it chains cd-frontend)."
+            exit 1
+          fi
+      # OIDC only (no keys, token file or role chaining).
       - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        if: steps.fresh.outputs.superseded == ''
         with:
           role-to-assume: arn:aws:iam::${{ secrets.PORTFOLIO_AWS_ACCOUNT }}:role/portfolio-portfolio-gh-frontend
           aws-region: us-east-1
           mask-aws-account-id: true
-      - name: Show the assumed role
-        shell: bash
-        run: aws sts get-caller-identity --query Arn --output text | sed -E 's/[0-9]{12}/<account>/'
+      - name: Deploy the site
+        if: steps.fresh.outputs.superseded == ''
+        env:
+          FIRST_PUBLICATION: ${{ inputs.first-publication }}
+        run: |
+          if [ "$FIRST_PUBLICATION" = true ]; then
+            node scripts/frontend-deploy.mjs --first-publication frontend/dist "$RUNNER_TEMP/live-headers.txt"
+          else
+            node scripts/frontend-deploy.mjs frontend/dist "$RUNNER_TEMP/live-headers.txt"
+          fi

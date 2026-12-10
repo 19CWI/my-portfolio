@@ -330,3 +330,95 @@ test('the CLI declines Report-Only or a non-2xx response with --require-enforcin
     2,
   );
 });
+
+// F-03: a capture can hold several response blocks (an interim 100 Continue, or a proxy's
+// CONNECT reply); only the final response is the page.
+test('status and CSP come from the final response block of the capture', () => {
+  const csp = policy();
+  const stale = policy({ hashes: [] });
+  const continued = `HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Security-Policy: ${csp}\r\n\r\n`;
+  assert.equal(enforcingCspFromHeaders(continued), csp);
+  assert.equal(cspFromHeaders(continued), csp);
+  const proxied = `HTTP/1.1 200 Connection established\r\ncontent-security-policy: ${stale}\r\n\r\nHTTP/2 200\r\ncontent-security-policy: ${csp}\r\n\r\n`;
+  assert.equal(enforcingCspFromHeaders(proxied), csp);
+  assert.equal(cspFromHeaders(proxied), csp);
+  // An earlier 2xx block can't vouch for a final error, nor an earlier CSP for a final block
+  // without one.
+  assert.throws(
+    () =>
+      enforcingCspFromHeaders(
+        `HTTP/1.1 200 Connection established\r\n\r\nHTTP/2 503\r\ncontent-security-policy: ${csp}\r\n`,
+      ),
+    /2xx.*503/,
+  );
+  assert.throws(
+    () =>
+      enforcingCspFromHeaders(
+        `HTTP/1.1 200 Connection established\r\ncontent-security-policy: ${csp}\r\n\r\nHTTP/2 200\r\n\r\n`,
+      ),
+    /no enforcing/,
+  );
+  // The CLI reads the final block too.
+  const dist = dir({ 'index.html': page(), 'static/index-abc.js': '' });
+  const cli = spawnSync(process.execPath, [CLI, dist, '-', '--require-enforcing'], {
+    encoding: 'utf8',
+    input: continued,
+  });
+  assert.equal(cli.status, 0, cli.stderr);
+});
+
+// F-01: the first publication to a new or recovered stack finds no /about page yet. The headers
+// policy also applies to error responses, so a 403 or 404 that carries the enforcing CSP still
+// proves the policy; the publisher then requires an empty bucket.
+test('first publication accepts a 403 or 404 that carries the enforcing CSP', () => {
+  const csp = policy();
+  const first = { firstPublication: true };
+  for (const status of ['HTTP/2 403', 'HTTP/2 404', 'HTTP/1.1 404 Not Found', 'HTTP/2 200']) {
+    assert.equal(
+      enforcingCspFromHeaders(`${status}\ncontent-security-policy: ${csp}\n`, first),
+      csp,
+      status,
+    );
+  }
+  for (const status of [
+    'HTTP/2 500',
+    'HTTP/2 503',
+    'HTTP/1.1 301 Moved Permanently',
+    'HTTP/2 401',
+  ]) {
+    assert.throws(
+      () => enforcingCspFromHeaders(`${status}\ncontent-security-policy: ${csp}\n`, first),
+      /2xx, 403 or 404/,
+      status,
+    );
+  }
+  assert.throws(
+    () =>
+      enforcingCspFromHeaders(`HTTP/2 403\ncontent-security-policy-report-only: ${csp}\n`, first),
+    /report-only/i,
+  );
+  assert.throws(() => enforcingCspFromHeaders('HTTP/2 404\n\n', first), /no enforcing/);
+  // Without the flag, an error response is still declined.
+  assert.throws(
+    () => enforcingCspFromHeaders(`HTTP/2 403\ncontent-security-policy: ${csp}\n`),
+    /2xx/,
+  );
+});
+
+test('the CLI passes --first-publication to the enforcing check only', () => {
+  const dist = dir({ 'index.html': page(), 'static/index-abc.js': '' });
+  const run = (input, flags) =>
+    spawnSync(process.execPath, [CLI, ...flags, dist, '-'], { encoding: 'utf8', input });
+  const forbidden = `HTTP/2 403\ncontent-security-policy: ${policy()}\n`;
+  const first = run(forbidden, ['--require-enforcing', '--first-publication']);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(run(forbidden, ['--require-enforcing']).status, 1);
+  const failed = run(`HTTP/2 500\ncontent-security-policy: ${policy()}\n`, [
+    '--require-enforcing',
+    '--first-publication',
+  ]);
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /2xx, 403 or 404/);
+  // It only means something with --require-enforcing on live headers.
+  assert.equal(run(forbidden, ['--first-publication']).status, 2);
+});

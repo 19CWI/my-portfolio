@@ -7,8 +7,11 @@ import { describe, it } from 'node:test';
 import { treeDigest } from './build-digest.mjs';
 import {
   deployedRoutes,
+  cliOptions,
   deploySite,
   liveCspProblems,
+  PROBE_KEY,
+  PROBE_PATH,
   prerenderedRoutes,
 } from './frontend-deploy.mjs';
 
@@ -47,11 +50,16 @@ var HOME = "/about";
 function handler(event) { return event.request; }`;
 
 /** A stub `aws` that records every call; `failOn` makes the first call matching it throw. */
-function stubAws({ routes = ['/about'], failOn } = {}) {
+function stubAws({ routes = ['/about'], failOn, objects = [] } = {}) {
   const calls = [];
   const aws = (args, options = {}) => {
     calls.push({ args, input: options.input });
     if (failOn && failOn(args)) throw new Error('aws failed: ' + args.slice(0, 2).join(' '));
+    if (args[1] === 'list-objects-v2') {
+      // `--query Contents[].Key` prints null when nothing matches the prefix.
+      const keys = objects.filter((key) => key.startsWith(option(args, '--prefix')));
+      return JSON.stringify(keys.length > 0 ? keys : null) + '\n';
+    }
     if (args[0] === 'cloudformation') {
       return JSON.stringify([
         { OutputKey: 'SiteBucketName', OutputValue: 'b' },
@@ -71,6 +79,9 @@ function stubAws({ routes = ['/about'], failOn } = {}) {
 
 const label = ({ args }) => args.slice(0, 2).join(' ');
 const isRecord = ({ args }) => args[3] === 's3://b/_release/frontend.json';
+const isUpload = ({ args }) => args[0] === 's3' || args[1] === 'create-invalidation';
+const FORBIDDEN = COVERING.replace('HTTP/2 200', 'HTTP/2 403');
+const NOT_FOUND = COVERING.replace('HTTP/2 200', 'HTTP/2 404');
 const option = (args, name) => args[args.indexOf(name) + 1];
 const values = (args, name) => args.flatMap((arg, i) => (args[i - 1] === name ? [arg] : []));
 
@@ -117,6 +128,28 @@ describe('frontend-deploy', () => {
       );
       assert.deepEqual(calls, []);
     }
+  });
+
+  it('reads status and CSP from the final response block of the capture', (t) => {
+    const dist = site(t);
+    const csp = `default-src 'self'; script-src 'self' ${hash('t()')}; connect-src 'self'`;
+    const interim = `HTTP/1.1 100 Continue\r\n\r\n`;
+    assert.deepEqual(liveCspProblems(dist, interim + COVERING), []);
+    const proxy = `HTTP/1.1 200 Connection established\r\ncontent-security-policy: ${csp}\r\n\r\n`;
+    // The final response is an error: an earlier 2xx block can't vouch for it.
+    const failed = proxy + `HTTP/2 503\r\ncontent-security-policy: ${csp}\r\n\r\n`;
+    const { aws, calls } = stubAws();
+    assert.throws(
+      () => deploySite({ distDir: dist, aws, headers: failed, commit: COMMIT }),
+      /2xx.*503/,
+    );
+    assert.deepEqual(calls, []);
+    // The proxy's CSP is not the page's.
+    assert.throws(() => liveCspProblems(dist, proxy + 'HTTP/2 200\r\n\r\n'), /no enforcing/);
+    // A final enforcing 200 after an interim block deploys.
+    const ok = stubAws();
+    deploySite({ distDir: dist, aws: ok.aws, headers: interim + COVERING, commit: COMMIT });
+    assert.ok(ok.calls.some(isRecord));
   });
 
   it('refuses to upload when the live CSP does not cover the build', (t) => {
@@ -364,6 +397,29 @@ describe('frontend-deploy', () => {
     assert.deepEqual(calls, []);
   });
 
+  // F-02: assets/ belongs to assets:sync. The root copy excludes it, so a build file there would
+  // be counted in the digest yet never published; refuse it before AWS access instead.
+  it('refuses a build that writes under assets/', (t) => {
+    for (const path of ['assets/photo.jpg', 'assets/nested/clip.mp4']) {
+      const dist = site(t, { [path]: 'x' });
+      const { aws, calls } = stubAws();
+      assert.throws(
+        () => deploySite({ distDir: dist, aws, headers: COVERING, commit: COMMIT }),
+        /assets\/.*assets:sync/,
+        path,
+      );
+      assert.deepEqual(calls, [], path);
+    }
+    // A name that only starts with "assets" is an ordinary page file.
+    const { aws } = stubAws();
+    deploySite({
+      distDir: site(t, { 'assets.txt': 'x' }),
+      aws,
+      headers: COVERING,
+      commit: COMMIT,
+    });
+  });
+
   it('never follows a link in any recursive upload, and never uploads _release/', (t) => {
     const dist = site(t);
     const { aws, calls } = stubAws();
@@ -395,6 +451,121 @@ describe('frontend-deploy', () => {
     }
   });
 
+  // F-01 and CD-01: a new or recovered stack has no page at the probe path yet, so the live check
+  // sees a 403 or 404 that still carries the enforcing CSP (FORBIDDEN, NOT_FOUND). The flag is
+  // honored only while the probed page (about/index.html) and the release record are both absent.
+
+  it('derives the first-publication sentinel from the probe path', () => {
+    assert.equal(PROBE_PATH, '/about');
+    assert.equal(PROBE_KEY, 'about/index.html');
+  });
+
+  it('publishes a first release behind a 403 or 404 while the probed page is missing', (t) => {
+    const dist = site(t);
+    // Empty, or interrupted after the root page: either way /about still answers 403 or 404.
+    for (const objects of [['assets/photo.jpg'], ['index.html', 'favicon.svg', 'static/old.js']]) {
+      for (const headers of [FORBIDDEN, NOT_FOUND]) {
+        const { aws, calls } = stubAws({ objects });
+        deploySite({ distDir: dist, aws, headers, commit: COMMIT, firstPublication: true });
+        const lists = calls.filter(({ args }) => args[1] === 'list-objects-v2');
+        assert.deepEqual(
+          lists.map(({ args }) => [option(args, '--bucket'), option(args, '--prefix')]).toSorted(),
+          [
+            ['b', '_release/frontend.json'],
+            ['b', 'about/index.html'],
+          ],
+        );
+        for (const { args } of lists) {
+          assert.equal(option(args, '--query'), 'Contents[].Key');
+          assert.equal(option(args, '--output'), 'json');
+        }
+        // The check precedes every upload, and the full sequence still runs.
+        assert.ok(
+          calls.findLastIndex(({ args }) => args[1] === 'list-objects-v2') <
+            calls.findIndex(isUpload),
+        );
+        assert.ok(calls.at(-1) && isRecord(calls.at(-1)));
+      }
+    }
+  });
+
+  it('refuses first publication once the probed page or the record exists', (t) => {
+    const dist = site(t);
+    for (const objects of [
+      ['index.html', 'about/index.html', '_release/frontend.json'],
+      ['about/index.html'],
+      ['_release/frontend.json'],
+    ]) {
+      for (const headers of [FORBIDDEN, COVERING]) {
+        const { aws, calls } = stubAws({ objects });
+        assert.throws(
+          () => deploySite({ distDir: dist, aws, headers, commit: COMMIT, firstPublication: true }),
+          /first-publication.*holds/,
+          objects.join(','),
+        );
+        assert.ok(!calls.some(isUpload), objects.join(','));
+        assert.ok(!calls.some(({ args }) => args[1] === 'get-function'));
+      }
+    }
+    // A key that merely starts with a checked name doesn't count as the page.
+    const { aws } = stubAws({ objects: ['about/index.html.bak', '_release/frontend.json.old'] });
+    deploySite({ distDir: dist, aws, headers: FORBIDDEN, commit: COMMIT, firstPublication: true });
+  });
+
+  it('leaves every interrupted first publication a working retry', (t) => {
+    const dist = site(t);
+    // Interrupted after the root page: /about is still 403, so only the flag can proceed.
+    const rootOnly = ['index.html', 'favicon.svg'];
+    assert.throws(
+      () =>
+        deploySite({
+          distDir: dist,
+          aws: stubAws({ objects: rootOnly }).aws,
+          headers: FORBIDDEN,
+          commit: COMMIT,
+        }),
+      /2xx/,
+    );
+    const retry = stubAws({ objects: rootOnly });
+    deploySite({
+      distDir: dist,
+      aws: retry.aws,
+      headers: FORBIDDEN,
+      commit: COMMIT,
+      firstPublication: true,
+    });
+    assert.ok(retry.calls.some(isRecord));
+    // Interrupted after about/index.html but before the record: /about now answers 200, the flag
+    // refuses, and a normal retry proceeds.
+    const pagesOnly = ['index.html', 'about/index.html', 'favicon.svg'];
+    assert.throws(
+      () =>
+        deploySite({
+          distDir: dist,
+          aws: stubAws({ objects: pagesOnly }).aws,
+          headers: COVERING,
+          commit: COMMIT,
+          firstPublication: true,
+        }),
+      /first-publication/,
+    );
+    const normal = stubAws({ objects: pagesOnly });
+    deploySite({ distDir: dist, aws: normal.aws, headers: COVERING, commit: COMMIT });
+    assert.ok(normal.calls.some(isRecord));
+  });
+
+  it('refuses an error response without first publication, and never lists the bucket', (t) => {
+    const dist = site(t);
+    for (const headers of [FORBIDDEN, NOT_FOUND]) {
+      const { aws, calls } = stubAws();
+      assert.throws(() => deploySite({ distDir: dist, aws, headers, commit: COMMIT }), /2xx/);
+      assert.deepEqual(calls, []);
+    }
+    const { aws, calls } = stubAws({ objects: ['index.html'] });
+    deploySite({ distDir: dist, aws, headers: COVERING, commit: COMMIT });
+    assert.ok(!calls.some(({ args }) => args[1] === 'list-objects-v2'));
+  });
+
   it('refuses a missing or malformed commit before any call', (t) => {
     const dist = site(t);
     for (const commit of [undefined, '', 'abc', 'A'.repeat(40)]) {
@@ -405,6 +576,32 @@ describe('frontend-deploy', () => {
         /commit/,
       );
       assert.deepEqual(calls, []);
+    }
+  });
+});
+
+describe('frontend-deploy CLI', () => {
+  it('takes --first-publication from the workflow input, and nothing else', () => {
+    assert.deepEqual(cliOptions(['dist', 'h.txt']), {
+      distDir: 'dist',
+      headersFile: 'h.txt',
+      stack: 'PortfolioStack',
+      firstPublication: false,
+    });
+    assert.deepEqual(cliOptions(['--first-publication', 'dist', 'h.txt', 'OtherStack']), {
+      distDir: 'dist',
+      headersFile: 'h.txt',
+      stack: 'OtherStack',
+      firstPublication: true,
+    });
+    for (const argv of [
+      [],
+      ['dist'],
+      ['dist', 'h.txt', 'S', 'extra'],
+      ['--first-publication=true', 'dist', 'h.txt'],
+      ['--force', 'dist', 'h.txt'],
+    ]) {
+      assert.equal(cliOptions(argv), undefined, argv.join(' '));
     }
   });
 });

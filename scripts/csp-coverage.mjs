@@ -4,11 +4,12 @@
 //
 //   node scripts/csp-coverage.mjs <dist-dir> <cloud-assembly-dir> [--print]
 //   curl -sI https://example.com/about | node scripts/csp-coverage.mjs <dist-dir> - [--print]
-//     [--require-enforcing]
+//     [--require-enforcing [--first-publication]]
 //
 // Exit 0 when covered, 1 with one line per problem on stderr. --print prints the CSP value.
-// --require-enforcing (headers only) is the deploy gate's rule: the response must be 2xx and carry
-// one enforcing Content-Security-Policy; a Report-Only policy alone is declined.
+// --require-enforcing (headers only) is the deploy gate's rule: the final response must be 2xx and
+// carry one enforcing Content-Security-Policy; a Report-Only policy alone is declined.
+// --first-publication (with --require-enforcing) also accepts a 403 or 404 carrying that policy.
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
@@ -167,10 +168,20 @@ export function cspFromTemplate(template) {
   return values[0];
 }
 
-/** The CSP value from raw response headers (`curl -sI`), either header name. */
+/**
+ * The lines of the final response in a capture. A capture can hold several blocks (an interim
+ * `100 Continue`, a proxy's CONNECT reply), each starting with a status line; only the last is the
+ * page. Text with no status line is one block.
+ */
+function finalResponse(text) {
+  const lines = text.split(/\r?\n/);
+  const starts = lines.flatMap((line, index) => (/^HTTP\/\S+\s+\d{3}\b/.test(line) ? [index] : []));
+  return starts.length === 0 ? lines : lines.slice(starts.at(-1));
+}
+
+/** The CSP value from raw response headers (`curl -sI`), either header name, final block only. */
 export function cspFromHeaders(text) {
-  const values = text
-    .split(/\r?\n/)
+  const values = finalResponse(text)
     .map((line) => /^content-security-policy(?:-report-only)?\s*:(.*)$/i.exec(line))
     .filter(Boolean)
     .map((m) => m[1].trim());
@@ -183,13 +194,23 @@ export function cspFromHeaders(text) {
 /**
  * The enforcing CSP from raw response headers, for the deploy gate: the response must be 2xx and
  * carry exactly one `Content-Security-Policy`. A Report-Only header alone is declined, because it
- * blocks nothing.
+ * blocks nothing. Status and headers come from the final response block.
+ *
+ * `firstPublication` also accepts a 403 or 404: a new or recovered stack has no page yet, and the
+ * headers policy applies to error responses too. The publisher then requires an empty bucket.
  */
-export function enforcingCspFromHeaders(text) {
-  const lines = text.split(/\r?\n/);
+export function enforcingCspFromHeaders(text, { firstPublication = false } = {}) {
+  const lines = finalResponse(text);
   const status = lines.find((line) => line.trim() !== '') ?? '';
-  if (!/^HTTP\/[\d.]+ 2\d\d(?:\s|$)/.test(status)) {
-    throw new Error(`Expected a 2xx response, got "${status.trim()}"`);
+  const accepted = firstPublication
+    ? /^HTTP\/[\d.]+ (?:2\d\d|403|404)(?:\s|$)/
+    : /^HTTP\/[\d.]+ 2\d\d(?:\s|$)/;
+  if (!accepted.test(status)) {
+    throw new Error(
+      firstPublication
+        ? `Expected a 2xx, 403 or 404 response, got "${status.trim()}"`
+        : `Expected a 2xx response, got "${status.trim()}"`,
+    );
   }
   const enforcing = lines
     .map((line) => /^content-security-policy\s*:(.*)$/i.exec(line))
@@ -225,13 +246,18 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   const args = process.argv.slice(2);
   const print = args.includes('--print');
   const requireEnforcing = args.includes('--require-enforcing');
-  const [distDir, source] = args.filter(
-    (arg) => arg !== '--print' && arg !== '--require-enforcing',
-  );
-  if (!distDir || !source || (requireEnforcing && source !== '-')) {
+  const firstPublication = args.includes('--first-publication');
+  const flags = ['--print', '--require-enforcing', '--first-publication'];
+  const [distDir, source] = args.filter((arg) => !flags.includes(arg));
+  if (
+    !distDir ||
+    !source ||
+    (requireEnforcing && source !== '-') ||
+    (firstPublication && !requireEnforcing)
+  ) {
     console.error(
       'Usage: node scripts/csp-coverage.mjs <dist-dir> <cloud-assembly-dir> [--print]\n' +
-        '       node scripts/csp-coverage.mjs <dist-dir> - [--print] [--require-enforcing]',
+        '       node scripts/csp-coverage.mjs <dist-dir> - [--print] [--require-enforcing [--first-publication]]',
     );
     process.exit(2);
   }
@@ -239,7 +265,9 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   if (source === '-') {
     const headers = readFileSync(0, 'utf8');
     try {
-      csp = requireEnforcing ? enforcingCspFromHeaders(headers) : cspFromHeaders(headers);
+      csp = requireEnforcing
+        ? enforcingCspFromHeaders(headers, { firstPublication })
+        : cspFromHeaders(headers);
     } catch (error) {
       console.error(error.message);
       process.exit(1);

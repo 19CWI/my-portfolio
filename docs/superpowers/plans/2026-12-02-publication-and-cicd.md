@@ -256,6 +256,23 @@ Dispositions:
 - **G3 handoff (checklist out of date). Amended:** G3 Step 3 now lists the control paths and the
   strict preflight. I4 adds `cd-infra`'s own workflow and helpers to `COMPONENT_PATHS.infra`.
 
+**Third review of the preparation branch (2026-12-09,
+[report](../../security-audits/PORTFOLIO_FRONTEND_CD_PREP_DIFFERENTIAL_REVIEW_2026-12-09_C0A5352.md),
+`441fccb..c0a5352`):** it repeats F-01 to F-04 (dispositions above; F-01 to F-03 are implemented on
+the G3 branch) and adds two findings, both amended on the G3 branch:
+
+- **R-01 (medium), recovery that replaces the bucket or distribution leaves the toolkit bound to the
+  old IDs. Amended (`bef3256`).** The exact-resource scope stays. The README's recovery step first
+  re-points the toolkit (`SiteBucketName`, `DistributionId`), reads both role policies back, and
+  compares the Route 53 alias target with the new distribution's domain, then dispatches with
+  `first-publication`. The bootstrap README's replacement section says the same.
+- **R-02 (low), a direct deploy can skip with no successor run. Amended (`90f8e02`).** Freshness uses
+  per-commit history, while GitHub triggers a push on its net diff, so a push that changes and
+  restores a file can supersede a queued run without starting one. A superseded direct run now
+  skips only if a `cd-<component>` run exists for the superseding commit or a later one on `main`
+  (`gh api …/actions/workflows/…/runs`, any status); otherwise, or if `gh` fails, it fails with the
+  dispatch command. The deploy job gains `actions: read` for that query, and only that job.
+
 ## History findings (read-only scan, 2026-12-02; rerun at A1)
 
 Values are deliberately not reproduced. The commands in A1 print locations only.
@@ -1637,6 +1654,23 @@ removals from Step 4, plus `Modify SiteSiteBucket7CA177D5` (its `Tags` lose the 
 `InvokeDeploymentProvider`/`DeploymentLayers` in the execution policy until this release is
 executed. Task G4 removes them.
 
+**G1 release result (2026-12-09):** run `48394469326`, commit `d51d173` (PR #40).
+
+- **Change set:** 15 rows. The seven `Remove`s and `Modify SiteSiteBucket7CA177D5` (`Tags`,
+  `DirectModification`, `Static`, `Never`) and `CDKMetadata` (`Analytics`). **Six more are
+  re-reads, expected on any release that modifies the site bucket:** `SiteSiteBucketPolicy…`
+  (`PolicyDocument`, cause `SiteSiteBucket7CA177D5.Arn`), `SiteDistribution…` (`DistributionConfig`,
+  cause `….RegionalDomainName`) and the four `Alias…` records (`AliasTarget`, cause
+  `SiteDistribution390DED28.DomainName`), all `ResourceAttribute`, `Dynamic`, `Never`. Those six
+  resources were byte-identical between the live and new templates; the bucket differed only by
+  the two tags. The JSON is saved privately for I4's fixture.
+- **Freeze and verify:** only `FreezeAssets=true`, `Modify StagingBucketPolicy`. `release:verify`:
+  "Verified 2 frozen objects … and 1 change-set asset references" (the site archives and CLI layers
+  are no longer stack assets), exit 0.
+- **Executed:** `app_wait=0`. Every page and the PDF return `200` with the enforcing CSP; the bucket
+  still holds 38 objects; its tags are only `project` plus CloudFormation's own. Publication
+  reopened.
+
 ### Task G2: deploy script with route and CSP guards
 
 **Files:**
@@ -1754,8 +1788,18 @@ set, so the update fails instead of silently dropping grants. `gh-frontend`'s li
 `static/*` delete and `gh-infra-plan`'s `_release/*` read use it, still with `aws:ResourceAccount`;
 the `assets/*` Deny stays on `SiteBucketPattern`, unconditioned. Compact template 44,813 → 45,133
 bytes; resolved inline policies `gh-frontend` 1,232 → 1,292, `gh-infra-plan` 936 → 956. **Every
-toolkit update from now on passes `SiteBucketName`.** The live update and read-back below are still
-pending.
+toolkit update from now on passes `SiteBucketName`.**
+
+**Live (2026-12-09):** toolkit update with only `SiteBucketName` added
+(`portfoliostack-sitesitebucket7ca177d5-mrikeo4huxej`, from `describe-stack-resources`). Change set:
+`Modify GitHubFrontendRole` and `GitHubInfraPlanRole` (`Policies`; `ParameterReference` on
+`SiteBucketName` and the template edit; `Never`), plus two re-reads: `PrepareRole`
+(`AssumeRolePolicyDocument`, cause `GitHubInfraPlanRole.Arn`, because the infra-plan role may
+assume it) and `FilePublishingRole` (cause `PrepareRole.Arn`), both `ResourceAttribute`, `Dynamic`,
+`Never`, with templates identical to the F3 render. **Any change to `gh-infra-plan` shows those two
+re-reads.** `toolkit_wait=0`. Read-back with `aws iam get-role-policy`: every site Allow in both
+roles names only that bucket and keeps `aws:ResourceAccount`; `gh-frontend`'s unconditioned
+`assets/*` Deny covers the pattern and the exact bucket. G3's toolkit prerequisite is met.
 
 **Review 2026-12-09 (G preparation branch), additions to G3:**
 
@@ -1799,7 +1843,7 @@ merges.
   table-driven over `cd-frontend`, then `cd-backend`, `cd-infra` and `terraform` as they appear;
   extend `the analytics token reaches production builds only`)
 
-- [ ] **Step 1: Failing test** for each CD file:
+- [x] **Step 1: Failing test** for each CD file:
   - Triggers are exactly `push` (branches `[main]`, `paths:` listed per file), `workflow_dispatch`
     and, for `cd-frontend`/`cd-backend`, `workflow_call`. No `pull_request*`.
   - Top-level `permissions: contents: read`.
@@ -1833,8 +1877,8 @@ merges.
     env line `VITE_CF_ANALYTICS_TOKEN: ${{ vars.VITE_CF_ANALYTICS_TOKEN }}`, next to
     `VITE_SITE_URL: ${{ vars.VITE_SITE_URL }}`. It appears in no other CD file except through
     `release-build.yml` (Part I). The existing `deploy.yml` assertion moves with Part I.
-- [ ] **Step 2:** `pnpm test:tools` should fail.
-- [ ] **Step 3: Write the workflow.**
+- [x] **Step 2:** `pnpm test:tools` should fail.
+- [x] **Step 3: Write the workflow.**
   - Paths: `COMPONENT_PATHS.frontend` exactly (directories with `/**`, files as-is), so they include
     `CONTROL_PATHS.frontend`.
   - `build`: install, then `pnpm turbo run build --filter=@portfolio/frontend...` with
@@ -1850,15 +1894,74 @@ merges.
     `actions/download-artifact` SHAs with `gh api repos/<action>/git/ref/tags/<tag>`. Dereference
     annotated tags through `gh api repos/<action>/git/tags/<sha>`. Check the inputs against the
     action README at that tag (Context7 `/aws-actions/configure-aws-credentials`).
-- [ ] **Step 4:** `pnpm test:tools` should pass and `actionlint` should be silent.
-- [ ] **Step 5:** Run the full gate and commit `feat(cd): deploy the frontend from main through prod`.
+- [x] **Step 4:** `pnpm test:tools` should pass and `actionlint` should be silent.
+- [x] **Step 5:** Run the full gate and commit `feat(cd): deploy the frontend from main through prod`.
+
+**Implemented (2026-12-09, branch `feat/frontend-cd`):** F-03 (`f30265a`), F-01 (`3854a9b`), F-02
+(`13d60ff`), the archive check `scripts/artifact-archive.mjs` (`9ed85df`, also a control path), the
+workflow (`0098643`) and the README (`9847b52`), then R-02 (`90f8e02`), R-01 (`bef3256`) and the
+G3 review's CD-01 to CD-03 (`f464090`, `a90f1ed`, `9aecb47`). Action pins:
+`configure-aws-credentials` v6.3.2, `upload-artifact` v7.0.2, `download-artifact` v8.0.2.
+actionlint 1.7.12 is silent except `unexpected key "queue"`, which predates GitHub's `queue: max`.
+Deviations: `workflow_call` requires the `PORTFOLIO_AWS_ACCOUNT` secret (cd-infra passes it);
+`first-publication` keeps the populated-site check even when `/about` returns 200.
+
+**Differential review of the G3 branch (2026-12-09,
+[report](../../security-audits/PORTFOLIO_FRONTEND_CD_DIFFERENTIAL_REVIEW_2026-12-09_D3D1475.md),
+`d51d173..d3d1475`):** two medium findings and one low, all amended:
+
+- **CD-01 (medium), an interrupted first publication blocked both retries. Amended (`f464090`).** The
+  guard keyed on the root `index.html` while the preflight probes `/about`. First publication is now
+  allowed iff `about/index.html` (`PROBE_KEY`, derived from `PROBE_PATH`) and
+  `_release/frontend.json` are both absent: while the probed page is missing `/about` errors and only
+  first publication proceeds; once it exists `/about` returns 200 and the normal mode proceeds. The
+  reviewer's pending marker would need new `_release/` permissions and another toolkit update; F-04's
+  pending state stays with I1b.
+- **CD-02 (medium), a merge could credit the wrong run as successor. Amended (`a90f1ed`).**
+  Detection and successor candidates follow `main`'s first-parent line (merge commits, where push
+  runs live), the current `GITHUB_RUN_ID` never counts, and a skip reports the matched run's ID and
+  SHA. Tested with a real divergent merge.
+- **CD-03 (low), the checksum wasn't bound to the extracted file. Amended (`9aecb47`).**
+  `artifact-archive.mjs --sha256sums` requires one manifest line naming the archive and hashes the
+  exact file it lists and extracts; the separate `sha256sum -c` is gone.
+
+**Follow-up review (2026-12-09,
+[report](../../security-audits/PORTFOLIO_FRONTEND_CD_FOLLOW_UP_2026-12-09_5C72ECC.md),
+`d3d1475..5c72ecc`):** all three verified, no new merge blocker, 259 tool tests passed. Its rollout
+observations:
+
+- **Cached error after an interrupted first publication. Runbook amended.** Once
+  `about/index.html` exists, CloudFront can still serve the earlier probe's cached error, so both
+  modes refuse until it expires. Both fail closed, so no code change. The README now says to wait
+  for `/about` to return 2xx with the enforcing header before the normal run.
+- **Release-record evidence. Added to the verification below.**
+- **F-04 stays open for I1b.** No change.
+
+**Deviation (owner's direction, 2026-12-09): every job that reads a value is tied to an
+environment.** The owner created `prod-build` (only `main`, no reviewer, branch policy only) and
+copied in the build inputs: the variables `VITE_SITE_URL`, `VITE_CF_ANALYTICS_TOKEN`,
+`HOSTED_ZONE_ID`, `PORTFOLIO_RELEASE_AGE_RECIPIENT` and the secret `PORTFOLIO_AWS_ACCOUNT`. The
+`cd-frontend.yml` build job and the `deploy.yml` build job now declare
+`environment: { name: prod-build, deployment: false }`. They still have no `id-token` and no AWS
+access. Putting them in `prod` would have meant a second approval per run and would have exposed
+deploy values to `pnpm install` and the build. `deployment: false` (Actions, March 2026) keeps the
+values and protection rules without a deployment record, and it needs no custom protection rule.
+`prod` keeps `PORTFOLIO_AWS_ACCOUNT` for the deploy job. `ci.yml` reads nothing and stays without an
+environment, because a `main` policy would block pull-request CI. The tests assert the
+`prod-build` block on every CD build job and on the release build. After both builds pass on
+`prod-build`, the owner deletes the repository-level copies. Part H's `cd-backend` build inherits
+the same assertion. H and I add their values to the environment of the job that reads them, never
+to the repository.
 
 **Verification (operator):** After merging, `gh workflow run cd-frontend.yml --ref main`, approve
 `prod`, then `gh run watch <id> --exit-status`. `curl -sI https://iwamototech.ca/about/` should show
 `cache-control: public, max-age=0, must-revalidate`, and a hashed `/static/` file should show
 `immutable`. `curl -sI https://iwamototech.ca/about | node.exe scripts/csp-coverage.mjs frontend/dist -`
 on the deployed commit's build exits 0. `AWS_PROFILE=admin pnpm assets:sync --dry-run` should show
-no changes, proving media was untouched.
+no changes, proving media was untouched. The deploy step log reports completion after the
+`_release/frontend.json` upload; read the record back
+(`aws s3 cp s3://<site bucket>/_release/frontend.json - --profile admin`) and confirm its commit and
+digest match the run.
 
 ### Task G4: drop the BucketDeployment permissions
 

@@ -26,6 +26,10 @@ jobs:
   build:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    # Its inputs live in prod-build (main only, no reviewer); deployment: false records no deployment.
+    environment:
+      name: prod-build
+      deployment: false
     env:
       PRODUCTION_AWS_ACCOUNT: ${{ secrets.PORTFOLIO_AWS_ACCOUNT }}
       VALIDATION_AWS_ACCOUNT: ${{ secrets.PORTFOLIO_VALIDATION_AWS_ACCOUNT }}

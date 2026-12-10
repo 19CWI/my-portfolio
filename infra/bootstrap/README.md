@@ -148,7 +148,10 @@ Review any change set that adds, removes, or replaces a CloudFront distribution,
 control, origin request policy, or ACM certificate. If provisioning needs access beyond the
 current physical ID, complete a reviewed toolkit update with `AllowWildcardIds=true` and `*`
 for the affected ID before preparing the application change set. After the release, use the
-new physical ID and return `AllowWildcardIds` to `false` through a reviewed toolkit update.
+new physical ID and return `AllowWildcardIds` to `false` through a reviewed toolkit update. A
+replaced site bucket or distribution also needs `SiteBucketName` or `DistributionId` updated before
+frontend CD can publish
+([after creating or recovering the stack](../../README.md#frontend-cd)).
 
 ## GitHub deployment roles
 

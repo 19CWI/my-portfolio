@@ -146,11 +146,12 @@ width and height). The site-wide social card is
 ## AWS releases
 
 Production runs as `PortfolioStack` in `us-east-1`, deployed through the custom `PortfolioToolkit`
-bootstrap stack ([operator setup](infra/bootstrap/README.md)). GitHub never holds AWS credentials.
-It builds a fingerprinted release from `main`, with Lambda and site directories already zipped, so
-the fingerprint covers the exact archives AWS receives. On your workstation, the **prepare** role publishes
+bootstrap stack ([operator setup](infra/bootstrap/README.md)). GitHub holds no long-lived AWS
+credentials. It builds a fingerprinted release from `main`, with the Lambda code already zipped, so
+the fingerprint covers the exact archive AWS receives. On your workstation, the **prepare** role publishes
 its assets and creates a CloudFormation change set. A separate **execute** role reviews and applies
-that change set. Pull requests targeting `main` run CI.
+that change set. The stack doesn't upload the site: [frontend CD](#frontend-cd) publishes it from
+`main` through short-lived OIDC credentials. Pull requests targeting `main` run CI.
 
 ### One-time workstation setup
 
@@ -210,14 +211,24 @@ that change set. Pull requests targeting `main` run CI.
    | `PORTFOLIO_VALIDATION`                                    | `false` (`true` targets the validation stack)                                                                             |
    | `MESSAGES_BUCKET`                                         | Leave empty, or `pnpm dev` sends real email using `OWNER_EMAIL`                                                           |
 
-`PORTFOLIO_AWS_ACCOUNT` is the one repository secret (`gh secret list`): GitHub masks secrets in
-logs, not variables, and the account ID is never shown publicly. Set
-`PORTFOLIO_VALIDATION_AWS_ACCOUNT` as a secret too, only for validation releases. The repository
-variables `HOSTED_ZONE_ID`, `VITE_SITE_URL`, `VITE_CF_ANALYTICS_TOKEN` and
-`PORTFOLIO_RELEASE_AGE_RECIPIENT` (the owner's age public key) must be set (`gh variable list`).
-`PORTFOLIO_BOOTSTRAP_QUALIFIER` is optional and defaults to `portfolio`.
+Every workflow job that reads a value is tied to an environment, and both environments accept only
+`main`. `PORTFOLIO_AWS_ACCOUNT` is the one secret in each environment.
+The build jobs (the release build and frontend CD's build) use `prod-build`, which has no
+reviewer. Frontend CD's deploy uses `prod`, which requires one. The repository level holds none.
+
+- **`prod-build`:** the secret `PORTFOLIO_AWS_ACCOUNT` (GitHub masks secrets in logs, not
+  variables, and the account ID is never shown publicly) and the variables `HOSTED_ZONE_ID`,
+  `VITE_SITE_URL`, `VITE_CF_ANALYTICS_TOKEN` and `PORTFOLIO_RELEASE_AGE_RECIPIENT` (the owner's
+  age public key). Check with `gh secret list --env prod-build` and
+  `gh variable list --env prod-build`. For validation releases, also set the secret
+  `PORTFOLIO_VALIDATION_AWS_ACCOUNT` there. `PORTFOLIO_BOOTSTRAP_QUALIFIER` is optional and
+  defaults to `portfolio`.
+- **`prod`:** the secret `PORTFOLIO_AWS_ACCOUNT`, for the deploy role's ARN.
 
 ### Releasing
+
+A release changes the stack: the CDN, its headers and CSP, the viewer function's routes and the
+contact service. It doesn't upload the site; [frontend CD](#frontend-cd) does.
 
 Pages request the AVIF/WebP variants that `pnpm assets:sync` generates, so run `pnpm assets:sync`
 (from a checkout that has the variant-generating script) before releasing a frontend that uses
@@ -261,7 +272,7 @@ missing or changed, which also completes a sync that stopped part-way.
    that ARN as `change_set_arn`. Exit code 2 means the change set would remove or replace an SES
    identity: stop and review.
 
-3. **Freeze, verify, review and execute.** The Lambda and site assets are referenced by key
+3. **Freeze, verify, review and execute.** The Lambda asset is referenced by key
    without a version, so without the freeze the reviewed change set doesn't fix the bytes that get
    deployed ([freeze procedure](infra/bootstrap/README.md#prepare-freeze-and-execute)). After all
    preparation, the toolkit administrator sets `FreezeAssets=true`. Then verify the frozen release.
@@ -315,6 +326,116 @@ missing or changed, which also completes a sync that stopped part-way.
    ```
 
    [Media publishing](assets/README.md)
+
+### Frontend CD
+
+[`cd-frontend`](.github/workflows/cd-frontend.yml) publishes the site to the site bucket.
+
+- **Triggers.** It runs on a push to `main` that touches the frontend's build inputs or its deploy
+  controls (the paths in `COMPONENT_PATHS.frontend`, `scripts/cd-freshness.mjs`). It also runs on a
+  manual dispatch from `main`, and when `cd-infra` calls it after an infra release.
+- **Approval.** The `build` job has no AWS access. The `deploy` job waits for approval of the `prod`
+  environment, which accepts only `main`, then assumes `gh-frontend` through OIDC.
+- **Order of checks.** The deploy skips when a newer frontend commit on `main` supersedes it; that
+  commit's own run deploys. It skips only if a `cd-frontend` run exists for that commit or a later
+  one; otherwise it fails and says to dispatch one. That covers a push that changes a file and then
+  restores it, which starts no run. A chained run fails instead and asks for a re-plan. Before
+  assuming the
+  role, it checks:
+  - the artifact's checksum;
+  - every archive entry;
+  - that the live `/about` response is 2xx and carries an enforcing CSP covering this build.
+
+  Then it uploads in this order:
+  1. hashed bundles;
+  2. pages;
+  3. an invalidation;
+  4. pruning of old bundles, within `static/` only;
+  5. last, the release record `_release/frontend.json`.
+
+  It never writes or deletes `assets/` (that belongs to `pnpm assets:sync`).
+
+- **Known coupling.** Some changes need an infra release first, because the stack carries the route
+  table and the CSP: a new prerendered route, a changed inline script, or a beacon change. For those
+  the run fails before uploading, with "dispatch cd-infra (it chains cd-frontend)". Until `cd-infra`
+  exists, run the [release](#releasing) from the workstation, then re-run the failed `cd-frontend`
+  run.
+
+Two steps stay with the operator:
+
+- **Retiring a route.** The pipeline never prunes the bucket root. After the release without the
+  route is live, delete that route's `index.html` with the admin profile and invalidate both URLs.
+  Then check that neither still returns the retired page:
+
+  ```sh
+  route=old-route   # no leading or trailing slash
+  out() { aws cloudformation describe-stacks --stack-name PortfolioStack --profile admin --output text \
+    --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue"; }
+  aws s3 rm "s3://$(out SiteBucketName)/$route/index.html" --profile admin
+  id=$(aws cloudfront create-invalidation --distribution-id "$(out DistributionId)" --profile admin \
+    --paths "/$route" "/$route/index.html" --query Invalidation.Id --output text)
+  aws cloudfront wait invalidation-completed --distribution-id "$(out DistributionId)" --id "$id" --profile admin
+  curl -s "https://iwamototech.ca/$route" | grep -o '<title>[^<]*'              # not the retired page's title
+  curl -s "https://iwamototech.ca/$route/index.html" | grep -o '<title>[^<]*'
+  ```
+
+- **After creating or recovering the stack.** The bucket is empty and `/about` returns 403 or 404,
+  so a normal run stops at the 2xx check.
+
+  If the recovery replaced the site bucket or the distribution, the pipeline roles still name the old
+  ones. Do these three steps before dispatching.
+
+  1. **Re-point the toolkit.** Run the [toolkit update](infra/bootstrap/README.md#update-the-toolkit)
+     with the new physical names as overrides. Drop whichever of the two didn't change. Then review
+     and execute the change set as that section describes.
+
+     ```sh
+     out() { aws cloudformation describe-stacks --stack-name PortfolioStack --profile admin --output text \
+       --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue"; }
+     aws cloudformation deploy --stack-name PortfolioToolkit --template-file "$TMPDIR/toolkit.json" \
+       --capabilities CAPABILITY_NAMED_IAM --no-execute-changeset --profile admin --region us-east-1 \
+       --parameter-overrides SiteBucketName="$(out SiteBucketName)" DistributionId="$(out DistributionId)"
+     ```
+
+  2. **Read both role policies back.** Both must name only the new bucket, and `gh-frontend` only
+     the new distribution:
+
+     ```sh
+     for role in gh-frontend gh-infra-plan; do
+       name=$(aws iam list-role-policies --role-name "portfolio-portfolio-$role" --profile admin --query 'PolicyNames[0]' --output text)
+       aws iam get-role-policy --role-name "portfolio-portfolio-$role" --policy-name "$name" --profile admin \
+         --query PolicyDocument --output json | sed -E 's/[0-9]{12}/<account>/g'
+     done
+     ```
+
+     The loop runs `aws iam get-role-policy --role-name portfolio-portfolio-gh-frontend` and
+     `aws iam get-role-policy --role-name portfolio-portfolio-gh-infra-plan`.
+
+  3. **Confirm the name reaches the new distribution.** The site's Route 53 alias record is what
+     `iwamototech.ca` resolves through, so its target must equal the new distribution's domain.
+     Response headers such as `via` only show that some CloudFront distribution answered, not which
+     one.
+
+     ```sh
+     aws cloudfront get-distribution --id "$(out DistributionId)" --profile admin \
+       --query Distribution.DomainName --output text
+     aws route53 list-resource-record-sets --hosted-zone-id "$HOSTED_ZONE_ID" --profile admin --output text \
+       --query "ResourceRecordSets[?Name=='iwamototech.ca.' && Type=='A'].AliasTarget.DNSName"   # same, plus a trailing dot
+     ```
+
+  Then dispatch the first publication:
+
+  ```sh
+  gh workflow run cd-frontend.yml --ref main -f first-publication=true
+  ```
+
+  It still requires the enforcing CSP on that error response. It refuses once the bucket holds
+  `about/index.html` (the probed page) or `_release/frontend.json`, so it can't bypass the 2xx check
+  on a live site. If a run stops part-way before uploading `about/index.html`, retry the same way.
+  Once it exists, a normal run (without the flag) finishes the job, but CloudFront may keep serving
+  the cached error from the earlier probe for a short while, and both modes refuse until it expires.
+  Wait until `curl -sI https://iwamototech.ca/about` returns 2xx with the enforcing
+  `content-security-policy` header, then dispatch the normal run.
 
 ### Toolkit changes and troubleshooting
 
@@ -435,7 +556,7 @@ default without a destination prefix; the first release confirms it, plan step B
 
 - **Analytics:** Cloudflare Web Analytics, set up for `iwamototech.ca` without the Cloudflare proxy
   (the dashboard's Web Analytics page). Production builds embed the beacon tag from the
-  `VITE_CF_ANALYTICS_TOKEN` repository variable; the token is public. It counts the apex and `www`,
+  `VITE_CF_ANALYTICS_TOKEN` variable in `prod-build`; the token is public. It counts the apex and `www`,
   not `*.cloudfront.net` or local previews. There's no `integrity` attribute because Cloudflare
   doesn't version-pin the beacon script: the CSP pins its origin instead. Cloudflare's docs say it
   "does not collect or use your visitors' personal data" and are silent on cookies, storage and IP
