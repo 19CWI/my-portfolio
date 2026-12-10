@@ -2151,7 +2151,7 @@ Function.Arn`, `DependsOn` the alias).
   - _Contact origin_ documents the stages, the alias-grant read-back (`get-policy --qualifier
 live`), the probe and the rollback.
   - Releasing step 4 reads the origin from the distribution and, from `alias-with-fallback` on,
-    compares `live`'s `CodeSha256` with `$LATEST`'s.
+    compares `live` with `$LATEST`: `CodeSha256` and H2's configuration fields, by name only.
   - The Releasing intro is stage-aware.
 - **Rollout order:**
   1. The toolkit update (`Modify CloudFormationExecutionRole` only).
@@ -2176,6 +2176,12 @@ live`), the probe and the rollback.
   - Pre-cutover, H3's `update-function-code` changes the served `$LATEST` before its smoke test.
     That's how a release behaves today, and H4's precondition requires one H3 run that promoted
     `live`.
+  - **Follow-up review**
+    ([report](../../security-audits/PORTFOLIO_CONTACT_LIVE_ALIAS_FOLLOW_UP_2026-12-09_76D545D.md),
+    `2f5f655..76d545d`): it confirmed both findings resolved for H1. It asked that H4's
+    preflight compare configuration as well as code, because matching `CodeSha256` can leave
+    `live` on stale settings after a configuration-only release. Amended: step 4 and H4's
+    precondition compare `CodeSha256` plus H2's configuration fields, and print field names only.
   - The review's alarm observation stays open: an origin 403 isn't a function metric, so the
     Lambda alarms miss it. H4's probe covers the cutover window.
 
@@ -2287,8 +2293,10 @@ email shows only that the code H3 uploaded works. The smoke test is what checks 
 **Precondition (H1-02):**
 
 - H3 has verified, including the reuse re-run.
-- One `cd-backend.yml` run has promoted `live` to the released build. Releasing step 4's two
-  `CodeSha256` values match.
+- One `cd-backend.yml` run has promoted `live` to the released build and configuration.
+  Releasing step 4's comparison prints `live (version <n>) matches $LATEST`. It covers
+  `CodeSha256` and H2's configuration fields, so a configuration-only release counts too
+  (follow-up review).
 
 - [ ] **Step 1:** Before the PR, run _Contact origin_'s alias-grant read-back. Expect two
       statements for `cloudfront.amazonaws.com`, each ending in the stack's `DistributionId`.

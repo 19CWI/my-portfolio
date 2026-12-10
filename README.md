@@ -318,15 +318,22 @@ missing or changed, which also completes a sync that stopped part-way.
    curl -s -o /dev/null -w '%{http_code}\n' -X POST "https://$origin/api/contact" -d '{}'   # 403: origin is IAM-only
    ```
 
-   From the `alias-with-fallback` stage on, check which build `live` serves. After a release that
-   changed contact code, the two hashes differ until backend CD promotes the build. A fix, including
-   a security fix, isn't live until they match.
+   From the `alias-with-fallback` stage on, check that `live` serves what was released, both code
+   and configuration. After a release that changed either, they differ until backend CD promotes
+   the result. A fix, including a security fix, isn't live until they match. The comparison uses
+   the fields backend CD checks before promoting. It prints field names only, never values: the
+   environment holds the email addresses.
 
    ```sh
-   aws lambda get-function-configuration --function-name "$fn" --qualifier live --profile admin \
-     --query '[Version,CodeSha256]' --output text   # the version and build live serves
-   aws lambda get-function-configuration --function-name "$fn" --profile admin \
-     --query CodeSha256 --output text               # the released build ($LATEST)
+   cfg() { aws lambda get-function-configuration --function-name "$fn" --profile admin --output json "$@"; }
+   node.exe -e '
+     const [live, latest] = process.argv.slice(1).map((json) => JSON.parse(json));
+     const fields = ["CodeSha256", "Environment", "MemorySize", "Timeout", "Role", "Runtime", "Handler",
+       "Architectures", "Layers", "LoggingConfig", "Description", "EphemeralStorage"];
+     const differ = fields.filter((f) => JSON.stringify(live[f]) !== JSON.stringify(latest[f]));
+     console.log(differ.length ? "live (version " + live.Version + ") differs in: " + differ.join(", ")
+       : "live (version " + live.Version + ") matches $LATEST");
+   ' "$(cfg --qualifier live)" "$(cfg)"
    ```
 
    Then send one message from the live contact form, or with `curl` including the body's SHA-256 in
@@ -494,7 +501,8 @@ after the distribution had switched to it.
 **Before moving to `alias-with-fallback`:**
 
 1. **Backend CD has promoted `live`.** Backend CD must be in place and have promoted `live` to
-   the released build. Step 4 of Releasing shows the two hashes, and they must match.
+   the released code and configuration. Step 4 of Releasing's comparison must print
+   `live (version <n>) matches $LATEST`.
 2. **The alias holds both CloudFront grants for this distribution.** Check:
 
    ```sh
