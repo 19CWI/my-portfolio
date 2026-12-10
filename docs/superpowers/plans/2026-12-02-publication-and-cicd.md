@@ -2450,10 +2450,18 @@ Runs **before H3** (H2-01): backend CD can't write safely while CloudFront calls
   the H1 release published version 1. If it doesn't match, stop: the cutover would change served
   code.
 
-- [ ] **Step 1:** Before the PR, run _Contact origin_'s alias-grant read-back. Expect two
+- [x] **Step 1:** Before the PR, run _Contact origin_'s alias-grant read-back. Expect two
       statements for `cloudfront.amazonaws.com`, each ending in the stack's `DistributionId`.
-- [ ] **Step 2:** A one-line PR sets `portfolio.contactOrigin` to `alias-with-fallback`, and the
+- [x] **Step 2:** A one-line PR sets `portfolio.contactOrigin` to `alias-with-fallback`, and the
       `cdk.json` test expects it. Commit `feat(infra): cut the contact origin over to the live alias`.
+
+**Preconditions verified (2026-12-10, after H2 merged):** the comparison printed
+`live (version 1) matches $LATEST`. The alias read-back showed `lambda:InvokeFunctionUrl` and
+`lambda:InvokeFunction` for `cloudfront.amazonaws.com`, both on `E27OCT3LYYRD8V`. H2's merge also
+started a `cd-frontend` run, because `scripts/cd-freshness.mjs` is one of its deploy controls.
+That's expected: it redeploys the same build and moves the frontend release record forward.
+Approve it outside the H4 release window.
+
 - [ ] **Step 3 (operator release):** the change set must have exactly these rows:
   - `Modify SiteDistribution390DED28`, `Replacement: False`. The only template change is
     `Origins[1].DomainName`.
