@@ -1925,12 +1925,27 @@ Deviations: `workflow_call` requires the `PORTFOLIO_AWS_ACCOUNT` secret (cd-infr
   `artifact-archive.mjs --sha256sums` requires one manifest line naming the archive and hashes the
   exact file it lists and extracts; the separate `sha256sum -c` is gone.
 
+**Follow-up review (2026-12-09,
+[report](../../security-audits/PORTFOLIO_FRONTEND_CD_FOLLOW_UP_2026-12-09_5C72ECC.md),
+`d3d1475..5c72ecc`):** all three verified, no new merge blocker, 259 tool tests passed. Its rollout
+observations:
+
+- **Cached error after an interrupted first publication. Runbook amended.** Once
+  `about/index.html` exists, CloudFront can still serve the earlier probe's cached error, so both
+  modes refuse until it expires. Both fail closed, so no code change. The README now says to wait
+  for `/about` to return 2xx with the enforcing header before the normal run.
+- **Release-record evidence. Added to the verification below.**
+- **F-04 stays open for I1b.** No change.
+
 **Verification (operator):** After merging, `gh workflow run cd-frontend.yml --ref main`, approve
 `prod`, then `gh run watch <id> --exit-status`. `curl -sI https://iwamototech.ca/about/` should show
 `cache-control: public, max-age=0, must-revalidate`, and a hashed `/static/` file should show
 `immutable`. `curl -sI https://iwamototech.ca/about | node.exe scripts/csp-coverage.mjs frontend/dist -`
 on the deployed commit's build exits 0. `AWS_PROFILE=admin pnpm assets:sync --dry-run` should show
-no changes, proving media was untouched.
+no changes, proving media was untouched. The deploy step log reports completion after the
+`_release/frontend.json` upload; read the record back
+(`aws s3 cp s3://<site bucket>/_release/frontend.json - --profile admin`) and confirm its commit and
+digest match the run.
 
 ### Task G4: drop the BucketDeployment permissions
 

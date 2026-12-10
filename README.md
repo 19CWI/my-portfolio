@@ -424,8 +424,11 @@ Two steps stay with the operator:
 
   It still requires the enforcing CSP on that error response. It refuses once the bucket holds
   `about/index.html` (the probed page) or `_release/frontend.json`, so it can't bypass the 2xx check
-  on a live site. If a run stops part-way, retry the same way. Once `about/index.html` exists,
-  `/about` returns 200 and a normal run (without the flag) finishes the job.
+  on a live site. If a run stops part-way before uploading `about/index.html`, retry the same way.
+  Once it exists, a normal run (without the flag) finishes the job, but CloudFront may keep serving
+  the cached error from the earlier probe for a short while, and both modes refuse until it expires.
+  Wait until `curl -sI https://iwamototech.ca/about` returns 2xx with the enforcing
+  `content-security-policy` header, then dispatch the normal run.
 
 ### Toolkit changes and troubleshooting
 
