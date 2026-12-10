@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createRelease } from './release-assembly.mjs';
-import { verifyFrozenRelease } from './verify-release-assets.mjs';
+import { allowedParameterChanges, verifyFrozenRelease } from './verify-release-assets.mjs';
 
 const identity = { repository: 'example/portfolio', commit: 'a'.repeat(40), run: '123' };
 const target = {
@@ -35,6 +35,11 @@ function fixture(t, { resources } = {}) {
     writeFileSync(join(source, name), value);
   };
   const template = {
+    Parameters: {
+      OwnerEmail: { Type: 'String', NoEcho: true },
+      CreateOwnerSesIdentity: { Type: 'String', AllowedValues: ['true', 'false'] },
+      BootstrapVersion: { Type: 'AWS::SSM::Parameter::Value<String>' },
+    },
     Resources: resources ?? {
       Fn: {
         Type: 'AWS::Lambda::Function',
@@ -126,6 +131,8 @@ function fixture(t, { resources } = {}) {
   const aws = {
     bucketPolicy: () => ({ Statement: [freeze] }),
     changeSetTemplate: () => structuredClone(released),
+    changeSet: () => ({ StackName: target.stack, Parameters: parameters(), Changes: [] }),
+    liveParameters: () => parameters(),
     download: (objectKey, path) => {
       if (!objects.has(objectKey)) throw new Error('NoSuchKey');
       writeFileSync(path, objects.get(objectKey));
@@ -134,13 +141,133 @@ function fixture(t, { resources } = {}) {
   return { directory, expected: { ...target, digest }, aws, objects, freeze, keys, released };
 }
 
-const run = ({ directory, expected, aws }) =>
-  verifyFrozenRelease({ directory, target: expected, aws });
+/** The shape DescribeChangeSet and DescribeStacks return: NoEcho values read back as ****. */
+function parameters(overrides = {}) {
+  const values = {
+    OwnerEmail: '****',
+    CreateOwnerSesIdentity: 'false',
+    BootstrapVersion: '/cdk-bootstrap/portfolio/version',
+    ...overrides,
+  };
+  return Object.entries(values)
+    .filter(([, value]) => value !== undefined)
+    .map(([ParameterKey, ParameterValue]) => ({ ParameterKey, ParameterValue }));
+}
+
+const run = ({ directory, expected, aws, allowed }) =>
+  verifyFrozenRelease({ directory, target: expected, aws, allowed });
 
 test('accepts a frozen release whose change set and objects match the assembly', (t) => {
   const release = fixture(t);
   // Three template references (code, layer, site); the template object itself is a fourth asset.
-  assert.deepEqual(run(release), { bucket, references: 3, objects: 4 });
+  assert.deepEqual(run(release), {
+    bucket,
+    references: 3,
+    objects: 4,
+    parameters: [
+      'OwnerEmail unchanged (hidden)',
+      'CreateOwnerSesIdentity unchanged',
+      'BootstrapVersion unchanged',
+    ],
+  });
+});
+
+test('rejects a matching template and frozen assets with one unexpected parameter change', (t) => {
+  const release = fixture(t);
+  const flagFlipped = {
+    ...release.aws,
+    changeSet: () => ({
+      StackName: target.stack,
+      Parameters: parameters({ CreateOwnerSesIdentity: 'true' }),
+      Changes: [],
+    }),
+  };
+  assert.throws(
+    () => run({ ...release, aws: flagFlipped }),
+    /Unexpected parameter changes: CreateOwnerSesIdentity changed/,
+  );
+  // A reviewed operator release that names the change passes and reports it.
+  const result = run({ ...release, aws: flagFlipped, allowed: ['CreateOwnerSesIdentity'] });
+  assert.ok(result.parameters.includes('CreateOwnerSesIdentity changed'));
+});
+
+test('detects a hidden email change from its parameter-driven resource change, without values', (t) => {
+  const release = fixture(t);
+  const emailChanged = {
+    ...release.aws,
+    changeSet: () => ({
+      StackName: target.stack,
+      Parameters: parameters(),
+      Changes: [
+        {
+          Type: 'Resource',
+          ResourceChange: {
+            Action: 'Modify',
+            ResourceType: 'AWS::Lambda::Function',
+            LogicalResourceId: 'Fn',
+            Details: [
+              {
+                Target: { Attribute: 'Properties', Name: 'Environment' },
+                Evaluation: 'Static',
+                ChangeSource: 'ParameterReference',
+                CausingEntity: 'OwnerEmail',
+              },
+            ],
+          },
+        },
+      ],
+    }),
+  };
+  assert.throws(
+    () => run({ ...release, aws: emailChanged }),
+    (error) => {
+      assert.match(error.message, /Unexpected parameter changes: OwnerEmail changed/);
+      assert.doesNotMatch(error.message, /@|\*\*\*\*/);
+      return true;
+    },
+  );
+});
+
+test('rejects parameters that do not match the reviewed template, and a change set for another stack', (t) => {
+  const release = fixture(t);
+  const withParameters = (Parameters, StackName = target.stack) => ({
+    ...release.aws,
+    changeSet: () => ({ StackName, Parameters, Changes: [] }),
+  });
+  assert.throws(
+    () => run({ ...release, aws: withParameters(parameters({ OwnerEmail: undefined })) }),
+    /missing OwnerEmail/,
+  );
+  assert.throws(
+    () => run({ ...release, aws: withParameters(parameters({ Extra: 'x' })) }),
+    /undeclared Extra/,
+  );
+  assert.throws(
+    () => run({ ...release, aws: withParameters(parameters(), 'OtherStack') }),
+    /not for PortfolioStack/,
+  );
+  // A parameter the live stack lacks is an addition, which must be named like any other change.
+  const newParameter = {
+    ...release.aws,
+    liveParameters: () => parameters({ OwnerEmail: undefined }),
+  };
+  assert.throws(() => run({ ...release, aws: newParameter }), /OwnerEmail added/);
+});
+
+test('allows parameter changes only from an operator session', () => {
+  assert.deepEqual(
+    allowedParameterChanges({ PORTFOLIO_PARAMETER_CHANGES: 'OwnerEmail, CreateOwnerSesIdentity' }),
+    ['OwnerEmail', 'CreateOwnerSesIdentity'],
+  );
+  assert.deepEqual(allowedParameterChanges({ GITHUB_ACTIONS: 'true' }), []);
+  assert.throws(
+    () =>
+      allowedParameterChanges({
+        GITHUB_ACTIONS: 'true',
+        PORTFOLIO_PARAMETER_CHANGES: 'OwnerEmail',
+      }),
+    /operator releases only/,
+  );
 });
 
 test('rejects a freeze deny that does not cover every principal on the release bucket objects', (t) => {

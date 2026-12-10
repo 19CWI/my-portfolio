@@ -288,6 +288,14 @@ missing or changed, which also completes a sync that stopped part-way.
    AWS_PROFILE=admin pnpm release:verify "$release_dir" "$commit" "$run_id" "$assembly_sha256" "$change_set_arn"
    ```
 
+   Verify also compares the change set's parameters with the live stack's, by name only, and
+   prints one `Parameter <key> <status>` line each. Every one should read `unchanged`, or
+   `unchanged (hidden)` for the two `NoEcho` emails. `DescribeChangeSet` returns those as `****`,
+   so verify detects an email change from the change set itself instead: any `ParameterReference`
+   detail names the parameter that changed. Any change fails verification. To change a parameter
+   on purpose, review the change, then name it for this one command, for example
+   `PORTFOLIO_PARAMETER_CHANGES=CreateSenderSesIdentity`. The pipeline can never allow one.
+
    ```sh
    export AWS_PROFILE=portfolio-execute AWS_REGION=us-east-1
    aws cloudformation describe-change-set --change-set-name "$change_set_arn" --output table \

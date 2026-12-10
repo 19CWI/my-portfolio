@@ -102,12 +102,85 @@ export function checkFreeze(policy, bucket) {
   }
 }
 
+const HIDDEN = '****';
+const parameterValues = (parameters) =>
+  new Map((parameters ?? []).map((p) => [p.ParameterKey, p.ParameterValue]));
+
+/**
+ * Compares the change set's parameters with the live stack's, by name only. DescribeChangeSet
+ * doesn't report UsePreviousValue, and NoEcho values read back as ****. Visible values (the SES
+ * flags, BootstrapVersion's SSM name) are compared directly. A hidden value can't be compared, so a
+ * change to it is detected from the change set itself: any detail with ChangeSource
+ * ParameterReference names the parameter that changed (both emails always reach the function's
+ * environment and its SES conditions, so changing either always produces one). An explicit value
+ * equal to the live one produces no such detail. Every change must be named in `allowed`, or this
+ * throws. Returns one `<key> <status>` line per parameter.
+ */
+export function checkParameters({ changeSet, live, template, allowed = [] }) {
+  const proposed = parameterValues(changeSet.Parameters);
+  const current = parameterValues(live);
+  const declared = Object.keys(template.Parameters ?? {});
+  const missing = declared.filter((key) => !proposed.has(key));
+  const undeclared = [...proposed.keys()].filter((key) => !declared.includes(key));
+  if (missing.length || undeclared.length) {
+    throw new Error(
+      'The change-set parameters do not match the reviewed template: ' +
+        [...missing.map((k) => 'missing ' + k), ...undeclared.map((k) => 'undeclared ' + k)].join(
+          ', ',
+        ),
+    );
+  }
+  const referenced = new Set(
+    (changeSet.Changes ?? [])
+      .flatMap(({ ResourceChange }) => ResourceChange?.Details ?? [])
+      .filter((detail) => detail.ChangeSource === 'ParameterReference')
+      .map((detail) => detail.CausingEntity),
+  );
+  const status = new Map();
+  for (const key of declared) {
+    const next = proposed.get(key);
+    if (!current.has(key)) status.set(key, 'added');
+    else if (referenced.has(key)) status.set(key, 'changed');
+    else if (next === HIDDEN || current.get(key) === HIDDEN) status.set(key, 'unchanged (hidden)');
+    else status.set(key, next === current.get(key) ? 'unchanged' : 'changed');
+  }
+  for (const key of current.keys()) if (!status.has(key)) status.set(key, 'removed');
+  for (const key of referenced) if (!status.has(key)) status.set(key, 'changed');
+  const unexpected = [...status]
+    .filter(([key, state]) => !state.startsWith('unchanged') && !allowed.includes(key))
+    .map(([key, state]) => key + ' ' + state);
+  if (unexpected.length) {
+    throw new Error(
+      'Unexpected parameter changes: ' +
+        unexpected.join(', ') +
+        '. A parameter change goes only through a reviewed operator release that names it in PORTFOLIO_PARAMETER_CHANGES.',
+    );
+  }
+  return [...status].map(([key, state]) => key + ' ' + state);
+}
+
+/**
+ * The parameter names an operator release may change, from PORTFOLIO_PARAMETER_CHANGES
+ * (comma-separated). GitHub Actions may never allow one.
+ */
+export function allowedParameterChanges(env) {
+  const names = (env.PORTFOLIO_PARAMETER_CHANGES ?? '')
+    .split(',')
+    .map((name) => name.trim())
+    .filter(Boolean);
+  if (names.length && env.GITHUB_ACTIONS === 'true') {
+    throw new Error('PORTFOLIO_PARAMETER_CHANGES is for operator releases only.');
+  }
+  return names;
+}
+
 /**
  * Verifies a prepared release after the asset freeze: the freeze denies writes to the release
- * bucket, the change set deploys the reviewed template, every asset it reads is in the reviewed
- * manifest, and every manifest object in S3 matches the reviewed assembly. Throws on any failure.
+ * bucket, the change set targets the release stack, deploys the reviewed template and keeps every
+ * parameter not explicitly allowed to change, every asset it reads is in the reviewed manifest,
+ * and every manifest object in S3 matches the reviewed assembly. Throws on any failure.
  */
-export function verifyFrozenRelease({ directory, target, aws }) {
+export function verifyFrozenRelease({ directory, target, aws, allowed = [] }) {
   const { path: assembly } = verifyRelease(directory, target);
   const bucket = 'cdk-' + target.qualifier + '-assets-' + target.account + '-' + target.region;
   checkFreeze(aws.bucketPolicy(bucket), bucket);
@@ -118,6 +191,16 @@ export function verifyFrozenRelease({ directory, target, aws }) {
   if (!isDeepStrictEqual(aws.changeSetTemplate(), reviewed)) {
     throw new Error('The change-set template differs from the reviewed assembly template.');
   }
+  const changeSet = aws.changeSet();
+  if (changeSet.StackName !== target.stack) {
+    throw new Error('The change set is not for ' + target.stack + '.');
+  }
+  const parameters = checkParameters({
+    changeSet,
+    live: aws.liveParameters(),
+    template: reviewed,
+    allowed,
+  });
   const assets = releaseAssets(assembly, bucket);
   const references = assetReferences(reviewed, bucket);
   if (!references.length) throw new Error('The change-set template has no asset references.');
@@ -147,7 +230,7 @@ export function verifyFrozenRelease({ directory, target, aws }) {
       rmSync(work, { recursive: true, force: true });
     }
   }
-  return { bucket, references: references.length, objects: assets.size };
+  return { bucket, references: references.length, objects: assets.size, parameters };
 }
 
 function awsCli(target, changeSetArn) {
@@ -174,6 +257,30 @@ function awsCli(target, changeSetArn) {
       );
       return typeof TemplateBody === 'string' ? JSON.parse(TemplateBody) : TemplateBody;
     },
+    changeSet: () =>
+      JSON.parse(
+        aws([
+          'cloudformation',
+          'describe-change-set',
+          '--stack-name',
+          target.stack,
+          '--change-set-name',
+          changeSetArn,
+          '--query',
+          '{StackName:StackName,Parameters:Parameters,Changes:Changes}',
+        ]),
+      ),
+    liveParameters: () =>
+      JSON.parse(
+        aws([
+          'cloudformation',
+          'describe-stacks',
+          '--stack-name',
+          target.stack,
+          '--query',
+          'Stacks[0].Parameters',
+        ]),
+      ),
     download: (key, path, bucket) =>
       aws(['s3api', 'get-object', '--bucket', bucket, '--key', key, path]),
   };
@@ -200,7 +307,13 @@ function main(directory, commit, run, digest, changeSetArn) {
       'Usage: pnpm release:verify <release-directory> <commit> <run-id> <assembly-sha256> <change-set-arn>',
     );
   }
-  const result = verifyFrozenRelease({ directory, target, aws: awsCli(target, changeSetArn) });
+  const result = verifyFrozenRelease({
+    directory,
+    target,
+    aws: awsCli(target, changeSetArn),
+    allowed: allowedParameterChanges(process.env),
+  });
+  for (const line of result.parameters) console.log('Parameter ' + line);
   console.log(
     'Verified ' +
       result.objects +

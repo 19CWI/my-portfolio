@@ -2672,9 +2672,28 @@ template, ARNs and values elided)
     clean on the 11-row contact-code fixture. It makes no AWS call.
 - [x] **Steps 2–4:** Fail, implement, pass. Tests are in `scripts/prepare-release.test.mjs` (27).
 - [ ] **Step 5:** Commit `feat(release): guard change sets and allow prepare from the infra pipeline`.
-- [ ] **Step 6 (M-01):** the parameter check in `release:verify` and README step 3, after the
-      no-change change-set probe confirms how `DescribeChangeSet` reports `UsePreviousValue` and
-      `NoEcho` values.
+- [x] **Step 6 (M-01):** the parameter check in `release:verify` and README step 3.
+
+**M-01 probe 2026-12-10 (production stack, never executed, deleted):** a change set with the
+previous template and every parameter `UsePreviousValue=true` failed with "didn't contain
+changes". Its `DescribeChangeSet` output:
+
+- `UsePreviousValue` is absent from every parameter, so "the pipeline used previous values" can't be
+  read back. The check compares results instead.
+- `CreateOwnerSesIdentity` and `CreateSenderSesIdentity` return their plain values (`false`), so they
+  are compared directly with `describe-stacks`.
+- `OwnerEmail` and `SenderEmail` return `****`. Both always reach the function's environment and
+  its SES conditions, so a changed email always produces a `ParameterReference` detail naming it.
+  H4's operator prepare passed both emails explicitly and produced none, so an explicit value equal
+  to the live one isn't reported as a change.
+- `BootstrapVersion` returns its SSM name, compared directly.
+
+`checkParameters` (in `verify-release-assets.mjs`) requires the change set's keys to equal the
+reviewed template's, and each to be unchanged against the live stack. A changed visible value, a
+`ParameterReference` detail, or an added or removed key counts as a change, and every change must
+be named in `PORTFOLIO_PARAMETER_CHANGES`. Only an operator can set it: `release:verify` refuses
+it under GitHub Actions. Verify also requires the change set's `StackName` to equal the target
+stack. It prints names and statuses only.
 
 **Deviations recorded 2026-12-10:**
 
