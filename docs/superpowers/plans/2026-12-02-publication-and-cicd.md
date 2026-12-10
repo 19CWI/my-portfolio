@@ -2625,10 +2625,14 @@ template, ARNs and values elided)
 
 - `guardChangeSet(changeSet): { tripped: boolean, reasons: string[], reevaluated: string[] }`
   (Decision 5):
-  - A row is **re-evaluated only** when it's `Modify`, `Replacement` isn't `True`, and every
-    `Details[]` entry has `ChangeSource: ResourceAttribute` and `Evaluation: Dynamic` (no `Static`
-    detail). Such rows go to `reevaluated` and never trip, whatever their type, including
-    `AWS::Lambda::Permission` and `Replacement: Conditional`.
+  - A row is **re-evaluated only** (amended by the I1-02 review and follow-up below) when it's
+    `Modify`, `Replacement` isn't `True`, and every `Details[]` entry is `Evaluation: Dynamic` and
+    names a value that is proven fixed: a `ResourceAttribute` `<source>.<attribute>` or a
+    `ResourceReference` `<source>` (its Ref), where the source's type (from its row, or the reviewed
+    template when it has none) lists that attribute or Ref as fixed, and the source keeps its
+    physical identity (no row but present in the template, `Replacement: False`, or itself proven).
+    Such rows go to `reevaluated` and never trip, including `AWS::Lambda::Permission` and
+    `Replacement: Conditional`. Any other dynamic row is judged by the rules below.
   - Every other row trips on: any `Remove`; `Replacement` `True` or `Conditional`; `ResourceType`
     starting `AWS::IAM::`, or equal to `AWS::Lambda::Permission`, `AWS::S3::BucketPolicy` or
     `AWS::SNS::TopicPolicy`; any `AWS::SES::EmailIdentity` change.
@@ -2731,6 +2735,28 @@ stack. It prints names and statuses only.
 - **I1-05 (low), lifecycle rows and flags. Fixed.** Add, Remove and replacement rows set the flags
   as well as `Static` modifies. `lambda-changed` is scoped to the contact function, which backend
   CD promotes, so G1's handler removal doesn't set it.
+
+**Follow-up 2026-12-10 (`docs/security-audits/PORTFOLIO_INFRA_GUARD_FOLLOW_UP_2026-12-10_BE7363C.md`):**
+
+- **I1-02, attribute stability by type. Fixed.** `STABLE_VALUES` lists, per resource type, whether
+  its Ref and which `Fn::GetAtt` attributes stay fixed while the resource isn't replaced:
+  `AWS::Lambda::Function` (Ref, `Arn`), `AWS::Lambda::Url` (`FunctionArn`, `FunctionUrl`),
+  `AWS::Lambda::Alias` (Ref, `AliasArn`), `AWS::CloudFront::Distribution` (Ref, `DomainName`,
+  `Id`). No custom resource type is listed. The source's type comes from its row, or from the
+  reviewed template when it has none, and the two must agree. A source with no row must exist in
+  the template, so without the template (the offline CLI without its optional template argument)
+  such a source isn't proven. A `ResourceAttribute` detail must name `<source>.<attribute>` and a
+  `ResourceReference` detail a bare `<source>`. Every hop of a chain needs the same evidence.
+  Prepare reads the reviewed template from the verified assembly and passes it to the guard. The
+  four fixtures keep their verdicts, because every source in them has its own row.
+- **I1-03, inactive references and detail-less rows. Fixed.** A witness must use the parameter
+  directly: a value that is exactly `{ "Ref": <name> }`, reached from `Properties` through plain
+  keys and array indexes, with no intrinsic function on the path (`Fn::If`, `Fn::Sub`,
+  `Fn::Join` and the rest don't count). A Modify row counts as a witness only when it has details.
+  Verify names the witness path. On today's template both emails are witnessed by the function
+  role's SES policy conditions (`ses:Recipients`, `ses:FromAddress`). The before/after behavior
+  (that a changed email puts a `ParameterReference` on that resource) is confirmed by the
+  changed-value probe recorded below.
 
 **Deviations recorded 2026-12-10:**
 

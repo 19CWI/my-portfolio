@@ -175,7 +175,7 @@ test('accepts a frozen release whose change set and objects match the assembly',
     references: 3,
     objects: 4,
     parameters: [
-      'OwnerEmail unchanged (hidden, shown by Alarm)',
+      'OwnerEmail unchanged (hidden, shown by Alarm.Properties.Endpoint)',
       'CreateOwnerSesIdentity unchanged',
       'BootstrapVersion unchanged',
     ],
@@ -417,9 +417,11 @@ test('treats a hidden value as unverified when no existing resource would show i
       }),
     /OwnerEmail unverified/,
   );
-  // A Modify row lists its changed properties, so it still witnesses the value.
-  const modified = run({ ...release, aws: withRows([['Modify', 'Alarm']]) });
-  assert.ok(modified.parameters.includes('OwnerEmail unchanged (hidden, shown by Alarm)'));
+  // A Modify row without details shows nothing either.
+  assert.throws(
+    () => run({ ...release, aws: withRows([['Modify', 'Alarm']]) }),
+    /OwnerEmail unverified/,
+  );
   // An operator release that names the parameter may proceed without a witness.
   const named = run({ ...release, aws: withRows([['Add', 'Alarm']]), allowed: ['OwnerEmail'] });
   assert.ok(named.parameters.includes('OwnerEmail unverified (hidden)'));
@@ -447,7 +449,9 @@ test('does not count a conditional resource as a witness for a hidden value', ()
     });
   assert.throws(check, /OwnerEmail unverified/);
   delete template.Resources.Identity.Condition;
-  assert.deepEqual(check(), ['OwnerEmail unchanged (hidden, shown by Identity)']);
+  assert.deepEqual(check(), [
+    'OwnerEmail unchanged (hidden, shown by Identity.Properties.EmailIdentity)',
+  ]);
 });
 
 test('rebuilds the pipeline change-set reference into the release account ARN', () => {
@@ -462,4 +466,69 @@ test('rebuilds the pipeline change-set reference into the release account ARN', 
   for (const bad of [undefined, '', 'name-only', 'a/b', ref + '/extra']) {
     assert.throws(() => resolveChangeSet(target, bad), /<name>\/<uuid>/);
   }
+});
+
+const unrelatedDetail = {
+  Target: { Attribute: 'Properties', Name: 'FilterPolicy' },
+  Evaluation: 'Static',
+  ChangeSource: 'DirectModification',
+};
+
+/** checkParameters for one hidden OwnerEmail against a template and change rows. */
+function checkHidden(resources, rows = []) {
+  const only = { CreateOwnerSesIdentity: undefined, BootstrapVersion: undefined };
+  return checkParameters({
+    changeSet: { Parameters: parameters(only), Changes: rows },
+    live: parameters(only),
+    template: {
+      Parameters: { OwnerEmail: { Type: 'String', NoEcho: true } },
+      Resources: resources,
+    },
+  });
+}
+
+const subscription = (Properties) => ({ Sub: { Type: 'AWS::SNS::Subscription', Properties } });
+
+test('counts only a direct Ref at a plain property path as a witness', () => {
+  assert.deepEqual(checkHidden(subscription({ Endpoint: { Ref: 'OwnerEmail' } })), [
+    'OwnerEmail unchanged (hidden, shown by Sub.Properties.Endpoint)',
+  ]);
+  assert.deepEqual(
+    checkHidden(
+      subscription({ Policy: { Statement: [{ Condition: { To: { Ref: 'OwnerEmail' } } }] } }),
+    ),
+    ['OwnerEmail unchanged (hidden, shown by Sub.Properties.Policy.Statement[0].Condition.To)'],
+  );
+  for (const indirect of [
+    // Only one Fn::If branch is evaluated, so a Ref in either branch may not apply.
+    { Endpoint: { 'Fn::If': ['Manage', { Ref: 'OwnerEmail' }, 'none@example.invalid'] } },
+    // A variable map can supply the placeholder without the parameter.
+    { Endpoint: { 'Fn::Sub': ['${OwnerEmail}', { OwnerEmail: 'fixed@example.invalid' }] } },
+    { Endpoint: { 'Fn::Sub': '${OwnerEmail}' } },
+    { Endpoint: { 'Fn::Join': ['', [{ Ref: 'OwnerEmail' }]] } },
+    // A Ref object with extra keys isn't a plain Ref.
+    { Endpoint: { Ref: 'OwnerEmail', Other: 1 } },
+  ]) {
+    assert.throws(
+      () => checkHidden(subscription(indirect)),
+      /OwnerEmail unverified/,
+      JSON.stringify(indirect),
+    );
+  }
+});
+
+const modify = (Details) => [
+  { Type: 'Resource', ResourceChange: { Action: 'Modify', LogicalResourceId: 'Sub', Details } },
+];
+
+test('needs details on a Modify witness: missing details are not evidence', () => {
+  const resources = {
+    Sub: { Type: 'AWS::SNS::Subscription', Properties: { Endpoint: { Ref: 'OwnerEmail' } } },
+  };
+  for (const Details of [undefined, []]) {
+    assert.throws(() => checkHidden(resources, modify(Details)), /OwnerEmail unverified/);
+  }
+  assert.deepEqual(checkHidden(resources, modify([unrelatedDetail])), [
+    'OwnerEmail unchanged (hidden, shown by Sub.Properties.Endpoint)',
+  ]);
 });

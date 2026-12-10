@@ -106,29 +106,50 @@ const HIDDEN = '****';
 const parameterValues = (parameters) =>
   new Map((parameters ?? []).map((p) => [p.ParameterKey, p.ParameterValue]));
 
-/** Whether a template value uses the parameter: a Ref, or a ${name} in an Fn::Sub string. */
-function usesParameter(value, name) {
-  if (Array.isArray(value)) return value.some((item) => usesParameter(item, name));
-  if (!value || typeof value !== 'object') return false;
-  if (value.Ref === name) return true;
-  const sub = value['Fn::Sub'];
-  const text = Array.isArray(sub) ? sub[0] : sub;
-  if (typeof text === 'string' && text.includes('${' + name + '}')) return true;
-  return Object.values(value).some((item) => usesParameter(item, name));
+/**
+ * The property path of a direct use of the parameter: a value that is exactly `{ "Ref": name }`,
+ * reached from Properties through plain keys and array indexes only. A path through any intrinsic
+ * function (`Fn::If`, whose other branch may be the one evaluated; `Fn::Sub`, whose variable map
+ * can supply the value; `Fn::Join` and the rest) doesn't count, so the resolved property always
+ * equals the parameter's value.
+ */
+function directUse(value, name, path = 'Properties') {
+  if (Array.isArray(value)) {
+    for (const [index, item] of value.entries()) {
+      const found = directUse(item, name, path + '[' + index + ']');
+      if (found) return found;
+    }
+    return undefined;
+  }
+  if (!value || typeof value !== 'object') return undefined;
+  const keys = Object.keys(value);
+  if (keys.length === 1 && keys[0] === 'Ref') return value.Ref === name ? path : undefined;
+  for (const key of keys) {
+    if (key.startsWith('Fn::') || key === 'Ref') continue;
+    const found = directUse(value[key], name, path + '.' + key);
+    if (found) return found;
+  }
+  return undefined;
 }
 
 /**
- * A resource that would show a change to the hidden parameter: it uses the parameter in its
- * properties, is created unconditionally, and already exists (no row, or a Modify row, whose
- * details list every changed property). An Add or Remove row carries no details, so it shows
- * nothing.
+ * A resource that would show a change to the hidden parameter: it uses the parameter directly
+ * (directUse), is created unconditionally, and already exists with nothing hiding its details:
+ * either it has no row (then a changed value would have given it one), or it has a Modify row with
+ * details (which list every changed property, so a changed value would appear as a
+ * ParameterReference). An Add or Remove row, or a Modify row without details, shows nothing.
+ * Returns `<logical ID>.<property path>`.
  */
 function hiddenWitness({ template, rows, name }) {
-  return Object.entries(template.Resources ?? {}).find(([id, resource]) => {
-    if (resource.Condition !== undefined || !usesParameter(resource.Properties, name)) return false;
+  for (const [id, resource] of Object.entries(template.Resources ?? {})) {
+    if (resource.Condition !== undefined) continue;
+    const path = directUse(resource.Properties, name);
+    if (!path) continue;
     const row = rows.get(id);
-    return !row || row.Action === 'Modify';
-  })?.[0];
+    const details = Array.isArray(row?.Details) ? row.Details : [];
+    if (!row || (row.Action === 'Modify' && details.length > 0)) return id + '.' + path;
+  }
+  return undefined;
 }
 
 /**

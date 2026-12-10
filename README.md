@@ -290,9 +290,10 @@ missing or changed, which also completes a sync that stopped part-way.
 
    Verify also compares the change set's parameters with the live stack's, by name only, and
    prints one `Parameter <key> <status>` line each. Every one should read `unchanged`, or
-   `unchanged (hidden, shown by <resource>)` for the two `NoEcho` emails. `DescribeChangeSet`
-   returns those as `****`, so verify needs evidence instead: an existing, unconditional resource
-   that uses the email stays in place, so a changed email would have modified it with a
+   `unchanged (hidden, shown by <resource>.<property path>)` for the two `NoEcho` emails.
+   `DescribeChangeSet` returns those as `****`, so verify needs evidence instead: an existing,
+   unconditional resource uses the email directly at that path (a plain `Ref`, not inside `Fn::If`
+   or `Fn::Sub`) and stays in place, so a changed email would have modified it with a
    `ParameterReference` detail, and there is none. Without such a resource the email is
    `unverified`. A change, an `unverified` email, or an added or removed parameter fails
    verification. To change a parameter on purpose, review the change, then name it for this one

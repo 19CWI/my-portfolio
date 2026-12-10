@@ -56,6 +56,16 @@ const permission = (cause) =>
     detailList: [reevaluation(cause)],
   });
 
+const byRef = (source) =>
+  row({
+    type: 'AWS::Lambda::Permission',
+    id: 'Grant',
+    replacement: 'Conditional',
+    detailList: [
+      { Evaluation: 'Dynamic', ChangeSource: 'ResourceReference', CausingEntity: source },
+    ],
+  });
+
 describe('guardChangeSet', () => {
   for (const [name, spec] of [
     ['a removal', { action: 'Remove', type: 'AWS::S3::Bucket' }],
@@ -96,19 +106,63 @@ describe('guardChangeSet', () => {
     );
   });
 
-  it('passes a dynamic permission row whose source keeps its identity', () => {
-    for (const source of [
-      // The function is updated in place: its ARN is unchanged.
-      [row({ type: 'AWS::Lambda::Function', id: 'Fn' })],
-      // The function has no row at all: unchanged.
-      [],
+  const functionTemplate = { Resources: { Fn: { Type: 'AWS::Lambda::Function' } } };
+  it('passes a dynamic permission row whose source keeps its identity, by type', () => {
+    // The function is updated in place: its ARN is unchanged.
+    const inPlace = guardChangeSet(
+      changeSet(row({ type: 'AWS::Lambda::Function', id: 'Fn' }), permission('Fn.Arn')),
+    );
+    assert.equal(inPlace.tripped, false);
+    assert.deepEqual(inPlace.reevaluated, ['Modify AWS::Lambda::Permission Grant']);
+    // The function has no row: unchanged, with its type from the reviewed template.
+    assert.equal(
+      guardChangeSet(changeSet(permission('Fn.Arn')), { template: functionTemplate }).tripped,
+      false,
+    );
+    // A ResourceReference (Ref) to a function is its unchanged name.
+    assert.equal(
+      guardChangeSet(changeSet(byRef('Fn')), { template: functionTemplate }).tripped,
+      false,
+    );
+  });
+
+  it('needs the source type: no row and no template, or a template that disagrees, trips', () => {
+    assert.equal(guardChangeSet(changeSet(permission('Fn.Arn'))).tripped, true);
+    assert.equal(
+      guardChangeSet(changeSet(permission('Fn.Arn')), { template: { Resources: {} } }).tripped,
+      true,
+    );
+    assert.equal(
+      guardChangeSet(
+        changeSet(row({ type: 'AWS::Lambda::Function', id: 'Fn' }), permission('Fn.Arn')),
+        {
+          template: { Resources: { Fn: { Type: 'Custom::Thing' } } },
+        },
+      ).tripped,
+      true,
+    );
+  });
+
+  it('trips a stable-sounding attribute on a type that does not fix it', () => {
+    for (const [type, cause] of [
+      // A custom resource can return a different Id on update with the same physical ID.
+      ['Custom::Provider', 'Src.Id'],
+      ['AWS::CloudFormation::CustomResource', 'Src.Arn'],
+      // Lambda::Url has no documented Ref here; Function has no DomainName.
+      ['AWS::Lambda::Url', 'Src'],
+      ['AWS::Lambda::Function', 'Src.DomainName'],
     ]) {
-      const result = guardChangeSet(changeSet(...source, permission('Fn.Arn')));
-      assert.equal(result.tripped, false);
-      assert.deepEqual(result.reevaluated, ['Modify AWS::Lambda::Permission Grant']);
+      const source = row({ type, id: 'Src' });
+      const grant = cause.includes('.') ? permission(cause) : byRef(cause);
+      assert.equal(guardChangeSet(changeSet(source, grant)).tripped, true, type + ' ' + cause);
     }
-    // A Ref (bare logical ID) to an in-place resource is its unchanged physical ID.
-    assert.equal(guardChangeSet(changeSet(permission('Fn'))).tripped, false);
+  });
+
+  it('pairs the change source with the cause: a Ref needs ResourceReference, an attribute ResourceAttribute', () => {
+    const source = row({ type: 'AWS::Lambda::Function', id: 'Fn' });
+    // An attribute-shaped cause reported as a reference, and a bare cause reported as an attribute.
+    assert.equal(guardChangeSet(changeSet(source, byRef('Fn.Arn'))).tripped, true);
+    assert.equal(guardChangeSet(changeSet(source, permission('Fn'))).tripped, true);
   });
 
   it('trips an unresolved dynamic permission row: a replaced source, an unstable attribute or an unknown cause', () => {

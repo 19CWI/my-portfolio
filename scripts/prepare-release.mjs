@@ -79,28 +79,62 @@ const details = (change) => (Array.isArray(change.Details) ? change.Details : []
 const hasStatic = (change) => details(change).some((detail) => detail.Evaluation === 'Static');
 
 /**
- * Attributes fixed for the life of a physical resource: an in-place update never changes them.
- * A bare logical ID as the causing entity is its Ref (the physical ID), which is also fixed.
+ * Per resource type, what stays fixed while the resource keeps its physical identity (no
+ * replacement): whether its Ref does, and which documented Fn::GetAtt attributes do. Only types
+ * whose values are known not to change on an in-place update are listed. Custom resources never
+ * are: a provider can return different data on update with the same physical ID.
  */
-const STABLE_ATTRIBUTES = ['Arn', 'DomainName', 'FunctionArn', 'FunctionUrl', 'Id'];
+const STABLE_VALUES = {
+  'AWS::Lambda::Function': { ref: true, attributes: ['Arn'] },
+  'AWS::Lambda::Url': { ref: false, attributes: ['FunctionArn', 'FunctionUrl'] },
+  'AWS::Lambda::Alias': { ref: true, attributes: ['AliasArn'] },
+  'AWS::CloudFront::Distribution': { ref: true, attributes: ['DomainName', 'Id'] },
+};
 
 /**
  * The rows CloudFormation lists only because a value they reference can't be resolved before
  * execution, proven not to change anything. A row qualifies when it is a Modify, not a certain
- * replacement, and every detail is a dynamic ResourceAttribute re-evaluation whose causing entity
- * is a fixed attribute (or the Ref) of a resource that keeps its physical identity: unchanged (no
- * row), updated in place (`Replacement: False`), or itself proven here. Then the referenced value
- * is the same after execution, so the property, and any conditional replacement it would cause,
- * stays as it is. Anything else is unresolved and is judged by the guard rules.
+ * replacement, and every detail is a dynamic re-evaluation of a fixed value of a source that keeps
+ * its physical identity:
+ *  - a ResourceAttribute detail names `<source>.<attribute>`, and a ResourceReference detail names
+ *    `<source>` (its Ref);
+ *  - the source's type comes from its row or, with no row, from the reviewed template (the two
+ *    must agree), and STABLE_VALUES lists that Ref or attribute as fixed for the type;
+ *  - the source has no row (unchanged, which needs the template to confirm it exists), is updated
+ *    in place (`Replacement: False`), or is itself proven here, by the same rules (cycles fail).
+ * Then the referenced value is the same after execution, so the property, and any conditional
+ * replacement it would cause, stays as it is. Anything else is unresolved and is judged by the
+ * guard rules.
  */
-function provenReevaluations(rows) {
+function provenReevaluations(rows, template) {
   const byId = new Map(rows.map((change) => [change.LogicalResourceId, change]));
+  const resources = template?.Resources;
+  const sourceType = (id) => {
+    const rowType = byId.get(id)?.ResourceType;
+    const templateType = resources?.[id]?.Type;
+    if (rowType && templateType && rowType !== templateType) return undefined;
+    return rowType ?? templateType;
+  };
   const proven = new Map();
   const keepsIdentity = (id, visiting) => {
     const change = byId.get(id);
-    if (!change) return true;
+    if (!change) return resources?.[id] !== undefined;
     if (change.Action === 'Modify' && change.Replacement === 'False') return true;
     return isProven(change, visiting);
+  };
+  const fixedValue = (detail) => {
+    const entity = String(detail.CausingEntity ?? '');
+    const [source, attribute, ...rest] = entity.split('.');
+    if (!source || rest.length) return undefined;
+    const stable = STABLE_VALUES[sourceType(source)];
+    if (!stable) return undefined;
+    if (detail.ChangeSource === 'ResourceAttribute') {
+      return attribute !== undefined && stable.attributes.includes(attribute) ? source : undefined;
+    }
+    if (detail.ChangeSource === 'ResourceReference') {
+      return attribute === undefined && stable.ref ? source : undefined;
+    }
+    return undefined;
   };
   const isProven = (change, visiting = new Set()) => {
     const id = change.LogicalResourceId;
@@ -113,13 +147,9 @@ function provenReevaluations(rows) {
       change.Replacement !== 'True' &&
       all.length > 0 &&
       all.every((detail) => {
-        if (detail.ChangeSource !== 'ResourceAttribute' || detail.Evaluation !== 'Dynamic') {
-          return false;
-        }
-        const [source, attribute, ...rest] = String(detail.CausingEntity ?? '').split('.');
-        if (!source || rest.length) return false;
-        if (attribute !== undefined && !STABLE_ATTRIBUTES.includes(attribute)) return false;
-        return source !== id && keepsIdentity(source, visiting);
+        if (detail.Evaluation !== 'Dynamic') return false;
+        const source = fixedValue(detail);
+        return source !== undefined && source !== id && keepsIdentity(source, visiting);
       });
     visiting.delete(id);
     proven.set(id, result);
@@ -138,11 +168,11 @@ const GUARDED_TYPES = ['AWS::Lambda::Permission', 'AWS::S3::BucketPolicy', 'AWS:
  * an IAM, permission or policy type, or any SES identity. An unresolved dynamic row is judged like
  * any other, so a permission or a conditional replacement whose source may change trips.
  */
-export function guardChangeSet(changeSet) {
+export function guardChangeSet(changeSet, { template } = {}) {
   const reasons = [];
   const reevaluated = [];
   const rows = resourceChanges(changeSet);
-  const proven = provenReevaluations(rows);
+  const proven = provenReevaluations(rows, template);
   for (const change of rows) {
     const label = `${change.Action} ${change.ResourceType} ${change.LogicalResourceId}`;
     if (proven.has(change)) {
@@ -308,7 +338,7 @@ export function changeSetArn(target, ref) {
 }
 
 /** The pipeline's outputs for one prepared change set (or none). */
-export function pipelineOutputs(changeSet) {
+export function pipelineOutputs(changeSet, { template } = {}) {
   if (!changeSet) {
     return {
       outputs: {
@@ -320,7 +350,7 @@ export function pipelineOutputs(changeSet) {
       summary: ['No changes to prepare: nothing to execute.'],
     };
   }
-  const guard = guardChangeSet(changeSet);
+  const guard = guardChangeSet(changeSet, { template });
   return {
     outputs: {
       'has-changes': 'true',
@@ -363,6 +393,14 @@ export function requirePrepareSession(identity, target) {
   }
 }
 
+/** The reviewed template for the stack, from the verified assembly. */
+export function reviewedTemplate(assembly, stack) {
+  const manifest = JSON.parse(readFileSync(join(assembly, 'manifest.json'), 'utf8'));
+  const file = manifest.artifacts?.[stack]?.properties?.templateFile;
+  if (!file) throw new Error('The release assembly has no template for ' + stack + '.');
+  return JSON.parse(readFileSync(join(assembly, file), 'utf8'));
+}
+
 /** Appends name=value lines to $GITHUB_OUTPUT and lines to $GITHUB_STEP_SUMMARY. */
 function report(env, { outputs, summary }) {
   if (!env.GITHUB_OUTPUT) throw new Error('GITHUB_OUTPUT is required in pipeline mode.');
@@ -396,7 +434,8 @@ function prepare(directory, commit, run, digest) {
     [parameters.OwnerEmail, parameters.SenderEmail]
       .filter(Boolean)
       .reduce((out, value) => out.replaceAll(value, '<email>'), text);
-  verifyRelease(directory, target);
+  const { path: assembly } = verifyRelease(directory, target);
+  const template = reviewedTemplate(assembly, target.stack);
 
   const cli = env.PORTFOLIO_CDK_CLI;
   if (!cli || !isAbsolute(cli))
@@ -477,7 +516,7 @@ function prepare(directory, commit, run, digest) {
   console.log('Prepared change set: ' + changeSet.ChangeSetId);
   console.log('Commit ' + commit + ' · Run ' + run + ' · Assembly SHA-256 ' + digest);
   if (context === 'pipeline') {
-    report(env, pipelineOutputs(changeSet));
+    report(env, pipelineOutputs(changeSet, { template }));
     return;
   }
   const identities = inspectChangeSet(changeSet);
@@ -490,9 +529,16 @@ function prepare(directory, commit, run, digest) {
   }
 }
 
-/** `guard <describe-change-set.json>`: replays the guard on a saved change set, with no AWS call. */
-export function guardCli(path, { log = console.log } = {}) {
-  const { tripped, reasons, reevaluated } = guardChangeSet(JSON.parse(readFileSync(path, 'utf8')));
+const read = (file) => JSON.parse(readFileSync(file, 'utf8'));
+
+/**
+ * `guard <describe-change-set.json> [template.json]`: replays the guard on a saved change set, with
+ * no AWS call. Without the template, a re-evaluation whose source has no row can't be proven.
+ */
+export function guardCli(path, { templatePath, log = console.log } = {}) {
+  const { tripped, reasons, reevaluated } = guardChangeSet(read(path), {
+    template: templatePath ? read(templatePath) : undefined,
+  });
   log('Guard: ' + (tripped ? 'tripped' : 'clean'));
   for (const reason of reasons) log('- trips: ' + reason);
   for (const row of reevaluated) log('- re-evaluated only: ' + row);
@@ -502,7 +548,7 @@ export function guardCli(path, { log = console.log } = {}) {
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   try {
     const [first, ...rest] = process.argv.slice(2);
-    if (first === 'guard') process.exitCode = guardCli(rest[0]);
+    if (first === 'guard') process.exitCode = guardCli(rest[0], { templatePath: rest[1] });
     else prepare(first, ...rest);
   } catch (error) {
     console.error(error.message);
