@@ -2958,12 +2958,17 @@ The pipeline keeps the asset freeze, so there is no unfrozen verification mode.
 
 **Files:** `scripts/fetch-cdk-cli.mjs` and `scripts/fetch-cdk-cli.test.mjs`
 
-- [ ] `lockfileIntegrity(lockText: string, version: string): string` reads the `aws-cdk@<version>:`
+- [x] `lockfileIntegrity(lockText: string, version: string): string` reads the `aws-cdk@<version>:`
       entry's `integrity`. The CLI `node scripts/fetch-cdk-cli.mjs <dir>` runs
       `npm pack aws-cdk@<CDK_CLI_VERSION> --ignore-scripts --json --pack-destination <dir>`, compares
       the integrity, and extracts with `tar -xzf`. It prints the absolute `package/bin/cdk` path.
       Test against a lockfile fragment and a mismatching pack. This automates README one-time
       setup step 3. Commit `feat(release): fetch the reviewed CDK CLI by lockfile integrity`.
+- **Done 2026-12-10.** Besides npm's report, the script hashes the tarball on disk, requires one
+  `aws-cdk@<version>` lockfile entry, refuses a non-empty directory, and lists the archive before
+  extracting, refusing any member outside `package/`. tar gets only names relative to the directory,
+  so Git Bash's GNU tar never reads a drive letter as a host. A real run fetched 2.1149.0 with a
+  matching integrity.
 
 ### Task I4: reusable release build and `cd-infra.yml`
 

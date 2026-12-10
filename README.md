@@ -189,15 +189,16 @@ that change set. The stack doesn't upload the site: [frontend CD](#frontend-cd) 
    `portfolio-execute`).
 
 3. **Pinned CDK CLI.** Preparation refuses any CLI other than the version pinned in
-   `infra/package.json`. Install it outside the workspace without running install scripts, and check
-   its integrity against `pnpm-lock.yaml`:
+   `infra/package.json`. Fetch it outside the workspace into a new or empty directory:
 
    ```sh
-   mkdir -p ~/portfolio-cdk-cli && cd ~/portfolio-cdk-cli
-   npm pack aws-cdk@2.1149.0 --ignore-scripts --json   # "integrity" must equal the lockfile entry
-   grep -A1 '^  aws-cdk@2.1149.0:' "$OLDPWD/pnpm-lock.yaml"
-   tar -xzf aws-cdk-2.1149.0.tgz && node package/bin/cdk --version
+   node scripts/fetch-cdk-cli.mjs ~/portfolio-cdk-cli   # prints the path for PORTFOLIO_CDK_CLI
    ```
+
+   The script runs `npm pack aws-cdk@2.1149.0 --ignore-scripts`, hashes the downloaded
+   `aws-cdk-2.1149.0.tgz` and accepts it only if the sha512 equals the `pnpm-lock.yaml` entry. It
+   extracts the tarball only after that check and after confirming that every member is under
+   `package/`. No install scripts run.
 
 4. **Root `.env`.** `pnpm release:prepare` and `pnpm assets:sync` read it. Shell values take
    precedence. Keep AWS credentials out of it.
