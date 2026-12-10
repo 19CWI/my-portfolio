@@ -388,6 +388,40 @@ describe('PortfolioStack', () => {
     template.resourceCountIs('AWS::ApiGatewayV2::Api', 0);
   });
 
+  it('serves the contact API through the live alias URL', () => {
+    // Backend CD (H2) publishes versions and moves `live`; the stack only creates the alias on
+    // one fixed initial version, so later stack updates never move it.
+    const [fnId] = Object.keys(template.findResources('AWS::Lambda::Function'));
+    const versions = template.findResources('AWS::Lambda::Version');
+    expect(Object.keys(versions)).toHaveLength(1);
+    const [[versionId, version]] = Object.entries(versions);
+    expect(versionId).toMatch(/^ContactInitialVersion[0-9A-F]{8}$/);
+    expect(version.Properties.FunctionName).toEqual({ Ref: fnId });
+    const aliases = template.findResources('AWS::Lambda::Alias');
+    expect(Object.keys(aliases)).toHaveLength(1);
+    const [[aliasId, alias]] = Object.entries(aliases);
+    expect(alias.Properties).toMatchObject({
+      Name: 'live',
+      FunctionName: { Ref: fnId },
+      FunctionVersion: { 'Fn::GetAtt': [versionId, 'Version'] },
+    });
+
+    const urls = Object.values(template.findResources('AWS::Lambda::Url'));
+    expect(urls).toHaveLength(1);
+    expect(urls[0].Properties).toMatchObject({ AuthType: 'AWS_IAM', Qualifier: 'live' });
+    const permissions = Object.values(template.findResources('AWS::Lambda::Permission')).map(
+      (p) => p.Properties,
+    );
+    expect(permissions.map((p) => p.Action).toSorted()).toEqual([
+      'lambda:InvokeFunction',
+      'lambda:InvokeFunctionUrl',
+    ]);
+    for (const p of permissions) expect(p.FunctionName).toEqual({ Ref: aliasId });
+
+    const outputs = template.findOutputs('ContactFunctionName');
+    expect(outputs.ContactFunctionName.Value).toEqual({ Ref: fnId });
+  });
+
   it('names CloudFront functions and the web ACL within the execution policy pattern', () => {
     // The bootstrap execution policy allows only function/<stack>-* and webacl/<stack>-*.
     const stackName = 'PortfolioSecurityValidationStack';

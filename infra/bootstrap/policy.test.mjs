@@ -336,6 +336,52 @@ test('the stack execution role can resolve only its own bootstrap version parame
   );
 });
 
+test('the execution role can manage the contact alias and versions', () => {
+  // F0's handler union for AWS::Lambda::Function, Version, Alias, Url and Permission, without the
+  // provisioned-concurrency, scaling, runtime-management and CodeDeploy actions: the stack sets
+  // none of those properties. A Version's delete calls DeleteFunction on its qualified ARN, which
+  // the same ${AppStackName}-* pattern covers.
+  const execution = statements('CloudFormationExecutionRole');
+  const functions = execution.find((statement) => statement.Sid === 'ContactFunctions');
+  assert.ok(functions, 'ContactFunctions');
+  assert.deepEqual([functions.Action].flat().toSorted(), [
+    'lambda:AddPermission',
+    'lambda:CreateAlias',
+    'lambda:CreateFunction',
+    'lambda:CreateFunctionUrlConfig',
+    'lambda:DeleteAlias',
+    'lambda:DeleteFunction',
+    'lambda:DeleteFunctionConcurrency',
+    'lambda:DeleteFunctionUrlConfig',
+    'lambda:GetAlias',
+    'lambda:GetFunction',
+    'lambda:GetFunctionConcurrency',
+    'lambda:GetFunctionConfiguration',
+    'lambda:GetFunctionUrlConfig',
+    'lambda:GetPolicy',
+    'lambda:ListTags',
+    'lambda:ListVersionsByFunction',
+    'lambda:PublishVersion',
+    'lambda:PutFunctionConcurrency',
+    'lambda:RemovePermission',
+    'lambda:TagResource',
+    'lambda:UntagResource',
+    'lambda:UpdateAlias',
+    'lambda:UpdateFunctionCode',
+    'lambda:UpdateFunctionConfiguration',
+    'lambda:UpdateFunctionUrlConfig',
+  ]);
+  assert.equal(
+    functions.Resource['Fn::Sub'],
+    'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AppStackName}-*',
+  );
+  // No other statement grants these Lambda actions.
+  const others = execution
+    .filter((statement) => statement !== functions)
+    .flatMap((statement) => [statement.Action].flat());
+  assert.ok(!others.some((action) => action.startsWith('lambda:')), others.join(', '));
+});
+
 test('the execution role has no BucketDeployment permissions', () => {
   // Frontend CD uploads the site (G3), so the stack has no BucketDeployment provider to invoke and
   // no Lambda layers to publish. The G1 release removed both from the live stack.
@@ -1068,12 +1114,14 @@ test('the resolved site-edge policy stays within the managed policy size limit',
   assert.ok(resolved.length <= 6144, `Managed policy rendered to ${resolved.length} characters`);
 });
 
-test('the resolved inline application policy stays within IAM aggregate inline limit', () => {
+test('the inline application policy keeps a 500-character margin', () => {
+  // IAM's aggregate inline limit is 10,240 characters; a new grant that would cross 9,740 goes to a
+  // managed policy instead.
   const { Policies } = resources.CloudFormationExecutionRole.Properties;
   const resolved = Policies.map(({ PolicyName, PolicyDocument }) =>
     resolveWith({ PolicyName, PolicyDocument }, validationValues),
   ).join('');
-  assert.ok(resolved.length <= 10240, `Inline policies rendered to ${resolved.length} characters`);
+  assert.ok(resolved.length <= 9740, `Inline policies rendered to ${resolved.length} characters`);
 });
 
 test('the log bucket joins ApplicationBuckets last, with the same actions', () => {

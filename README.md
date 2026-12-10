@@ -228,7 +228,10 @@ reviewer. Frontend CD's deploy uses `prod`, which requires one. The repository l
 ### Releasing
 
 A release changes the stack: the CDN, its headers and CSP, the viewer function's routes and the
-contact service. It doesn't upload the site; [frontend CD](#frontend-cd) does.
+contact service. It doesn't upload the site; [frontend CD](#frontend-cd) does. Nor does it change
+the contact code visitors reach. CloudFront invokes the function's `live` alias, and a release
+updates only the function's unpublished `$LATEST`. Backend CD publishes, smoke-tests and moves
+`live`.
 
 Pages request the AVIF/WebP variants that `pnpm assets:sync` generates, so run `pnpm assets:sync`
 (from a checkout that has the variant-generating script) before releasing a frontend that uses
@@ -305,9 +308,11 @@ missing or changed, which also completes a sync that stopped part-way.
 
    ```sh
    curl -sL -o /dev/null -w '%{http_code} %{url_effective}\n' https://iwamototech.ca/   # 200 .../about
-   fn=$(aws cloudformation describe-stack-resources --stack-name PortfolioStack --profile admin --output text \
-     --query "StackResources[?ResourceType=='AWS::Lambda::Function' && starts_with(LogicalResourceId,'ContactFunction')].PhysicalResourceId | [0]")
-   url=$(aws lambda get-function-url-config --function-name "$fn" --profile admin --query FunctionUrl --output text)
+   fn=$(aws cloudformation describe-stacks --stack-name PortfolioStack --profile admin --output text \
+     --query "Stacks[0].Outputs[?OutputKey=='ContactFunctionName'].OutputValue")
+   # CloudFront's origin is the URL of the `live` alias, which backend CD moves.
+   url=$(aws lambda get-function-url-config --function-name "$fn" --qualifier live --profile admin \
+     --query FunctionUrl --output text)
    curl -s -o /dev/null -w '%{http_code}\n' -X POST "${url%/}/api/contact" -d '{}'   # 403: origin is IAM-only
    ```
 

@@ -1,6 +1,6 @@
 import { CfnOutput, Stack, type StackProps } from 'aws-cdk-lib';
 import { FunctionUrlOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
-import { FunctionUrlAuthType } from 'aws-cdk-lib/aws-lambda';
+import { CfnPermission, FunctionUrlAuthType } from 'aws-cdk-lib/aws-lambda';
 import { Certificate, CertificateValidation } from 'aws-cdk-lib/aws-certificatemanager';
 import {
   AaaaRecord,
@@ -46,7 +46,7 @@ export class PortfolioStack extends Stack {
       throw new Error('CloudFront WAF ACLs require us-east-1');
     }
     const contactOrigin = FunctionUrlOrigin.withOriginAccessControl(
-      contact.fn.addFunctionUrl({ authType: FunctionUrlAuthType.AWS_IAM }),
+      contact.live.addFunctionUrl({ authType: FunctionUrlAuthType.AWS_IAM }),
     );
 
     // --- Optional custom domain (Route 53 + ACM, DNS-validated) -----------------------------
@@ -88,6 +88,21 @@ export class PortfolioStack extends Stack {
       csp: config.csp,
       accessLogs: config.accessLogs,
     });
+    // The origin grants CloudFront invoke on the URL's FunctionArn attribute, which the docs don't
+    // say carries the `live` qualifier. Grant on the alias ARN (an alias's Ref) instead, so the
+    // permissions cover exactly what the alias URL invokes.
+    const cloudFrontGrants = this.node
+      .findAll()
+      .filter(
+        (child): child is CfnPermission =>
+          child instanceof CfnPermission && child.principal === 'cloudfront.amazonaws.com',
+      );
+    if (cloudFrontGrants.length !== 2) {
+      throw new Error(
+        `Expected CloudFront's two contact invoke permissions, found ${cloudFrontGrants.length}`,
+      );
+    }
+    for (const grant of cloudFrontGrants) grant.functionName = contact.live.functionArn;
 
     if (zone && domainNames) {
       const target = RecordTarget.fromAlias(new CloudFrontTarget(site.distribution));
@@ -115,6 +130,7 @@ export class PortfolioStack extends Stack {
     new CfnOutput(this, 'DistributionId', { value: site.distribution.distributionId });
     new CfnOutput(this, 'SiteBucketName', { value: site.bucket.bucketName });
     new CfnOutput(this, 'MessagesBucketName', { value: contact.messagesBucket.bucketName });
+    new CfnOutput(this, 'ContactFunctionName', { value: contact.fn.functionName });
     new CfnOutput(this, 'AccessLogBucketName', { value: site.accessLogs.bucket.bucketName });
     new CfnOutput(this, 'AlarmTopicArn', { value: alarms.topic.topicArn });
   }

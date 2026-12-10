@@ -123,7 +123,7 @@
       }
     },
     {
-      "Sid": "ContactAndDeploymentFunctions",
+      "Sid": "ContactFunctions",
       "Effect": "Allow",
       "Action": [
         "lambda:CreateFunction",
@@ -144,7 +144,13 @@
         "lambda:UntagResource",
         "lambda:PutFunctionConcurrency",
         "lambda:DeleteFunctionConcurrency",
-        "lambda:GetFunctionConcurrency"
+        "lambda:GetFunctionConcurrency",
+        "lambda:PublishVersion",
+        "lambda:ListVersionsByFunction",
+        "lambda:CreateAlias",
+        "lambda:GetAlias",
+        "lambda:UpdateAlias",
+        "lambda:DeleteAlias"
       ],
       "Resource": {
         "Fn::Sub": "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AppStackName}-*"
