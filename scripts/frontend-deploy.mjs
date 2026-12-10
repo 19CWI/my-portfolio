@@ -179,6 +179,27 @@ export function deploySite({
     );
   }
 
+  // The release record names the live build. From the first upload until the final record, the
+  // bucket may serve a mix of builds, so the record says so first (F-04): an interrupted deploy
+  // leaves a pending record, never the previous build's. First publication starts without a
+  // record, which already reads as pending, and must keep it absent so a retry still qualifies
+  // for first publication.
+  const writeRecord = (record) =>
+    aws(
+      [
+        's3',
+        'cp',
+        '-',
+        `s3://${bucket}/_release/frontend.json`,
+        '--cache-control',
+        'no-store',
+        '--content-type',
+        'application/json',
+      ],
+      { input: JSON.stringify(record) + '\n' },
+    );
+  if (!firstPublication) writeRecord({ commit, digest, pending: true });
+
   // 3) Bundles first, so the new shell never references a missing file. `sync` is safe here: the
   //    names are content-hashed, so a key that already exists already holds these bytes.
   const staticDir = join(distDir, 'static');
@@ -249,20 +270,7 @@ export function deploySite({
   // 7) Last: the release record describes this build only once it is fully live. Everything in it
   //    is public (the commit, the page hashes and origins, the routes).
   const { inlineScriptHashes, scriptOrigins } = buildScripts(distDir);
-  const record = { commit, digest, inlineScriptHashes, scriptOrigins, routes };
-  aws(
-    [
-      's3',
-      'cp',
-      '-',
-      `s3://${bucket}/_release/frontend.json`,
-      '--cache-control',
-      'no-store',
-      '--content-type',
-      'application/json',
-    ],
-    { input: JSON.stringify(record) + '\n' },
-  );
+  writeRecord({ commit, digest, inlineScriptHashes, scriptOrigins, routes });
   return { bucket, distributionId, invalidationId };
 }
 
