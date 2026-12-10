@@ -140,6 +140,15 @@ describe('contact Lambda Function URL', () => {
     });
   });
 
+  it("rejects backend CD's smoke request without storing or sending anything", async () => {
+    // scripts/backend-deploy.mjs smoke-tests each version with this body and promotes it only on 400.
+    const response = await handler(event('{}'), context);
+
+    expect(response.statusCode).toBe(400);
+    expect(sendS3).not.toHaveBeenCalled();
+    expect(sendSes).not.toHaveBeenCalled();
+  });
+
   it('discards honeypot requests without logging visitor metadata', async () => {
     const response = await handler(event(JSON.stringify({ ...valid, website: 'spam' })), context);
 
