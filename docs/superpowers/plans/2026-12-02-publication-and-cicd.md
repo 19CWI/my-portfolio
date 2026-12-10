@@ -1963,6 +1963,31 @@ no changes, proving media was untouched. The deploy step log reports completion 
 (`aws s3 cp s3://<site bucket>/_release/frontend.json - --profile admin`) and confirm its commit and
 digest match the run.
 
+**G3 result (2026-12-10): passed.** Merging PR #41 (`b78bcdc`) started push run 48456636829.
+
+- **Build:** ran in `prod-build` and passed. It created no deployment record, so
+  `deployment: false` took effect.
+- **Deploy:** ran in `prod` after the owner's approval.
+  - Freshness proceeded, as this was the newest commit.
+  - The preflight passed in normal mode: `/about` returned 200 with the enforcing CSP, and the CSP
+    covered the build.
+  - It assumed `gh-frontend`, and the log ends with `Deployed to the site bucket; invalidation …
+completed.`
+- **Checks:**
+  - `/about/` returned `200` with `public, max-age=0, must-revalidate`.
+  - `/static/index-BnmFPuPO.js` returned `200` with `public, max-age=31536000, immutable`. The
+    root `/` gives no bundle to grep, because it redirects to the home page with a 301 by design,
+    so the file was named directly.
+  - `csp-coverage.mjs` against a local build of `b78bcdc` (the `prod-build` values) exited 0.
+  - `_release/frontend.json` records commit `b78bcdc…`, 4 routes, the
+    `https://static.cloudflareinsights.com` origin and 1 inline-script hash. Its digest equals
+    the local build's `treeDigest` exactly, so the build is reproducible.
+  - `assets:sync --dry-run` listed no `(dryrun)` operations, so media was untouched.
+- **Repository level emptied (2026-12-10):** the owner deleted the repository-level copies, and
+  `gh variable list` and `gh secret list` are now empty. `deploy.yml`'s build hasn't run in
+  `prod-build` yet. At the next release, a missing value there shows up as an empty
+  `HOSTED_ZONE_ID` or account at synth, and the fix is to set it in `prod-build`. G4 is next.
+
 ### Task G4: drop the BucketDeployment permissions
 
 After the G1 release has executed, and before H1 where possible (it frees inline-policy space):
