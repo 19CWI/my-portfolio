@@ -324,7 +324,7 @@ export function deployFunction({
   zipPath,
   stack = DEFAULT_STACK,
   aws,
-  commit = process.env.GITHUB_SHA,
+  commit,
   now = () => new Date(),
 }) {
   if (!/^[0-9a-f]{40}$/.test(commit ?? '')) {
