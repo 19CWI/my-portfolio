@@ -2513,6 +2513,17 @@ changed `scripts/cd-freshness.mjs`, a frontend deploy control). The backend's de
   `Rollback: … rollback 1`: version 3 is the newest match, and the alias already on it keeps its
   record. Then dispatch `rollback-to=1` and re-run that deploy. Expect
   `Promoted reused version 3 to live (previous 1).`, and still only versions 1–3.
+- **Gate passed (2026-12-10, after #51 merged as `66c911f`):**
+  - The merge run printed `Promoted reused version 3 to live (previous 3).` and
+    `Rollback: node scripts/backend-deploy.mjs rollback 1`. A `rollback-to=1` dispatch printed
+    `Rolled live back to version 1 (was 3).`
+  - Re-running the merge run printed `Promoted reused version 3 to live (previous 1).`
+  - `list-versions-by-function` still shows only `$LATEST`, 1, 2 and 3, and `live` is on 3 with
+    `commit 66c911f… verified 2026-12-10T17:34:11.308Z previous 1`.
+
+  H3 is complete, and the reuse gate before Part I is met. H5 (`alias`) can follow once
+  `alias-with-fallback` has been stable for at least a week (from 2026-12-10), with backend CD in
+  use.
 
 ### Task H4: contact origin cutover (`alias-with-fallback`)
 
