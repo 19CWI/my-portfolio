@@ -139,6 +139,15 @@ describe('PortfolioStack', () => {
     expect(dist.Properties.DistributionConfig.CustomErrorResponses).toBeUndefined();
   });
 
+  it('keeps the contact function logical ID that deploy-state and the release guard name', () => {
+    // scripts/deploy-state.mjs reads its LastUpdatedTimestamp by this ID, and the guard's
+    // lambda-changed flag matches its `ContactFunction` prefix. Renaming it breaks both.
+    const functions = template.findResources('AWS::Lambda::Function', {
+      Properties: { Description: 'Contact form handler (NestJS)' },
+    });
+    expect(Object.keys(functions)).toEqual(['ContactFunction1CFEEAD3']);
+  });
+
   it('runs the contact Lambda on Node 26 / arm64 with write-only archive access', () => {
     template.hasResourceProperties('AWS::Lambda::Function', {
       Runtime: 'nodejs26.x',

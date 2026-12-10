@@ -2877,11 +2877,39 @@ whenever the check matters.
   - `it('never reads the function configuration')`: the injected `aws` throws on
     `get-function-configuration`, `get-function` and `list-versions-by-function`, and every test
     still passes.
-- [ ] **Step 2 (agent, no credentials): determinism.** Build `@portfolio/frontend` twice from a
+- [x] **Step 2 (agent, no credentials): determinism.** Build `@portfolio/frontend` twice from a
       clean checkout with the same env, and compare `treeDigest`. They must be equal, or rule 4
       would fire on every run. If they differ, find the varying file with `diff -r` and **stop**:
       the owner decides between making that output deterministic and narrowing the digest.
-- [ ] **Steps 3–5:** Fail, implement, pass. Commit `feat(release): derive pending deploys from public records and the live edge`.
+- [x] **Steps 3–5:** Fail, implement, pass. Commit `feat(release): derive pending deploys from public records and the live edge`.
+
+**Recorded 2026-12-10:**
+
+- **Determinism.** Two builds of `e2a07a0` (`frontend/dist` and `dist-ssr` removed before each, the
+  same `VITE_SITE_URL` and a placeholder `VITE_CF_ANALYTICS_TOKEN`) gave identical trees: 17 files,
+  digest `172375da…`, and `diff -rq` was silent. No checkout path appears in the output. The one
+  time-dependent value is the footer year in the prerendered pages (`© <span>2026</span>`). From 1
+  January a fresh build differs from the live one, so the frontend reads as pending until it is
+  redeployed. That is correct, because the live footer is stale. A build that straddles midnight
+  UTC on 1 January is the only case where two builds of one input differ.
+- **F-04.** `deploySite` writes `{ commit, digest, pending: true }` to `_release/frontend.json`
+  after both guards and before the first upload, and the complete record last. The frontend role
+  may overwrite the record but not read or delete it, so the marker is an overwrite. First
+  publication skips the marker: its precondition is an absent record, and a pending marker left
+  by an interrupted first run would block both retry modes (CD-01). An absent record already reads
+  as pending. Tests: the order of writes, only a pending record after a failure at any upload
+  step, a complete record last on the re-run, and no marker in first publication.
+- **Deviations.**
+  - The live-CSP check compares the record's `inlineScriptHashes` and `scriptOrigins` with the
+    `script-src` tokens of the CSP that `cspFromHeaders` reads from a `HEAD` of
+    `https://iwamototech.ca/about` (`redirect: manual`, as `curl -sI`). It has its own directive
+    parser, so `csp-coverage.mjs` (a frontend CD control) is unchanged.
+  - `ContactFunction1CFEEAD3` is pinned by a new `infra/test/portfolio-stack.test.ts` case, since
+    rule 3 of the backend reads its `LastUpdatedTimestamp` by that ID.
+  - A recorded commit unrelated to `R` (neither ancestor nor descendant) is pending for both
+    components. A rollback description (`rollback to <n> from <m>`) is pending under backend rule 1.
+  - The setup read (stack outputs for the bucket and function name) failing makes both pending.
+  - The tests' `treeDigest` cases already existed from G2 (`build-digest.test.mjs`).
 
 ### Task I2: removed (Decision 14)
 
