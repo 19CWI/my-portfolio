@@ -1670,6 +1670,8 @@ executed. Task G4 removes them.
 - **Executed:** `app_wait=0`. Every page and the PDF return `200` with the enforcing CSP; the bucket
   still holds 38 objects; its tags are only `project` plus CloudFormation's own. Publication
   reopened.
+- **Contact form:** the owner confirmed on 2026-12-10 that a live submission after the release
+  delivered its email.
 
 ### Task G2: deploy script with route and CSP guards
 
@@ -2021,6 +2023,23 @@ After the G1 release has executed, and before H1 where possible (it frees inline
 - **Validation toolkit:** none is configured. A validation account's toolkit must not get this
   policy while its stack still holds BucketDeployments, because deleting them invokes the
   provider. Release the G1 code there first.
+
+**Live (2026-12-10):** PR #43 (`3f0a059`) merged.
+
+- **Change set:** created without parameter overrides. It held exactly one row,
+  `Modify CloudFormationExecutionRole` (`Replacement: False`, scope `Properties`). The
+  policy attachments showed no re-reads. Every parameter matched its live value, including
+  `SiteBucketName`, `AllowWildcardIds=false` and `FreezeAssets=false`.
+- **Executed:** `toolkit_wait=0`.
+- **Read-back:** `ApplicationResources` holds 23 Sids, without `InvokeDeploymentProvider` or
+  `DeploymentLayers`.
+
+Part G is complete.
+
+**Follow-up (optional):** the Sid `ContactAndDeploymentFunctions` still names the deleted
+deployment functions. Its scope, `function:${AppStackName}-*`, is still needed for the contact
+function. Rename it to `ContactFunctions` with the next toolkit change; on its own, a rename
+isn't worth a toolkit update.
 
 ---
 
