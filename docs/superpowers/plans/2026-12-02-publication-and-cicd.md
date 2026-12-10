@@ -3207,8 +3207,39 @@ addressed. ICD-01 and ICD-03 are now fixed too.**
   `Modify SiteSiteBucket7CA177D5`, and it names its property (`Properties`/`Tags`).
   - **Second follow-up (`…/PORTFOLIO_INFRA_CD_FOLLOW_UP_2026-12-10_DDC7A88.md`):** ICD-01 closed.
     ICD-03 was still partial, because `Target` and `Target.Attribute` are optional too. A bucket
-    detail missing either now trips as ambiguous. ICD-03 stays open until the reviewer confirms,
-    and production rollout waits for that.
+    detail missing either now trips as ambiguous. **The reviewer confirmed the fix at `3d4138b`
+    (2026-12-10), so all four findings are closed.** Hosted verification remains part of rollout:
+    secret placement, the first run's claims and the no-op path.
+  - **Rollout, stage 1 (2026-12-10, PR #55 merged as `0cf1b8b`):**
+    - Setup confirmed:
+      - `prod-plan` holds `PORTFOLIO_AWS_ACCOUNT` and `PORTFOLIO_PIPELINE_AGE_IDENTITY`, and `prod`
+        holds `PORTFOLIO_PIPELINE_AGE_IDENTITY`.
+      - `PORTFOLIO_PIPELINE_AGE_RECIPIENT` in `prod-build` differs from the owner's. Both are
+        post-quantum `age1pq1…` keys, which age v1.4.0 supports.
+      - `gh-infra-plan` and `gh-infra-execute` exist. The prepare and execute roles each trust the
+        operator role and their GitHub role.
+    - The merge's direct runs, `cd-frontend` 48672200754 and `cd-backend` 48672200744, both
+      succeeded. Their OIDC claims step printed the direct-run claims:
+      - `workflow_ref` equals `job_workflow_ref` (the called file `@refs/heads/main`);
+      - `event_name` is `push`, `ref` is `refs/heads/main` and `environment` is `prod`;
+      - each `sub` is `repo:19CWI@70977642/my-portfolio@1478693279:environment:prod:job_workflow_ref:19CWI/my-portfolio/.github/workflows/<file>@refs/heads/main`.
+    - Log scan: the backend log holds no standalone 12-digit number. The frontend log holds one,
+      14 times, and it's the tail of a UUID in `actions/checkout`'s temporary credentials file
+      name, not the account ID. The exact-ID count is the operator's step.
+    - **Verification case 1 (no-op) passed:** `cd-infra` run 48674665696, dispatched on
+      `0cf1b8b`. It was dispatched rather than triggered by a comment commit, and the result is
+      equivalent.
+      - `build` succeeded, encrypted to the pipeline key.
+      - `plan` succeeded in about 22 seconds:
+        - fresh at `0cf1b8b`, with `frontend: current` and `backend: current`;
+        - the artifact passed the digest, decrypt and archive checks;
+        - the prepare role and the fetched CLI ran, and it reported `No changes to prepare.`
+      - `execute`, `backend` and `frontend` were skipped, and no `prod` approval was requested.
+      - `complete` succeeded, with both components current.
+      - The only 12-digit number in the run's logs is the `000000000000` placeholder in the
+        build script's text, so the account ID count is 0.
+    - Next: a run with changes (case 2), where a chained deploy must print
+      `workflow_ref` = `cd-infra.yml@refs/heads/main` (F-01).
   - Rollout check (operator, optional now that it fails closed): when a retention change is next
     prepared on the validation stack, save its `describe-change-set` and confirm the
     `LifecycleConfiguration` detail.
