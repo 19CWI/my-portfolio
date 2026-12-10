@@ -2266,7 +2266,7 @@ fixture.
 - [x] **Step 1: Failing tests:**
   - `it('records the commit on the alias')`: `update-alias` carries `--description commit <sha> verified <time>`,
     with a time no earlier than the `publish-version` call,
-    and `rollback` sets `--description "rollback to <version>"`. That has no commit, so I1b reports
+    and `rollback` sets `--description "rollback to <version> from <previous>"` (follow-up: deploy appends `previous <n>`). That has no commit, so I1b reports
     the backend as pending until a forward deploy. A rollback is a deliberate incomplete state.
   - `it('reuses a verified version when nothing changed')`: `publish-version` returns version 8,
     which already exists, while `live` is on 7. Version 8's code and configuration both match.
@@ -2359,9 +2359,45 @@ high, four medium and two low findings. All are fixed; H2-06 keeps one deliberat
 
 test:tools passes 285; the script has 25 tests.
 
+**Security review follow-up (2026-12-10,
+`docs/security-audits/PORTFOLIO_BACKEND_DEPLOY_FOLLOW_UP_2026-12-10_ADAF35B.md`):** H2-01 and
+H2-03 were partially resolved, and H2-02's upload was still unconditional. H2-04, -05 and -07 were
+resolved, and the H2-06 limits were accepted. Now:
+
+- **H2-01:** the script writes only when the stack is `CREATE_COMPLETE`, `UPDATE_COMPLETE` or
+  `UPDATE_ROLLBACK_COMPLETE`. Failed and unrecognized states refuse, whatever `ContactOrigin` says.
+  It then reads CloudFront itself: every Lambda origin of the distribution (`DistributionId`
+  output) must be `live`'s function URL (`get-function-url-config --qualifier live`). That's why
+  `gh-backend` gains `lambda:GetFunctionUrlConfig` and `cloudfront:GetDistributionConfig`, a
+  toolkit update before H3. The README now puts the cutover before backend CD, gives the
+  pre-cutover comparison its own entry point, and prints `origin: alias|function` in Releasing
+  step 4. It defines one procedure, under which origin changes (releases) and backend writes never
+  overlap, and it documents the operator's backend deploy between H4 and H3.
+- **H2-02:** the upload is now conditional too. `update-function-code` passes the `$LATEST`
+  `RevisionId` read just before it, so all three writes are conditional.
+- **H2-03:** routine rollback goes only to the version recorded in the alias description. A
+  forward deploy writes `commit <sha> verified <time> previous <n>`, where `<n>` is the version
+  that served before it. The operator must name that version. It must still match `$LATEST`'s
+  configuration and pass the smoke test, and the alias write stays conditional. A rollback records
+  no predecessor, so a second rollback refuses. Older and never-promoted versions refuse too.
+  Exceptional recovery is a forward deploy of a revert commit. There's no bootstrap record for
+  version 1: until the first forward deploy there's nothing to roll back to, and that deploy
+  records version 1. A release that changes the function's configuration blocks rollback until
+  it's promoted, deliberately: rolling back would revert that change. The README's _Backend
+  rollback_ states the policy.
+- **H2-05:** H3's trigger bullet now names `COMPONENT_PATHS.backend`.
+- **H2-06:** the `CONFIG_FIELDS` comment names the projection, and when to revisit it.
+
+test:tools passes 290; the script has 30 tests. Mutation checks: disabling the CloudFront comparison, the stable-status
+list or the recorded-target check each fails a test.
+
 ### Task H3: `cd-backend.yml`
 
-- [ ] Same structure and tests as G3. Triggers: `push` paths `backend/**` plus G2b's `SHARED_PATHS`, `workflow_dispatch` (input `rollback-to`, optional version number), and
+**Preconditions:** H4 is done (H2-01), and a toolkit update has granted `gh-backend`
+`lambda:GetFunctionUrlConfig` and `cloudfront:GetDistributionConfig` (H2 follow-up): the script
+reads both before any write, so without them every run fails closed.
+
+- [ ] Same structure and tests as G3. Triggers: `push` paths `COMPONENT_PATHS.backend` plus G2b's `SHARED_PATHS` (verify the trigger list against `scripts/cd-freshness.mjs` when it lands), `workflow_dispatch` (input `rollback-to`, optional version number), and
       `workflow_call`, which Part I uses. `build` runs `pnpm turbo run build --filter=@portfolio/backend...`,
       zips `backend/dist/apps/contact` with `zipDirectory` from `scripts/release-assembly.mjs`
       (`node -e`), and writes `SHA256SUMS`. `deploy` uses `environment: prod` and role `gh-backend`,
@@ -2543,7 +2579,8 @@ whenever the check matters.
     this run, and its own build was right for its own commit.
 
   - **backend** is pending when any of these holds:
-    1. the `live` alias description has no `commit <sha> verified <time>`;
+    1. the `live` alias description has no `commit <sha> verified <time>` (a forward deploy writes
+       `commit <sha> verified <time> previous <n>`; a rollback writes `rollback to <n> from <m>`);
     2. the recorded commit is an ancestor of `R`, and `git log <recorded>..R -- <G2b backend paths>`
        is non-empty;
     3. **configuration or code changed after the live version was published:**
