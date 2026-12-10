@@ -211,12 +211,19 @@ that change set. The stack doesn't upload the site: [frontend CD](#frontend-cd) 
    | `PORTFOLIO_VALIDATION`                                    | `false` (`true` targets the validation stack)                                                                             |
    | `MESSAGES_BUCKET`                                         | Leave empty, or `pnpm dev` sends real email using `OWNER_EMAIL`                                                           |
 
-`PORTFOLIO_AWS_ACCOUNT` is the one repository secret (`gh secret list`): GitHub masks secrets in
-logs, not variables, and the account ID is never shown publicly. Set
-`PORTFOLIO_VALIDATION_AWS_ACCOUNT` as a secret too, only for validation releases. The repository
-variables `HOSTED_ZONE_ID`, `VITE_SITE_URL`, `VITE_CF_ANALYTICS_TOKEN` and
-`PORTFOLIO_RELEASE_AGE_RECIPIENT` (the owner's age public key) must be set (`gh variable list`).
-`PORTFOLIO_BOOTSTRAP_QUALIFIER` is optional and defaults to `portfolio`.
+Every workflow job that reads a value is tied to an environment, and both environments accept only
+`main`. `PORTFOLIO_AWS_ACCOUNT` is the one secret in each environment.
+The build jobs (the release build and frontend CD's build) use `prod-build`, which has no
+reviewer. Frontend CD's deploy uses `prod`, which requires one. The repository level holds none.
+
+- **`prod-build`:** the secret `PORTFOLIO_AWS_ACCOUNT` (GitHub masks secrets in logs, not
+  variables, and the account ID is never shown publicly) and the variables `HOSTED_ZONE_ID`,
+  `VITE_SITE_URL`, `VITE_CF_ANALYTICS_TOKEN` and `PORTFOLIO_RELEASE_AGE_RECIPIENT` (the owner's
+  age public key). Check with `gh secret list --env prod-build` and
+  `gh variable list --env prod-build`. For validation releases, also set the secret
+  `PORTFOLIO_VALIDATION_AWS_ACCOUNT` there. `PORTFOLIO_BOOTSTRAP_QUALIFIER` is optional and
+  defaults to `portfolio`.
+- **`prod`:** the secret `PORTFOLIO_AWS_ACCOUNT`, for the deploy role's ARN.
 
 ### Releasing
 
@@ -549,7 +556,7 @@ default without a destination prefix; the first release confirms it, plan step B
 
 - **Analytics:** Cloudflare Web Analytics, set up for `iwamototech.ca` without the Cloudflare proxy
   (the dashboard's Web Analytics page). Production builds embed the beacon tag from the
-  `VITE_CF_ANALYTICS_TOKEN` repository variable; the token is public. It counts the apex and `www`,
+  `VITE_CF_ANALYTICS_TOKEN` variable in `prod-build`; the token is public. It counts the apex and `www`,
   not `*.cloudfront.net` or local previews. There's no `integrity` attribute because Cloudflare
   doesn't version-pin the beacon script: the CSP pins its origin instead. Cloudflare's docs say it
   "does not collect or use your visitors' personal data" and are silent on cookies, storage and IP

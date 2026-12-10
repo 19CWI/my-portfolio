@@ -1937,6 +1937,22 @@ observations:
 - **Release-record evidence. Added to the verification below.**
 - **F-04 stays open for I1b.** No change.
 
+**Deviation (owner's direction, 2026-12-09): every job that reads a value is tied to an
+environment.** The owner created `prod-build` (only `main`, no reviewer, branch policy only) and
+copied in the build inputs: the variables `VITE_SITE_URL`, `VITE_CF_ANALYTICS_TOKEN`,
+`HOSTED_ZONE_ID`, `PORTFOLIO_RELEASE_AGE_RECIPIENT` and the secret `PORTFOLIO_AWS_ACCOUNT`. The
+`cd-frontend.yml` build job and the `deploy.yml` build job now declare
+`environment: { name: prod-build, deployment: false }`. They still have no `id-token` and no AWS
+access. Putting them in `prod` would have meant a second approval per run and would have exposed
+deploy values to `pnpm install` and the build. `deployment: false` (Actions, March 2026) keeps the
+values and protection rules without a deployment record, and it needs no custom protection rule.
+`prod` keeps `PORTFOLIO_AWS_ACCOUNT` for the deploy job. `ci.yml` reads nothing and stays without an
+environment, because a `main` policy would block pull-request CI. The tests assert the
+`prod-build` block on every CD build job and on the release build. After both builds pass on
+`prod-build`, the owner deletes the repository-level copies. Part H's `cd-backend` build inherits
+the same assertion. H and I add their values to the environment of the job that reads them, never
+to the repository.
+
 **Verification (operator):** After merging, `gh workflow run cd-frontend.yml --ref main`, approve
 `prod`, then `gh run watch <id> --exit-status`. `curl -sI https://iwamototech.ca/about/` should show
 `cache-control: public, max-age=0, must-revalidate`, and a hashed `/static/` file should show

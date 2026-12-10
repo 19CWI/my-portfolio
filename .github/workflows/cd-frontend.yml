@@ -48,9 +48,13 @@ permissions:
 
 jobs:
   # No AWS access: a production build (site URL and analytics token), packed and checksummed.
+  # prod-build (main only, no reviewer) holds its inputs; deployment: false records no deployment.
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment:
+      name: prod-build
+      deployment: false
     permissions:
       contents: read
     env:

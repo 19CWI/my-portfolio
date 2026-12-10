@@ -7,6 +7,9 @@ import { PROBE_PATH } from './frontend-deploy.mjs';
 const read = (path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const workflow = (name) =>
   readFileSync(new URL('../.github/workflows/' + name + '.yml', import.meta.url), 'utf8');
+/** Build jobs read their inputs from prod-build (main only, no reviewer) and record no deployment. */
+const BUILD_ENVIRONMENT =
+  /^ {4}environment:\r?\n {6}name: prod-build\r?\n {6}deployment: false\r?\n(?! {6})/m;
 
 test('manual releases are main-only, publish artifacts and have no AWS access', () => {
   const source = workflow('deploy');
@@ -19,10 +22,10 @@ test('manual releases are main-only, publish artifacts and have no AWS access', 
   assert.match(source, /actions\/upload-artifact@/);
   assert.match(source, /node scripts\/release-assembly\.mjs create/);
   assert.match(source, /contents: read/);
-  assert.doesNotMatch(
-    source,
-    /id-token:|configure-aws-credentials|\bcdk deploy\b|\bdeploy-aws\b|\benvironment:/,
-  );
+  assert.doesNotMatch(source, /id-token:|configure-aws-credentials|\bcdk deploy\b|\bdeploy-aws\b/);
+  // Its inputs come from prod-build alone; prod (which a deploy role trusts) never appears.
+  assert.match(jobBlock(source, 'build'), BUILD_ENVIRONMENT);
+  assert.equal(source.match(/environment:/g).length, 1);
 });
 
 test('release builds read the account IDs from secrets, which logs mask, never from variables', () => {
@@ -120,7 +123,7 @@ test('the README decrypts the release before prepare and names the account ID as
   }
   assert.ok(at < readme.indexOf('pnpm release:prepare "$release_dir"'), 'decrypt before prepare');
   assert.match(readme, /`PORTFOLIO_RELEASE_AGE_RECIPIENT`/);
-  assert.match(readme, /`PORTFOLIO_AWS_ACCOUNT` is the one repository secret/);
+  assert.match(readme, /`PORTFOLIO_AWS_ACCOUNT` is the one secret in each environment/);
   assert.doesNotMatch(readme, /workflows use no secrets/);
 });
 
@@ -464,7 +467,8 @@ test('CD workflows build without AWS and deploy from main through prod', () => {
     );
     // actions: read only for the freshness step's successor-run query (R-02).
     assert.equal(source.match(/actions: read/g).length, 1, at('actions: read once'));
-    assert.doesNotMatch(build, /id-token|environment:|configure-aws-credentials|secrets\./);
+    assert.doesNotMatch(build, /id-token|configure-aws-credentials|secrets\./);
+    assert.match(build, BUILD_ENVIRONMENT, at('build environment'));
 
     // The deploy job: prod, after the build, in the one production write queue, no install.
     assert.match(deploy, /^ {4}needs: build\r?$/m, at('needs build'));
