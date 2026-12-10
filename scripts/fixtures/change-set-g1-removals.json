@@ -1,0 +1,234 @@
+{
+  "_note": "G1's operator release (2026-12-09): the 15 rows as recorded, with the BucketDeployment resources removed. Row actions, types, IDs and replacement from the recorded table; Details reconstructed (the four alias records as recorded at H4).",
+  "ChangeSetId": "<elided>",
+  "Status": "CREATE_COMPLETE",
+  "Changes": [
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "AliasA040FEB8BA",
+        "ResourceType": "AWS::Route53::RecordSet",
+        "Replacement": "False",
+        "Details": [
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "AliasTarget",
+              "RequiresRecreation": "Never"
+            },
+            "Evaluation": "Dynamic",
+            "ChangeSource": "ResourceAttribute",
+            "CausingEntity": "SiteDistribution390DED28.DomainName"
+          }
+        ]
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "AliasA189FE2762",
+        "ResourceType": "AWS::Route53::RecordSet",
+        "Replacement": "False",
+        "Details": [
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "AliasTarget",
+              "RequiresRecreation": "Never"
+            },
+            "Evaluation": "Dynamic",
+            "ChangeSource": "ResourceAttribute",
+            "CausingEntity": "SiteDistribution390DED28.DomainName"
+          }
+        ]
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "AliasAAAA0089C2F1D",
+        "ResourceType": "AWS::Route53::RecordSet",
+        "Replacement": "False",
+        "Details": [
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "AliasTarget",
+              "RequiresRecreation": "Never"
+            },
+            "Evaluation": "Dynamic",
+            "ChangeSource": "ResourceAttribute",
+            "CausingEntity": "SiteDistribution390DED28.DomainName"
+          }
+        ]
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "AliasAAAA1509A1B0A",
+        "ResourceType": "AWS::Route53::RecordSet",
+        "Replacement": "False",
+        "Details": [
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "AliasTarget",
+              "RequiresRecreation": "Never"
+            },
+            "Evaluation": "Dynamic",
+            "ChangeSource": "ResourceAttribute",
+            "CausingEntity": "SiteDistribution390DED28.DomainName"
+          }
+        ]
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "CDKMetadata",
+        "ResourceType": "AWS::CDK::Metadata",
+        "Replacement": "Conditional",
+        "Details": [
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "Analytics",
+              "RequiresRecreation": "Never"
+            },
+            "Evaluation": "Static",
+            "ChangeSource": "DirectModification"
+          }
+        ]
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Remove",
+        "LogicalResourceId": "CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536",
+        "ResourceType": "AWS::Lambda::Function",
+        "Details": []
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Remove",
+        "LogicalResourceId": "CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265",
+        "ResourceType": "AWS::IAM::Role",
+        "Details": []
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Remove",
+        "LogicalResourceId": "CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRoleDefaultPolicy88902FDF",
+        "ResourceType": "AWS::IAM::Policy",
+        "Details": []
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Remove",
+        "LogicalResourceId": "SiteDeployShellAwsCliLayer033F91C4",
+        "ResourceType": "AWS::Lambda::LayerVersion",
+        "Details": []
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Remove",
+        "LogicalResourceId": "SiteDeployShellCustomResource35592FBE",
+        "ResourceType": "Custom::CDKBucketDeployment",
+        "Details": []
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Remove",
+        "LogicalResourceId": "SiteDeployStaticAwsCliLayer354EE0C7",
+        "ResourceType": "AWS::Lambda::LayerVersion",
+        "Details": []
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Remove",
+        "LogicalResourceId": "SiteDeployStaticCustomResource6BD5764C",
+        "ResourceType": "Custom::CDKBucketDeployment",
+        "Details": []
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "SiteDistribution390DED28",
+        "ResourceType": "AWS::CloudFront::Distribution",
+        "Replacement": "False",
+        "Details": [
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "DistributionConfig",
+              "RequiresRecreation": "Never"
+            },
+            "Evaluation": "Static",
+            "ChangeSource": "DirectModification"
+          }
+        ]
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "SiteSiteBucket7CA177D5",
+        "ResourceType": "AWS::S3::Bucket",
+        "Replacement": "False",
+        "Details": [
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "Tags",
+              "RequiresRecreation": "Never"
+            },
+            "Evaluation": "Static",
+            "ChangeSource": "DirectModification"
+          }
+        ]
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "SiteSiteBucketPolicy0953BA94",
+        "ResourceType": "AWS::S3::BucketPolicy",
+        "Replacement": "False",
+        "Details": [
+          {
+            "Target": {
+              "Attribute": "Properties",
+              "Name": "PolicyDocument",
+              "RequiresRecreation": "Never"
+            },
+            "Evaluation": "Static",
+            "ChangeSource": "DirectModification"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -2670,8 +2670,26 @@ template, ARNs and values elided)
   - The existing `inspectChangeSet` tests stay green (exit code 2 behavior unchanged for operators).
   - `guard <file>` CLI: trips on `change-set-g1-removals.json` with exactly its `Remove` rows, and is
     clean on the 11-row contact-code fixture. It makes no AWS call.
-- [ ] **Steps 2–4:** Fail, implement, pass.
+- [x] **Steps 2–4:** Fail, implement, pass. Tests are in `scripts/prepare-release.test.mjs` (27).
 - [ ] **Step 5:** Commit `feat(release): guard change sets and allow prepare from the infra pipeline`.
+- [ ] **Step 6 (M-01):** the parameter check in `release:verify` and README step 3, after the
+      no-change change-set probe confirms how `DescribeChangeSet` reports `UsePreviousValue` and
+      `NoEcho` values.
+
+**Deviations recorded 2026-12-10:**
+
+- `AWS::CDK::Metadata` is exempt from the `Conditional`-replacement rule. Every recorded change set
+  shows it as `Replacement: Conditional`, and it carries no runtime behavior.
+- G1's recorded change set trips on its 7 `Remove` rows **and** the static
+  `Modify AWS::S3::BucketPolicy SiteSiteBucketPolicy0953BA94` (the bucket policy dropped the
+  deployment role's grant). The step above expected only the removals. Tripping it is correct.
+- The four fixtures (`change-set-{contact-code,g1-removals,h1-alias,h4-cutover}.json`) are
+  reconstructed from the change-set tables recorded during G1, H1 and H4. Only H4's `Details` were
+  queried directly. The others follow the recorded Static/Dynamic split. ARNs are `<elided>`.
+- The post-H1 contact-code fixture waits for the first code release after H1. The H4 fixture
+  covers the alias-era re-evaluation of the 4 alias records in the meantime.
+- In pipeline mode a no-change result is also recognized when CDK deletes the empty change set
+  before it can be described (`ChangeSetNotFound`).
 
 ### Task I1b: deployment state (fourth review, finding 1; fifth review)
 

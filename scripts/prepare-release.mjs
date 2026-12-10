@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -73,6 +73,163 @@ export function inspectChangeSet(changeSet) {
     .map((change) => change.LogicalResourceId);
 }
 
+const resourceChanges = (changeSet) =>
+  (changeSet?.Changes ?? []).map(({ ResourceChange }) => ResourceChange).filter(Boolean);
+const details = (change) => (Array.isArray(change.Details) ? change.Details : []);
+const hasStatic = (change) => details(change).some((detail) => detail.Evaluation === 'Static');
+
+/**
+ * A row CloudFormation lists only because something it references may change: a Modify, not a
+ * replacement, whose every detail is a dynamic ResourceAttribute re-evaluation.
+ */
+function reevaluatedOnly(change) {
+  const all = details(change);
+  return (
+    change.Action === 'Modify' &&
+    change.Replacement !== 'True' &&
+    all.length > 0 &&
+    all.every(
+      (detail) => detail.ChangeSource === 'ResourceAttribute' && detail.Evaluation === 'Dynamic',
+    )
+  );
+}
+
+/** Resource types whose change alters who may do what, so a pipeline never applies them unasked. */
+const GUARDED_TYPES = ['AWS::Lambda::Permission', 'AWS::S3::BucketPolicy', 'AWS::SNS::TopicPolicy'];
+
+/**
+ * Decision 5: whether a change set needs the owner's explicit `allow-guarded-changes`. Re-evaluated
+ * rows never trip. Any other row trips on a removal, a possible replacement (except CDK's metadata
+ * row, which always reports Conditional), an IAM, permission or policy type, or any SES identity.
+ */
+export function guardChangeSet(changeSet) {
+  const reasons = [];
+  const reevaluated = [];
+  for (const change of resourceChanges(changeSet)) {
+    const label = `${change.Action} ${change.ResourceType} ${change.LogicalResourceId}`;
+    if (reevaluatedOnly(change)) {
+      reevaluated.push(label);
+      continue;
+    }
+    const replaces =
+      ['True', 'Conditional'].includes(change.Replacement) &&
+      change.ResourceType !== 'AWS::CDK::Metadata';
+    if (
+      change.Action === 'Remove' ||
+      replaces ||
+      change.ResourceType?.startsWith('AWS::IAM::') ||
+      GUARDED_TYPES.includes(change.ResourceType) ||
+      change.ResourceType === 'AWS::SES::EmailIdentity'
+    ) {
+      reasons.push(label);
+    }
+  }
+  return { tripped: reasons.length > 0, reasons, reevaluated };
+}
+
+/** Decision 4: a static change to the CSP headers policy or the SPA rewrite function. */
+export function siteEdgeChanged(changeSet) {
+  return resourceChanges(changeSet).some(
+    (change) =>
+      hasStatic(change) &&
+      (change.ResourceType === 'AWS::CloudFront::ResponseHeadersPolicy' ||
+        (change.ResourceType === 'AWS::CloudFront::Function' &&
+          change.LogicalResourceId?.startsWith('SiteSpaRewrite'))),
+  );
+}
+
+/** A static Modify of a Lambda function: $LATEST changes, so backend CD must promote it. */
+export function lambdaChanged(changeSet) {
+  return resourceChanges(changeSet).some(
+    (change) =>
+      change.Action === 'Modify' &&
+      change.ResourceType === 'AWS::Lambda::Function' &&
+      hasStatic(change),
+  );
+}
+
+const PIPELINE_WORKFLOW = '/.github/workflows/cd-infra.yml@refs/heads/main';
+
+/**
+ * Who is preparing: an operator outside GitHub, or cd-infra on main with the explicit pipeline flag.
+ * Anything else in GitHub Actions is refused.
+ */
+export function prepareContext(env) {
+  if (env.GITHUB_ACTIONS !== 'true') return 'operator';
+  if (
+    env.PORTFOLIO_PIPELINE_PREPARE === 'true' &&
+    typeof env.GITHUB_WORKFLOW_REF === 'string' &&
+    env.GITHUB_WORKFLOW_REF.endsWith(PIPELINE_WORKFLOW)
+  ) {
+    return 'pipeline';
+  }
+  throw new Error('Use an AWS operator session to prepare releases.');
+}
+
+/**
+ * CDK's prepare arguments. The pipeline passes no parameters, so CDK's default
+ * --previous-parameters keeps the owner and sender values and both SES decisions.
+ */
+export function cdkPrepareArgs({ app, stack, name, parameters }) {
+  return [
+    '--app',
+    app,
+    'deploy',
+    stack,
+    '--method',
+    'prepare-change-set',
+    '--change-set-name',
+    name,
+    '--require-approval',
+    'never',
+    ...Object.entries(parameters).flatMap(([key, value]) => [
+      '--parameters',
+      stack + ':' + key + '=' + value,
+    ]),
+  ];
+}
+
+const NO_CHANGES = /didn't contain changes|No updates are to be performed/;
+
+/**
+ * Whether preparation found nothing to change: CDK reported no changes, or the change set failed
+ * because it was empty, or CDK removed the empty change set before it could be described.
+ */
+export function noChanges({ cdkOutput = '', changeSet, missing = false }) {
+  if (missing || /\(no changes\)|No changes/.test(cdkOutput)) return true;
+  return changeSet?.Status === 'FAILED' && NO_CHANGES.test(changeSet.StatusReason ?? '');
+}
+
+/** The pipeline's outputs for one prepared change set (or none). */
+export function pipelineOutputs(changeSet) {
+  if (!changeSet) {
+    return {
+      outputs: {
+        'has-changes': 'false',
+        guard: 'clean',
+        'lambda-changed': 'false',
+        'site-edge-changed': 'false',
+      },
+      summary: ['No changes to prepare: nothing to execute.'],
+    };
+  }
+  const guard = guardChangeSet(changeSet);
+  return {
+    outputs: {
+      'has-changes': 'true',
+      'change-set-arn': changeSet.ChangeSetId,
+      guard: guard.tripped ? 'tripped' : 'clean',
+      'lambda-changed': String(lambdaChanged(changeSet)),
+      'site-edge-changed': String(siteEdgeChanged(changeSet)),
+    },
+    summary: [
+      `Guard: ${guard.tripped ? 'tripped' : 'clean'}`,
+      ...guard.reasons.map((reason) => `- trips: ${reason}`),
+      ...guard.reevaluated.map((row) => `- re-evaluated only: ${row}`),
+    ],
+  };
+}
+
 /**
  * Verifies the downloaded release, then copies it to a temporary directory and verifies the copy.
  * CDK writes into the assembly it deploys (for example, zipped assets under .cache), so it gets
@@ -99,9 +256,20 @@ export function requirePrepareSession(identity, target) {
   }
 }
 
+/** Appends name=value lines to $GITHUB_OUTPUT and lines to $GITHUB_STEP_SUMMARY. */
+function report(env, { outputs, summary }) {
+  if (!env.GITHUB_OUTPUT) throw new Error('GITHUB_OUTPUT is required in pipeline mode.');
+  appendFileSync(
+    env.GITHUB_OUTPUT,
+    Object.entries(outputs)
+      .map(([key, value]) => key + '=' + value + '\n')
+      .join(''),
+  );
+  if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, summary.join('\n') + '\n');
+}
+
 function prepare(directory, commit, run, digest) {
-  if (process.env.GITHUB_ACTIONS === 'true')
-    throw new Error('Use an AWS operator session to prepare releases.');
+  const context = prepareContext(process.env);
   if (
     !directory ||
     !/^[a-f0-9]{40}$/.test(commit ?? '') ||
@@ -112,10 +280,15 @@ function prepare(directory, commit, run, digest) {
       'Usage: pnpm release:prepare <release-directory> <commit> <run-id> <assembly-sha256>',
     );
   }
-  loadOperatorEnv();
+  // The pipeline never reads a .env file or takes parameter values: CDK keeps the previous ones.
+  if (context === 'operator') loadOperatorEnv();
   const env = process.env;
   const target = releaseTarget(env, { commit, run, digest });
-  const parameters = releaseParameters(env);
+  const parameters = context === 'operator' ? releaseParameters(env) : {};
+  const hide = (text) =>
+    [parameters.OwnerEmail, parameters.SenderEmail]
+      .filter(Boolean)
+      .reduce((out, value) => out.replaceAll(value, '<email>'), text);
   verifyRelease(directory, target);
 
   const cli = env.PORTFOLIO_CDK_CLI;
@@ -123,7 +296,11 @@ function prepare(directory, commit, run, digest) {
     throw new Error(
       'Set PORTFOLIO_CDK_CLI to the absolute path of the standalone CDK CLI entry point.',
     );
-  const runCdk = (args) => execFileSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
+  const runCdk = (args) =>
+    execFileSync(process.execPath, [cli, ...args], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
   if (runCdk(['--version']).trim().split(/\s+/)[0] !== CDK_CLI_VERSION) {
     throw new Error('Release preparation requires the reviewed CDK CLI ' + CDK_CLI_VERSION + '.');
   }
@@ -132,31 +309,20 @@ function prepare(directory, commit, run, digest) {
   });
   requirePrepareSession(JSON.parse(session), target);
   const name = 'portfolio-' + commit.slice(0, 12) + '-' + run + '-' + randomUUID().slice(0, 8);
+  const none = () => {
+    report(env, pipelineOutputs(undefined));
+    console.log('No changes to prepare.');
+  };
   const staged = stageAssembly(directory, target);
+  let cdkOutput = '';
   try {
-    runCdk([
-      '--app',
-      resolve(staged.path),
-      'deploy',
-      target.stack,
-      '--method',
-      'prepare-change-set',
-      '--change-set-name',
-      name,
-      '--require-approval',
-      'never',
-      ...Object.entries(parameters).flatMap(([key, value]) => [
-        '--parameters',
-        target.stack + ':' + key + '=' + value,
-      ]),
-    ]);
+    cdkOutput = runCdk(
+      cdkPrepareArgs({ app: resolve(staged.path), stack: target.stack, name, parameters }),
+    );
   } catch (error) {
     const diagnostic = [error.stdout, error.stderr].filter(Boolean).join('\n');
-    console.error(
-      diagnostic
-        .replaceAll(parameters.OwnerEmail, '<owner email>')
-        .replaceAll(parameters.SenderEmail, '<sender email>'),
-    );
+    if (context === 'pipeline' && noChanges({ cdkOutput: diagnostic })) return none();
+    console.error(hide(diagnostic));
     console.error('CDK did not prepare the release change set.');
     process.exitCode = 1;
     return;
@@ -164,30 +330,43 @@ function prepare(directory, commit, run, digest) {
     staged.cleanup();
   }
 
-  const output = execFileSync(
-    'aws',
-    [
-      'cloudformation',
-      'describe-change-set',
-      '--stack-name',
-      target.stack,
-      '--change-set-name',
-      name,
-      '--region',
-      target.region,
-      '--output',
-      'json',
-      '--query',
-      '{ChangeSetId:ChangeSetId,Status:Status,Changes:Changes}',
-    ],
-    { encoding: 'utf8' },
-  );
-  const changeSet = JSON.parse(output);
+  let changeSet;
+  try {
+    changeSet = JSON.parse(
+      execFileSync(
+        'aws',
+        [
+          'cloudformation',
+          'describe-change-set',
+          '--stack-name',
+          target.stack,
+          '--change-set-name',
+          name,
+          '--region',
+          target.region,
+          '--output',
+          'json',
+          '--query',
+          '{ChangeSetId:ChangeSetId,Status:Status,StatusReason:StatusReason,Changes:Changes}',
+        ],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+      ),
+    );
+  } catch (error) {
+    // CDK deletes a change set that holds no changes, so it can no longer be described.
+    if (context === 'pipeline' && /ChangeSetNotFound/.test(String(error.stderr))) return none();
+    throw error;
+  }
+  if (context === 'pipeline' && noChanges({ cdkOutput, changeSet })) return none();
   if (changeSet.Status !== 'CREATE_COMPLETE' || !changeSet.ChangeSetId) {
     throw new Error('No executable change set was prepared for ' + target.stack + '.');
   }
   console.log('Prepared change set: ' + changeSet.ChangeSetId);
   console.log('Commit ' + commit + ' · Run ' + run + ' · Assembly SHA-256 ' + digest);
+  if (context === 'pipeline') {
+    report(env, pipelineOutputs(changeSet));
+    return;
+  }
   const identities = inspectChangeSet(changeSet);
   if (identities.length) {
     console.error(
@@ -198,9 +377,20 @@ function prepare(directory, commit, run, digest) {
   }
 }
 
+/** `guard <describe-change-set.json>`: replays the guard on a saved change set, with no AWS call. */
+export function guardCli(path, { log = console.log } = {}) {
+  const { tripped, reasons, reevaluated } = guardChangeSet(JSON.parse(readFileSync(path, 'utf8')));
+  log('Guard: ' + (tripped ? 'tripped' : 'clean'));
+  for (const reason of reasons) log('- trips: ' + reason);
+  for (const row of reevaluated) log('- re-evaluated only: ' + row);
+  return tripped ? 1 : 0;
+}
+
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   try {
-    prepare(...process.argv.slice(2));
+    const [first, ...rest] = process.argv.slice(2);
+    if (first === 'guard') process.exitCode = guardCli(rest[0]);
+    else prepare(first, ...rest);
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
