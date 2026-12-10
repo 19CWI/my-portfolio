@@ -205,8 +205,18 @@ describe('frontend-deploy', () => {
     });
     assert.deepEqual(result, { bucket: 'b', distributionId: 'D', invalidationId: 'I123' });
 
-    const [describe_, getFunction, bundles, shell, invalidate, wait, prune, record, ...rest] =
-      calls;
+    const [
+      describe_,
+      getFunction,
+      pending,
+      bundles,
+      shell,
+      invalidate,
+      wait,
+      prune,
+      record,
+      ...rest
+    ] = calls;
     assert.deepEqual(rest, []);
     assert.deepEqual(describe_.args.slice(0, 4), [
       'cloudformation',
@@ -217,6 +227,14 @@ describe('frontend-deploy', () => {
     assert.deepEqual(getFunction.args.slice(0, 2), ['cloudfront', 'get-function']);
     assert.equal(option(getFunction.args, '--name'), 'PortfolioStack-spa-rewrite');
     assert.equal(option(getFunction.args, '--stage'), 'LIVE');
+
+    // Before the first upload, the record says a deploy is under way (F-04).
+    assert.ok(isRecord(pending));
+    assert.deepEqual(JSON.parse(pending.input), {
+      commit: COMMIT,
+      digest: treeDigest(dist),
+      pending: true,
+    });
 
     assert.deepEqual(bundles.args.slice(0, 4), [
       's3',
@@ -275,7 +293,7 @@ describe('frontend-deploy', () => {
     });
   });
 
-  it('writes no release record when any earlier step fails', (t) => {
+  it('leaves a pending record, never a complete one, when any step fails', (t) => {
     const dist = site(t);
     const steps = [
       (args) => args[0] === 'cloudformation',
@@ -300,7 +318,13 @@ describe('frontend-deploy', () => {
         /aws failed/,
         String(index),
       );
-      assert.ok(!calls.some(isRecord), `step ${index} wrote a record`);
+      const records = calls.filter(isRecord).map(({ input }) => JSON.parse(input));
+      // The guards run before any write; from the first upload on, only the pending record exists.
+      assert.deepEqual(
+        records,
+        index < 2 ? [] : [{ commit: COMMIT, digest: treeDigest(dist), pending: true }],
+        `step ${index}`,
+      );
     }
   });
 
@@ -319,7 +343,7 @@ describe('frontend-deploy', () => {
     }
   });
 
-  it('repeats the whole sequence on a re-run and writes the record only at the end', (t) => {
+  it('repeats the whole sequence on a re-run and writes the complete record only at the end', (t) => {
     const dist = site(t);
     const failing = stubAws({ failOn: (args) => args[1] === 'create-invalidation' });
     assert.throws(() =>
@@ -331,7 +355,7 @@ describe('frontend-deploy', () => {
         commit: COMMIT,
       }),
     );
-    assert.ok(!failing.calls.some(isRecord));
+    assert.ok(failing.calls.filter(isRecord).every(({ input }) => JSON.parse(input).pending));
     const rerun = stubAws();
     deploySite({
       distDir: dist,
@@ -347,7 +371,8 @@ describe('frontend-deploy', () => {
     );
     assert.ok(rerun.calls.some(({ args }) => args[1] === 'cp' && args[3] === 's3://b/'));
     assert.ok(isRecord(rerun.calls.at(-1)));
-    assert.equal(rerun.calls.filter(isRecord).length, 1);
+    assert.equal(JSON.parse(rerun.calls.at(-1).input).pending, undefined);
+    assert.equal(rerun.calls.filter(isRecord).length, 2);
   });
 
   it('refuses a build with a symbolic link before any call', (t) => {
@@ -485,6 +510,10 @@ describe('frontend-deploy', () => {
             calls.findIndex(isUpload),
         );
         assert.ok(calls.at(-1) && isRecord(calls.at(-1)));
+        // No pending record: an interrupted first publication must leave the record absent, or
+        // the retry would no longer qualify for first publication (CD-01). Absent reads as pending.
+        assert.equal(calls.filter(isRecord).length, 1);
+        assert.equal(JSON.parse(calls.at(-1).input).pending, undefined);
       }
     }
   });

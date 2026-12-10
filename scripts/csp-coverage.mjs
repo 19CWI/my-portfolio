@@ -55,11 +55,16 @@ function scriptsIn(html) {
   return out;
 }
 
+/**
+ * A policy's directives by lowercase name. A browser enforces the first occurrence of a directive
+ * and ignores any later duplicate (CSP Level 3, "parse a serialized CSP"), so the first one wins
+ * here too: reading a later, looser duplicate could pass a page the browser blocks.
+ */
 function directives(csp) {
   const map = new Map();
   for (const part of csp.split(';')) {
     const [name, ...sources] = part.trim().split(/\s+/);
-    if (name) map.set(name.toLowerCase(), sources);
+    if (name && !map.has(name.toLowerCase())) map.set(name.toLowerCase(), sources);
   }
   return map;
 }
@@ -136,6 +141,45 @@ export function coverageProblems(distDir, csp) {
     problems.push('the build loads an external script but connect-src allows no beacon origin');
   }
   if (externalScripts === 0 && (scriptSrc.some(isOrigin) || connectSrc.some(isOrigin))) {
+    problems.push(
+      'the build has no external script, but script-src or connect-src lists an https:// origin',
+    );
+  }
+  for (const keyword of UNSAFE) {
+    if (csp.includes(keyword)) problems.push(`the CSP contains ${keyword}`);
+  }
+  return problems;
+}
+
+/**
+ * Problems that keep `csp` from serving a build with these script requirements (a release
+ * record's `inlineScriptHashes` and `scriptOrigins`): the policy half of coverageProblems, for a
+ * build that is no longer on disk. The Cloudflare beacon is recognized by its origin, since a
+ * record keeps origins only, so any script from that origin requires the beacon endpoint.
+ */
+export function requirementProblems({ inlineScriptHashes, scriptOrigins }, csp) {
+  const problems = [];
+  const policy = directives(csp);
+  const scriptSrc = policy.get('script-src') ?? [];
+  const connectSrc = policy.get('connect-src') ?? [];
+  for (const hash of inlineScriptHashes) {
+    if (!scriptSrc.includes(hash)) problems.push(`inline script ${hash} is not in script-src`);
+  }
+  for (const origin of scriptOrigins) {
+    if (!scriptSrc.includes(origin)) {
+      problems.push(`external script origin ${origin} is not in script-src`);
+    }
+  }
+  if (scriptOrigins.includes(new URL(CLOUDFLARE_BEACON).origin)) {
+    if (!connectSrc.includes(CLOUDFLARE_ENDPOINT)) {
+      problems.push(
+        `the build loads the Cloudflare beacon but connect-src lacks ${CLOUDFLARE_ENDPOINT}`,
+      );
+    }
+  } else if (scriptOrigins.length > 0 && !connectSrc.some(isOrigin)) {
+    problems.push('the build loads an external script but connect-src allows no beacon origin');
+  }
+  if (scriptOrigins.length === 0 && (scriptSrc.some(isOrigin) || connectSrc.some(isOrigin))) {
     problems.push(
       'the build has no external script, but script-src or connect-src lists an https:// origin',
     );

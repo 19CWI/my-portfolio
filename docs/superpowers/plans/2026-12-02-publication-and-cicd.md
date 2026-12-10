@@ -2877,11 +2877,77 @@ whenever the check matters.
   - `it('never reads the function configuration')`: the injected `aws` throws on
     `get-function-configuration`, `get-function` and `list-versions-by-function`, and every test
     still passes.
-- [ ] **Step 2 (agent, no credentials): determinism.** Build `@portfolio/frontend` twice from a
+- [x] **Step 2 (agent, no credentials): determinism.** Build `@portfolio/frontend` twice from a
       clean checkout with the same env, and compare `treeDigest`. They must be equal, or rule 4
       would fire on every run. If they differ, find the varying file with `diff -r` and **stop**:
       the owner decides between making that output deterministic and narrowing the digest.
-- [ ] **Steps 3–5:** Fail, implement, pass. Commit `feat(release): derive pending deploys from public records and the live edge`.
+- [x] **Steps 3–5:** Fail, implement, pass. Commit `feat(release): derive pending deploys from public records and the live edge`.
+
+**Recorded 2026-12-10:**
+
+- **Determinism.** Two builds of `e2a07a0` (`frontend/dist` and `dist-ssr` removed before each, the
+  same `VITE_SITE_URL` and a placeholder `VITE_CF_ANALYTICS_TOKEN`) gave identical trees: 17 files,
+  digest `172375da…`, and `diff -rq` was silent. No checkout path appears in the output. The one
+  time-dependent value is the footer year in the prerendered pages (`© <span>2026</span>`). From 1
+  January a fresh build differs from the live one, so the frontend reads as pending until it is
+  redeployed. That is correct, because the live footer is stale. A build that straddles midnight
+  UTC on 1 January is the only case where two builds of one input differ.
+- **F-04.** `deploySite` writes `{ commit, digest, pending: true }` to `_release/frontend.json`
+  after both guards and before the first upload, and the complete record last. The frontend role
+  may overwrite the record but not read or delete it, so the marker is an overwrite. First
+  publication skips the marker: its precondition is an absent record, and a pending marker left
+  by an interrupted first run would block both retry modes (CD-01). An absent record already reads
+  as pending. Tests: the order of writes, only a pending record after a failure at any upload
+  step, a complete record last on the re-run, and no marker in first publication.
+- **Deviations.**
+  - The live-CSP check compares the record's `inlineScriptHashes` and `scriptOrigins` with the
+    `script-src` tokens of the CSP that `cspFromHeaders` reads from a `HEAD` of
+    `https://iwamototech.ca/about` (`redirect: manual`, as `curl -sI`). It has its own directive
+    parser, so `csp-coverage.mjs` (a frontend CD control) is unchanged.
+  - `ContactFunction1CFEEAD3` is pinned by a new `infra/test/portfolio-stack.test.ts` case, since
+    rule 3 of the backend reads its `LastUpdatedTimestamp` by that ID.
+  - A recorded commit unrelated to `R` (neither ancestor nor descendant) is pending for both
+    components. A rollback description (`rollback to <n> from <m>`) is pending under backend rule 1.
+  - The setup read (stack outputs for the bucket and function name) failing makes both pending.
+  - The tests' `treeDigest` cases already existed from G2 (`build-digest.test.mjs`).
+
+**Differential review 2026-12-10 (`docs/security-audits/PORTFOLIO_DEPLOY_STATE_DIFFERENTIAL_REVIEW_2026-12-10_95745CD.md`):**
+
+- **DS-01 (medium), the frontend could read as current without a healthy, enforcing edge. Fixed.**
+  The reader uses the publisher's gate, `enforcingCspFromHeaders`: a 2xx with exactly one enforcing
+  `Content-Security-Policy`. A redirect, an error status or a Report-Only policy alone reads as
+  unknown, so the frontend is pending. Fetch joins repeated headers with `, `, so each policy is put
+  on its own line first, and two enforcing policies read as ambiguous. The comparison is the new
+  `requirementProblems` in `csp-coverage.mjs`: the policy half of `coverageProblems`, run on the
+  record's `inlineScriptHashes` and `scriptOrigins`. It covers the hashes and origins in
+  `script-src`, the beacon endpoint in `connect-src` (the beacon is recognized by its origin, since
+  a record keeps origins only), no `https://` origin for a build without external scripts, and no
+  unsafe keyword. Existing records need no new field.
+- **DS-02 (medium), a merge could hide a backend change. Fixed.** The backend history check is
+  `git log --first-parent`, as cd-freshness reads main (CD-02), so each merge is diffed against
+  its first parent. A real-git test merges a topic that never touched `backend/` while resolving
+  `backend/` to the topic's older tree: plain `git log` shows nothing, `--first-parent` shows the
+  merge, and the reader reports the backend pending.
+- **DS-03 (low), a partial record schema. Fixed.** `recordShape` accepts exactly the two shapes the
+  publisher writes: `{ commit, digest, pending: true }`, or the five complete fields with no
+  `pending`. Commits and digests must be strings, hashes `'sha256-…'`, origins bare `https://`
+  origins and routes absolute paths. Anything else, including a `pending` other than `true`, is
+  malformed, and so pending. Existing complete records (which omit `pending`) are unchanged.
+- **Linked F-04 test.** It starts from a bucket holding a complete record, runs `deploySite` until
+  the page copy fails after the bundle upload, and feeds the stored record to the reader. The
+  reader reports "a frontend deploy started and did not finish".
+- **I4 concurrency.** `complete` joins `prod-write`, recorded in I4.
+- **Follow-up 2026-12-10 (`…/PORTFOLIO_DEPLOY_STATE_FOLLOW_UP_2026-12-10_09DC621.md`): DS-01
+  duplicate directives. Fixed.** DS-02 and DS-03 closed. Within one policy, the shared
+  `directives()` parser kept the last duplicate directive, while a browser enforces the first and
+  ignores later ones. It now keeps the first, with names compared case-insensitively. This also
+  closes the same gap in the publisher's `coverageProblems`, which shares the parser. Tests: a
+  leading narrow `script-src` (either case) fails both `coverageProblems` and
+  `requirementProblems`, a later `connect-src` can't supply the beacon endpoint, and the reader
+  reports the frontend pending.
+- **Backend evidence.** The reader relies on the alias's writers and the stack's update time. Direct
+  Lambda drift outside CloudFormation and backend CD stays outside its evidence, by the role
+  boundary that keeps it away from the function configuration.
 
 ### Task I2: removed (Decision 14)
 
@@ -3010,8 +3076,13 @@ never check-only output`, `the analytics token reaches production builds only` a
        from main." Otherwise the old stack could be healthy and the live state clean while the
        release never happened.
     2. **Nothing is pending:** `node scripts/deploy-state.mjs "$GITHUB_SHA" "${{ needs.build.outputs.frontend-digest }}" --require-none`.
-       It fails with "Pending: <components>. Dispatch `gh workflow run cd-infra.yml --ref main`;
-       it deploys pending components even with an empty change set."
+
+    **I1b review (2026-12-10, I4 integration):** `complete` joins the writer queue,
+    `concurrency: { group: prod-write, cancel-in-progress: false, queue: max }`, so no frontend or
+    backend deploy can run between its reads of the record, the edge and the alias. It runs after
+    both chained jobs have finished, as `needs` already requires.
+    It fails with "Pending: <components>. Dispatch `gh workflow run cd-infra.yml --ref main`;
+    it deploys pending components even with an empty change set."
 
     The run is green only when this job is.
 

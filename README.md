@@ -393,11 +393,17 @@ missing or changed, which also completes a sync that stopped part-way.
   - that the live `/about` response is 2xx and carries an enforcing CSP covering this build.
 
   Then it uploads in this order:
-  1. hashed bundles;
-  2. pages;
-  3. an invalidation;
-  4. pruning of old bundles, within `static/` only;
-  5. last, the release record `_release/frontend.json`.
+  1. a pending release record (`{ commit, digest, pending: true }`), so a deploy that stops
+     part-way never leaves the previous build's record describing a mixed site. A first
+     publication skips this step, because its retry needs the record still absent;
+  2. hashed bundles;
+  3. pages;
+  4. an invalidation;
+  5. pruning of old bundles, within `static/` only;
+  6. last, the complete release record `_release/frontend.json`.
+
+  Infra CD reads that record with `scripts/deploy-state.mjs` to decide whether the frontend is
+  pending. A missing, pending or malformed record always counts as pending.
 
   It never writes or deletes `assets/` (that belongs to `pnpm assets:sync`).
 

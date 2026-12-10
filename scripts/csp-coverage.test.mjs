@@ -11,6 +11,7 @@ import {
   cspFromHeaders,
   cspFromTemplate,
   enforcingCspFromHeaders,
+  requirementProblems,
   stackTemplatePath,
 } from './csp-coverage.mjs';
 
@@ -83,6 +84,33 @@ test('a build without analytics is covered by self and its hashes', () => {
 test('a build with the beacon is covered when both Cloudflare origins are allowed', () => {
   const dist = dir({ 'index.html': page(BEACON), 'about/index.html': page(BEACON) });
   assert.deepEqual(coverageProblems(dist, policy(CLOUDFLARE)), []);
+});
+
+test('reads the first of duplicate directives, as a browser enforces it', () => {
+  // A browser enforces the first script-src and ignores the later, looser one.
+  const dist = dir({ 'index.html': page(BEACON) });
+  for (const narrow of ["script-src 'self'", "SCRIPT-SRC 'self'"]) {
+    const csp = narrow + '; ' + policy({ ...CLOUDFLARE });
+    assert.ok(coverageProblems(dist, csp).some((problem) => /is not in script-src/.test(problem)));
+    const record = { inlineScriptHashes: [hash(THEME)], scriptOrigins: CLOUDFLARE.scriptOrigins };
+    assert.ok(
+      requirementProblems(record, csp).some((problem) => /is not in script-src/.test(problem)),
+    );
+  }
+  // The same policy without the leading duplicate is covered.
+  assert.deepEqual(coverageProblems(dist, policy({ ...CLOUDFLARE })), []);
+  assert.deepEqual(
+    requirementProblems(
+      { inlineScriptHashes: [hash(THEME)], scriptOrigins: CLOUDFLARE.scriptOrigins },
+      policy({ ...CLOUDFLARE }),
+    ),
+    [],
+  );
+  // A later duplicate connect-src can't supply the beacon endpoint either.
+  const late =
+    policy({ scriptOrigins: CLOUDFLARE.scriptOrigins }) +
+    '; connect-src https://cloudflareinsights.com';
+  assert.ok(coverageProblems(dist, late).some((problem) => /connect-src lacks/.test(problem)));
 });
 
 test('reports an inline script whose hash is not allowed, CRLF normalized', () => {
