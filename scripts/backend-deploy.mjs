@@ -317,8 +317,9 @@ function moveAlias(aws, functionName, version, revisionId, description) {
 }
 
 /**
- * Uploads `zipPath`, publishes, verifies, smoke-tests and promotes. `live` moves only after the
- * promoted version holds this build and $LATEST's configuration and answers the smoke test.
+ * Uploads `zipPath` if $LATEST holds other code, reuses or publishes a version, verifies,
+ * smoke-tests and promotes. `live` moves only after the promoted version holds this build and
+ * $LATEST's configuration and answers the smoke test.
  */
 export function deployFunction({
   zipPath,
@@ -334,66 +335,71 @@ export function deployFunction({
   const functionName = contactFunction(stack, aws);
   const alias = liveAlias(aws, functionName);
   const before = publishedVersions(aws, functionName);
-  const { RevisionId: uploadBase } = lambda(aws, [
-    'get-function-configuration',
-    '--function-name',
-    functionName,
-    '--query',
-    '{RevisionId: RevisionId}',
-  ]);
 
-  lambda(aws, [
-    'update-function-code',
-    '--function-name',
-    functionName,
-    '--zip-file',
-    `fileb://${zipPath}`,
-    '--revision-id',
-    uploadBase,
-    '--query',
-    '{CodeSha256: CodeSha256}',
-  ]);
-  aws(['lambda', 'wait', 'function-updated-v2', '--function-name', functionName]);
-
-  const latest = configuration(aws, functionName);
+  // Lambda publishes a new version after any code upload, even of identical bytes (H3's reuse
+  // gate published a duplicate): upload only when $LATEST holds other code.
+  let latest = configuration(aws, functionName);
   if (latest.CodeSha256 !== codeSha256) {
-    throw new Error(
-      '$LATEST does not hold this build (CodeSha256); was the function updated concurrently?',
-    );
-  }
-  // Lambda publishes only when code or configuration changed since the last version, and doesn't
-  // document the response otherwise: the returned Version is a hint, verified below. The
-  // preconditions refuse if $LATEST changed since it was read.
-  const hint = lambda(aws, [
-    'publish-version',
-    '--function-name',
-    functionName,
-    '--code-sha256',
-    codeSha256,
-    '--revision-id',
-    latest.RevisionId,
-    '--query',
-    '{Version: Version}',
-  ]).Version;
-  const verifiedAt = now().toISOString();
-
-  const published = publishedVersions(aws, functionName);
-  const candidates = [...new Set([...(isVersion(hint) ? [hint] : []), ...published])];
-  let version;
-  let firstDifference;
-  for (const candidate of candidates) {
-    const fields = differences(configuration(aws, functionName, candidate), latest, codeSha256);
-    if (fields.length === 0) {
-      version = candidate;
-      break;
+    lambda(aws, [
+      'update-function-code',
+      '--function-name',
+      functionName,
+      '--zip-file',
+      `fileb://${zipPath}`,
+      '--revision-id',
+      latest.RevisionId,
+      '--query',
+      '{CodeSha256: CodeSha256}',
+    ]);
+    aws(['lambda', 'wait', 'function-updated-v2', '--function-name', functionName]);
+    latest = configuration(aws, functionName);
+    if (latest.CodeSha256 !== codeSha256) {
+      throw new Error(
+        '$LATEST does not hold this build (CodeSha256); was the function updated concurrently?',
+      );
     }
-    firstDifference ??= `version ${candidate} differs in ${fields.join(', ')}`;
+  }
+
+  /** The first of `candidates` that holds this build and $LATEST's configuration. */
+  const find = (candidates) => {
+    let firstDifference;
+    for (const candidate of candidates) {
+      const fields = differences(configuration(aws, functionName, candidate), latest, codeSha256);
+      if (fields.length === 0) return { version: candidate };
+      firstDifference ??= `version ${candidate} differs in ${fields.join(', ')}`;
+    }
+    return { firstDifference };
+  };
+
+  // An existing version that already holds this build and configuration is reused: publishing
+  // would add only an identical copy.
+  let { version, firstDifference } = find(before);
+  if (!version) {
+    // Lambda doesn't document the response when nothing changed since the last version: the
+    // returned Version is a hint, verified below. The preconditions refuse if $LATEST changed
+    // since it was read.
+    const hint = lambda(aws, [
+      'publish-version',
+      '--function-name',
+      functionName,
+      '--code-sha256',
+      codeSha256,
+      '--revision-id',
+      latest.RevisionId,
+      '--query',
+      '{Version: Version}',
+    ]).Version;
+    const published = publishedVersions(aws, functionName);
+    ({ version, firstDifference } = find([
+      ...new Set([...(isVersion(hint) ? [hint] : []), ...published]),
+    ]));
   }
   if (!version) {
     throw new Error(
       `No published version holds this build and configuration${firstDifference ? ` (${firstDifference})` : ''}; live is unchanged.`,
     );
   }
+  const verifiedAt = now().toISOString();
 
   smokeTest(aws, functionName, version);
   // The version that served before this one. A retry that finds its version already on `live`

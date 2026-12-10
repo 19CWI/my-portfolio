@@ -84,8 +84,11 @@ const badRequest = (value) => ({ statusCode: 400, body: JSON.stringify(value) })
 
 /**
  * A stub `aws` over a small Lambda and CloudFront model. `versions` maps published numbers to
- * configurations; `publish` decides what publish-version returns and whether it adds a version;
- * `origins` are the distribution's origin domains.
+ * configurations; `origins` are the distribution's origin domains. `publish` decides what
+ * publish-version does: 'lambda' as Lambda does (a new version only if $LATEST changed since the
+ * last publish, and any code upload counts, even of identical bytes), 'new' always adds one,
+ * 'hidden' adds one but answers $LATEST, a function `(add) => Version` decides itself, and any
+ * other string is returned without adding.
  */
 function stubAws({
   zipSha,
@@ -100,14 +103,22 @@ function stubAws({
   origins = ALIAS_ORIGINS,
   description = DEPLOYED,
   distributionStatus = 'Deployed',
+  latestSha = 'old-sha',
 } = {}) {
   const state = {
     versions: { ...versions },
     alias,
     description,
     aliasRevision: 'alias-rev-1',
-    latest: config('old-sha'),
+    latest: config(latestSha),
     latestRevision: 'latest-rev-1',
+    changed: false,
+  };
+  const add = () => {
+    const next = String(Math.max(0, ...Object.keys(state.versions).map(Number)) + 1);
+    state.versions[next] = { ...state.latest };
+    state.changed = false;
+    return next;
   };
   const calls = [];
   const aws = (args) => {
@@ -143,7 +154,8 @@ function stubAws({
       case 'update-function-code':
         precondition(args, state.latestRevision);
         state.latest = config(zipSha, latestOverrides);
-        state.latestRevision = 'latest-rev-2';
+        state.latestRevision = `latest-rev-${calls.length}`;
+        state.changed = true;
         return JSON.stringify({ CodeSha256: zipSha });
       case 'wait':
         return '';
@@ -152,10 +164,15 @@ function stubAws({
         if (option(args, '--code-sha256') !== state.latest.CodeSha256) {
           throw new Error('InvalidParameterValueException');
         }
-        if (publish === 'new') {
-          const next = String(Math.max(0, ...Object.keys(state.versions).map(Number)) + 1);
-          state.versions[next] = { ...state.latest };
-          return JSON.stringify({ Version: next });
+        if (typeof publish === 'function') return JSON.stringify({ Version: publish(add) });
+        if (publish === 'new') return JSON.stringify({ Version: add() });
+        if (publish === 'hidden') {
+          add();
+          return JSON.stringify({ Version: '$LATEST' });
+        }
+        if (publish === 'lambda') {
+          const newest = String(Math.max(...Object.keys(state.versions).map(Number)));
+          return JSON.stringify({ Version: state.changed ? add() : newest });
         }
         return JSON.stringify({ Version: publish });
       }
@@ -336,7 +353,7 @@ describe('deployFunction', () => {
     assert.equal(update[update.indexOf('--name') + 1], ALIAS);
     const publish = stub.calls.find((args) => args[1] === 'publish-version');
     assert.equal(publish[publish.indexOf('--code-sha256') + 1], sha);
-    assert.equal(publish[publish.indexOf('--revision-id') + 1], 'latest-rev-2');
+    assert.equal(publish[publish.indexOf('--revision-id') + 1], stub.state.latestRevision);
     assert.equal(update[update.indexOf('--revision-id') + 1], 'alias-rev-1');
     // No --publish: publishing is a separate, verified step.
     assert.ok(!stub.calls.some((args) => args.includes('--publish')));
@@ -389,28 +406,71 @@ describe('deployFunction', () => {
     const result = deploy(stub, path);
     assert.equal(result.version, '8');
     assert.equal(result.reused, true);
+    assert.ok(!commands(stub.calls).includes('publish-version'), 'no identical copy is published');
     const invoke = stub.calls.find((args) => args[1] === 'invoke');
     assert.equal(invoke[invoke.indexOf('--qualifier') + 1], '8');
     assert.equal(stub.state.alias, '8');
   });
 
+  it('skips the upload when $LATEST already holds this build', (t) => {
+    const { path, sha } = zip(t);
+    // An infra release staged this build; no version holds it with this configuration yet.
+    const stub = stubAws({ zipSha: sha, latestSha: sha });
+    const result = deploy(stub, path);
+    assert.ok(!commands(stub.calls).includes('update-function-code'));
+    const publish = stub.calls.find((args) => args[1] === 'publish-version');
+    assert.equal(option(publish, '--revision-id'), 'latest-rev-1', 'conditional on the read');
+    assert.equal(result.version, '8');
+    assert.equal(result.reused, false);
+  });
+
+  it('a re-run after a rollback reuses the promoted version (H3 reuse gate)', (t) => {
+    const { path, sha } = zip(t);
+    // As live on 2026-12-10: version 1 from CDK, version 2 from the first deploy (same bytes),
+    // then a rollback to 1. Lambda publishes after any upload, so uploading again made version 3.
+    const stub = stubAws({
+      zipSha: sha,
+      latestSha: sha,
+      versions: { 1: config(sha), 2: config(sha) },
+      alias: '1',
+      description: 'rollback to 1 from 2',
+      publish: 'lambda',
+    });
+    const result = deploy(stub, path);
+    assert.deepEqual([result.version, result.reused, result.rollbackTarget], ['2', true, '1']);
+    assert.ok(!commands(stub.calls).includes('update-function-code'));
+    assert.ok(!commands(stub.calls).includes('publish-version'));
+    assert.deepEqual(Object.keys(stub.state.versions), ['1', '2'], 'no version 3');
+    assert.match(stub.state.description, /previous 1$/);
+  });
+
+  it("a deploy, rollback and re-run of one build publish once under Lambda's rules", (t) => {
+    const { path, sha } = zip(t);
+    const stub = stubAws({ zipSha: sha, publish: 'lambda' });
+    assert.equal(deploy(stub, path).version, '8');
+    rollback({ version: '7', aws: stub.aws });
+    const again = deploy(stub, path);
+    assert.deepEqual([again.version, again.reused], ['8', true]);
+    assert.deepEqual(Object.keys(stub.state.versions), ['7', '8']);
+  });
+
   it('does not trust the publish response', (t) => {
     const { path, sha } = zip(t);
-    // publish-version answers $LATEST; the matching version is found by listing.
+    // publish-version publishes but answers $LATEST; the new version is found by listing.
     const listed = stubAws({
       zipSha: sha,
-      versions: { 7: config('old-sha'), 8: config(sha), 9: config('other-sha') },
-      publish: '$LATEST',
+      versions: { 7: config('old-sha'), 9: config('other-sha') },
+      publish: 'hidden',
     });
-    assert.equal(deploy(listed, path).version, '8');
+    assert.equal(deploy(listed, path).version, '10');
 
-    // publish-version names a version whose configuration differs; a later match is still found.
+    // publish-version names a version whose configuration differs; the new one is still found.
     const wrongHint = stubAws({
       zipSha: sha,
-      versions: { 7: config('old-sha'), 8: config(sha), 9: config(sha, { MemorySize: 1024 }) },
-      publish: '9',
+      versions: { 7: config('old-sha'), 9: config(sha, { MemorySize: 1024 }) },
+      publish: (add) => (add(), '9'),
     });
-    assert.equal(deploy(wrongHint, path).version, '8');
+    assert.equal(deploy(wrongHint, path).version, '10');
 
     // No version matches: nothing is invoked or promoted.
     const none = stubAws({

@@ -2322,8 +2322,11 @@ Deviations:
 high, four medium and two low findings. All are fixed; H2-06 keeps one deliberate limit.
 
 - **H2-01 (high), fixed by order and a gate:** in the `function` stage CloudFront calls
-  `$LATEST`, so `update-function-code` served the candidate before its smoke test. Uploading
-  elsewhere can't avoid that, since CI's zip never equals CDK's asset bytes. The stack now outputs
+  `$LATEST`, so `update-function-code` served the candidate before its smoke test. The order
+  is still needed even though CI's zip turned out byte-identical to CDK's asset (both come from
+  `zipDirectory`; H3 live showed one `CodeSha256` across versions 1–3). That was assumed
+  otherwise here, but any upload of different code would have served before its smoke test. The
+  stack now outputs
   `ContactOrigin`, and `deploy` and `rollback` both refuse unless it is `alias-with-fallback`
   or `alias`. A missing output (any stack released before this change) refuses too. **H4 now
   runs before H3**: `live` is version 1, which the H1 release published from the same asset as
@@ -2461,6 +2464,41 @@ Deviations:
 and `cloudfront:GetDistribution` (H2's `toolkit.mjs`, already on `main`). Without it the script
 fails before any write. Merging this PR starts a run, since the workflow file is one of its own
 push paths. Leave that run waiting for approval until the toolkit update is done.
+
+**Live (2026-12-10):** the toolkit update ran first (`toolkit_wait=0`). A read-back of
+`gh-backend`'s policy showed `lambda:GetFunctionUrlConfig` and `cloudfront:GetDistribution`.
+Merging #50 (`7be0d8e`) started `cd-backend` run `48597295312` and a `cd-frontend` run (#50
+changed `scripts/cd-freshness.mjs`, a frontend deploy control). The backend's deploy job queued in
+`prod-write` first, so it ran first, and the frontend's no-op redeploy followed.
+
+- **Deploy:** `Promoted new version 2 to live (previous 1).` The alias description is
+  `commit 7be0d8e… verified 2026-12-10T16:52:46.479Z previous 1`, step 4 printed
+  `live (version 2) matches $LATEST`, and one form message delivered one email.
+- **Rollback:** a `rollback-to=1` dispatch moved `live` to 1, with `rollback to 1 from 2`.
+- **Reuse gate: failed.** Re-running `48597295312` printed `Promoted new version 3 to live
+(previous 1).` Versions 1, 2, 3 and `$LATEST` share one `CodeSha256`, and versions 2 and 3
+  match in every configuration field (including `RuntimeVersionConfig`). So the build is
+  reproducible, and so is the zip: CI's equals CDK's. What failed was the assumption that Lambda
+  doesn't publish when nothing changed. Lambda publishes after any `update-function-code`, even
+  of identical bytes: each upload moved `LastModified`, and `publish-version` added a copy. Version 2
+  repeats version 1 for the same reason. Nothing unsafe went live: version 3 passed the smoke
+  test before `live` moved, and it holds the same code and configuration.
+- **Fix (branch `fix/backend-reuse`):** `deploy` uploads only when `$LATEST` holds other code,
+  conditional on the `RevisionId` it read. It then reuses the newest published version that holds
+  this build and `$LATEST`'s configuration, and publishes only when none does. Publishing keeps
+  its preconditions and the listing check. The test stub now follows Lambda's rule: a version
+  only if `$LATEST` changed since the last publish, with any upload counting. Regression tests
+  replay the live sequence (versions 1 and 2 of one build, `live` rolled back to 1): the re-run
+  reuses 2, with no upload, no publish and `previous 1`. A deploy, rollback and re-run of one
+  build publishes once. Against the merged script, these and the strengthened reuse test fail
+  (version 3 again); with the fix they pass. The script has 36 tests.
+- **Re-run the gate after the fix merges:** dispatch `cd-backend` (deploy, from `main`). The
+  merge itself starts a run, since `scripts/backend-deploy.mjs` is a push path, and that run
+  serves as the gate. `live` is on 3 with `previous 1`, so expect
+  `Promoted reused version 3 to live (previous 3).` ("previous" is where `live` was) and
+  `Rollback: … rollback 1`: version 3 is the newest match, and the alias already on it keeps its
+  record. Then dispatch `rollback-to=1` and re-run that deploy. Expect
+  `Promoted reused version 3 to live (previous 1).`, and still only versions 1–3.
 
 ### Task H4: contact origin cutover (`alias-with-fallback`)
 
