@@ -2317,6 +2317,48 @@ Deviations:
 - **Testable CLI:** `main(argv, { aws, env, log, error })` is exported. On success, the step summary
   reads `Promoted new|reused version <n> to live (previous <m>).` followed by the rollback command.
 
+**Security review (2026-12-09,
+`docs/security-audits/PORTFOLIO_BACKEND_DEPLOY_DIFFERENTIAL_REVIEW_2026-12-09_2770449.md`):** one
+high, four medium and two low findings. All are fixed; H2-06 keeps one deliberate limit.
+
+- **H2-01 (high), fixed by order and a gate:** in the `function` stage CloudFront calls
+  `$LATEST`, so `update-function-code` served the candidate before its smoke test. Uploading
+  elsewhere can't avoid that, since CI's zip never equals CDK's asset bytes. The stack now outputs
+  `ContactOrigin`, and `deploy` and `rollback` both refuse unless it is `alias-with-fallback`
+  or `alias`. A missing output (any stack released before this change) refuses too. **H4 now
+  runs before H3**: `live` is version 1, which the H1 release published from the same asset as
+  `$LATEST`, so the cutover changes no served code. Between H4 and H3, the emergency path for a
+  backend fix is this script run by the operator with admin credentials, which is H1-02's
+  reviewed operator procedure.
+- **H2-02 (medium), fixed:** `get-alias` reads `RevisionId` too, and `update-alias` passes it as
+  `--revision-id`. `publish-version` passes `--code-sha256` (the zip's) and `--revision-id`
+  (`$LATEST`'s, read in the verification step). A concurrent upload, configuration change, deploy
+  or rollback fails with `PreconditionFailedException` instead of being overwritten. The
+  `$LATEST` check now runs before publishing. Tests: "publishes only the $LATEST it verified" and
+  "moves live only from the version it read".
+- **H2-03 (medium), fixed:** `rollback` accepts a published version only if its configuration
+  equals `$LATEST`'s (field names on refusal) and it passes the smoke test again, then moves
+  `live` conditionally. A version that failed smoke fails it again, and one from before a
+  configuration change is refused: roll forward instead. It also refuses the version `live` is
+  already on.
+- **H2-04 (medium), fixed:** `assertSmoke` requires status 400 and a JSON body with `ok: false`,
+  `message: 'Validation failed'` and a non-empty `fieldErrors` entry for `name`, `email` and
+  `message`. Its messages are fixed strings, so no response text reaches the log. Malformed CLI
+  output fails the same way. The backend spec asserts the same body from the real handler.
+- **H2-05 (medium), fixed:** `COMPONENT_PATHS.backend` lists `scripts/backend-deploy.mjs` and
+  `scripts/cd-freshness.mjs` beside `cd-backend.yml`, with a supersession test.
+- **H2-06 (low), fixed with a limit:** `CONFIG_FIELDS` adds `KMSKeyArn`, `VpcConfig`,
+  `TracingConfig`, `DeadLetterConfig`, `FileSystemConfigs`, `SnapStart`, `PackageType` and
+  `ImageConfigResponse`; missing fields compare as null. A test holds Releasing step 4's list
+  equal to it. Defended: `RuntimeVersionConfig` stays out, because Lambda moves `$LATEST`'s
+  runtime patch by itself and every older version would then be refused. Lambda's
+  `ConfigSha256` isn't used: nothing here has verified what it covers, and there's no
+  non-production account to check it in.
+- **H2-07 (low), fixed:** the printed rollback command names the stack when it isn't
+  `PortfolioStack`.
+
+test:tools passes 285; the script has 25 tests.
+
 ### Task H3: `cd-backend.yml`
 
 - [ ] Same structure and tests as G3. Triggers: `push` paths `backend/**` plus G2b's `SHARED_PATHS`, `workflow_dispatch` (input `rollback-to`, optional version number), and
@@ -2334,18 +2376,22 @@ shows the new version. One live form submission yields one email. Then dispatch 
 version appears (`aws lambda list-versions-by-function --function-name <fn> --profile admin --query 'Versions[].Version'`,
 which prints only the version numbers), the smoke test passes, and `live` is back on `<n>`.
 
-H3 runs before the cutover, so the form still reaches `$LATEST` through the function URL. Its
-email shows only that the code H3 uploaded works. The smoke test is what checks `live`'s version.
+**Precondition (H2-01):** H4 is done, so the stack's `ContactOrigin` output is
+`alias-with-fallback`. Before that the script refuses. The form then reaches `live`, so H3's email
+checks the version it promoted.
 
 ### Task H4: contact origin cutover (`alias-with-fallback`)
 
-**Precondition (H1-02):**
+Runs **before H3** (H2-01): backend CD can't write safely while CloudFront calls `$LATEST`.
 
-- H3 has verified, including the reuse re-run.
-- One `cd-backend.yml` run has promoted `live` to the released build and configuration.
-  Releasing step 4's comparison prints `live (version <n>) matches $LATEST`. It covers
-  `CodeSha256` and H2's configuration fields, so a configuration-only release counts too
-  (follow-up review).
+**Precondition (H1-02, as amended by H2-01):**
+
+- H2 is merged. Its stack adds the `ContactOrigin` output, which arrives with this release.
+- `live` serves the released build and configuration: Releasing step 4's comparison prints
+  `live (version 1) matches $LATEST`. It covers `CodeSha256` and H2's configuration fields, so
+  a configuration-only change counts too (follow-up review). Nothing has written `$LATEST` since
+  the H1 release published version 1. If it doesn't match, stop: the cutover would change served
+  code.
 
 - [ ] **Step 1:** Before the PR, run _Contact origin_'s alias-grant read-back. Expect two
       statements for `cloudfront.amazonaws.com`, each ending in the stack's `DistributionId`.
