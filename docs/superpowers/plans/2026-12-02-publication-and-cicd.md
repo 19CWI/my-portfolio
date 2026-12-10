@@ -2185,6 +2185,31 @@ live`), the probe and the rollback.
   - The review's alarm observation stays open: an origin 403 isn't a function metric, so the
     Lambda alarms miss it. H4's probe covers the cutover window.
 
+**Live (2026-12-10, stage `function`):** PR #45 (`5bae167`) merged.
+
+- **Toolkit:** change set `…-1796876499` held only `Modify CloudFormationExecutionRole`
+  (`Replacement: False`). Its parameters were identical to G4's. Executed with `toolkit_wait=0`.
+  The read-back shows `ContactFunctions` with exactly the 25 pinned actions.
+- **Release:** `deploy.yml` run `48471721012` was the first build in `prod-build`, and it passed.
+  The change set `portfolio-5bae1671a5fa-48471721012-…` held 10 rows:
+  - `Add` `ContactFunctionCloudFrontInvokeUrl`, `ContactFunctionCloudFrontInvoke`,
+    `ContactInitialVersion3FD99A5E`, `ContactLiveCA6364C0`, `ContactLiveCloudFrontInvokeUrl`,
+    `ContactLiveCloudFrontInvoke` and `ContactLiveFunctionUrl8E249A5B`, all `Replacement: None`.
+  - `Remove` the origin's two `SiteDistributionOrigin2Invoke…` grants.
+  - `Modify CDKMetadata` (`Conditional`).
+  - No distribution row, and no `ContactFunction` row, since the bundle was unchanged.
+- **Freeze, verify and execute:** frozen, `release:verify` printed `Verified …` with exit 0,
+  executed, then publication reopened (`reopen_wait=0`).
+- **Checks:**
+  - `/` returned 200 to `/about`.
+  - The Lambda URL read from the distribution, still the function URL, returned 403 unsigned.
+  - The alias policy holds `lambda:InvokeFunctionUrl` and `lambda:InvokeFunction` for
+    `cloudfront.amazonaws.com` on distribution `E27OCT3LYYRD8V`. H4's preflight already passes.
+  - The owner confirmed that one form submission delivered one email.
+
+H1 is complete for stage `function`. H2 is next. The I1 fixture still needs the first release
+that carries a contact-code change after the cutover.
+
 **Post-H1 change-set shape (agent):** the first operator release after H1 that carries a contact-code
 change records its `describe-change-set` rows (action, type, logical ID, replacement, each detail's
 `Evaluation`/`ChangeSource`) in this plan, with ARNs and values elided. I1 turns it into its second
