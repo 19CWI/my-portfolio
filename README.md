@@ -471,6 +471,47 @@ Two steps stay with the operator:
   Wait until `curl -sI https://iwamototech.ca/about` returns 2xx with the enforcing
   `content-security-policy` header, then dispatch the normal run.
 
+### Backend CD
+
+[`cd-backend`](.github/workflows/cd-backend.yml) promotes the contact function through its `live`
+alias, the one CloudFront calls ([contact origin](#contact-origin)).
+
+- **Triggers.** It runs on a push to `main` that touches the backend's build inputs or its deploy
+  controls (the paths in `COMPONENT_PATHS.backend`). It also runs on a manual dispatch from `main`,
+  and when `cd-infra` calls it after an infra release.
+- **Approval.** The `build` job has no AWS access. It builds `backend/dist/apps/contact`, the
+  directory CDK packages, and tars and checksums it. The `deploy` job waits for approval of the
+  `prod` environment, which accepts only `main`. It verifies and unpacks the archive, zips it
+  deterministically, then assumes `gh-backend` through OIDC. A newer backend commit on `main`
+  supersedes it, as in frontend CD.
+- **Deploy.** [`scripts/backend-deploy.mjs`](scripts/backend-deploy.mjs) uploads to `$LATEST`,
+  publishes a version and checks that it holds this build and `$LATEST`'s configuration. It
+  invokes that version with an empty contact request, which must return the validation error, and
+  only then moves `live`. The alias description records the commit and the version that served
+  before. Every write is conditional on what it read, and nothing it prints contains a
+  configuration value.
+- **Preconditions.** It writes only when all of these hold:
+  - the stack is in a completed state;
+  - `ContactOrigin` is an alias stage;
+  - the distribution is `Deployed`, and its only Lambda origin is `live`'s function URL.
+
+  `gh-backend` reads the last two with `lambda:GetFunctionUrlConfig` and
+  `cloudfront:GetDistribution`.
+
+- **Rollback.** The summary prints the target. Dispatch it as:
+
+  ```sh
+  gh workflow run cd-backend.yml --ref main -f rollback-to=<n>
+  ```
+
+  It accepts only the version the last deploy recorded, which must still match `$LATEST`'s
+  configuration and pass the smoke test (see _Backend rollback_ under
+  [Contact origin](#contact-origin)). Anything else is a forward deploy of a revert commit.
+
+- **After an infra release** that changed the function, Releasing step 4 shows `live` differing
+  from `$LATEST` until this workflow promotes the result. Until `cd-infra` chains it, dispatch it:
+  `gh workflow run cd-backend.yml --ref main`.
+
 ### Toolkit changes and troubleshooting
 
 Changes to [infra/bootstrap/](infra/bootstrap/) take effect only after an IAM administrator
@@ -550,9 +591,9 @@ backend deploy or rollback. Before resuming, Releasing step 4 must print `origin
 must print `Deployed`. The script also refuses on its own unless the stack is in a completed state
 (`CREATE_COMPLETE`, `UPDATE_COMPLETE` or `UPDATE_ROLLBACK_COMPLETE`), its `ContactOrigin` output
 is an alias stage, the distribution's status is `Deployed`, and its only Lambda origin is
-`live`'s function URL. Before
-backend CD exists, a backend fix after the cutover is the same script run by the operator, from a
-clean checkout of the commit to deploy:
+`live`'s function URL. If
+backend CD is unavailable, a backend fix is the same script run by the operator, from a clean
+checkout of the commit to deploy:
 
 ```sh
 pnpm turbo run build --filter=@portfolio/backend...

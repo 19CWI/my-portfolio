@@ -2418,7 +2418,7 @@ guard or the `Deployed` check each fails a test.
 reads both before any write, so without them every run fails closed. In the operator handoff,
 `get-distribution` reports `Status: Deployed` before H3's first run.
 
-- [ ] Same structure and tests as G3. Triggers: `push` paths `COMPONENT_PATHS.backend` plus G2b's `SHARED_PATHS` (verify the trigger list against `scripts/cd-freshness.mjs` when it lands), `workflow_dispatch` (input `rollback-to`, optional version number), and
+- [x] Same structure and tests as G3. Triggers: `push` paths `COMPONENT_PATHS.backend` plus G2b's `SHARED_PATHS` (verify the trigger list against `scripts/cd-freshness.mjs` when it lands), `workflow_dispatch` (input `rollback-to`, optional version number), and
       `workflow_call`, which Part I uses. `build` runs `pnpm turbo run build --filter=@portfolio/backend...`,
       zips `backend/dist/apps/contact` with `zipDirectory` from `scripts/release-assembly.mjs`
       (`node -e`), and writes `SHA256SUMS`. `deploy` uses `environment: prod` and role `gh-backend`,
@@ -2436,6 +2436,31 @@ which prints only the version numbers), the smoke test passes, and `live` is bac
 **Precondition (H2-01):** H4 is done, so the stack's `ContactOrigin` output is
 `alias-with-fallback`. Before that the script refuses. The form then reaches `live`, so H3's email
 checks the version it promoted.
+
+**Implemented (2026-12-10, branch `feat/cd-backend`):** `.github/workflows/cd-backend.yml`
+joins the generic CD workflow test through its existing `cd-backend` row: triggers, permissions,
+`prod-write`, freshness first, gated steps, OIDC only and the one secret. A test of its own
+covers the rest. There's a README _Backend CD_ section and a test for it.
+
+Deviations:
+
+- **The build tars; the deploy job zips.** The generic test requires `artifact-archive.mjs` to
+  verify the artifact before use, and that script handles tar archives. So `build` tars
+  `backend/dist/apps/contact` (the directory `infra/bin/app.ts` hands to CDK, which a test
+  asserts) and checksums the tar. `deploy` verifies and unpacks it, then zips it with
+  `zipDirectory` (`node -e`) into `$RUNNER_TEMP/contact.zip`. The zip is deterministic, so a
+  re-run of the same commit yields the same `CodeSha256`, which is what the reuse gate depends on.
+- **Control paths:** `COMPONENT_PATHS.backend` adds `scripts/artifact-archive.mjs` and
+  `scripts/release-assembly.mjs`, which decide the bytes the deploy job sends. The push paths
+  match it exactly, and supersession tests cover both.
+- **Rollback dispatch:** `rollback-to` is a string input defaulting to empty. The build still runs,
+  because `deploy` needs it and job-level conditions are refused by the generic test. The deploy
+  step runs `rollback` when the input is set, and `deploy` otherwise.
+
+**Before the first run:** the toolkit update granting `gh-backend` `lambda:GetFunctionUrlConfig`
+and `cloudfront:GetDistribution` (H2's `toolkit.mjs`, already on `main`). Without it the script
+fails before any write. Merging this PR starts a run, since the workflow file is one of its own
+push paths. Leave that run waiting for approval until the toolkit update is done.
 
 ### Task H4: contact origin cutover (`alias-with-fallback`)
 

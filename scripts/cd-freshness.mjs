@@ -50,6 +50,9 @@ export const CONTROL_PATHS = {
   backend: [
     '.github/workflows/cd-backend.yml',
     'scripts/backend-deploy.mjs',
+    // The deploy job unpacks the build with one and zips it with the other's zipDirectory.
+    'scripts/artifact-archive.mjs',
+    'scripts/release-assembly.mjs',
     'scripts/cd-freshness.mjs',
   ],
 };
