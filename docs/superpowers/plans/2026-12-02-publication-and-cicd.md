@@ -3226,8 +3226,20 @@ addressed. ICD-01 and ICD-03 are now fixed too.**
     - Log scan: the backend log holds no standalone 12-digit number. The frontend log holds one,
       14 times, and it's the tail of a UUID in `actions/checkout`'s temporary credentials file
       name, not the account ID. The exact-ID count is the operator's step.
-    - Next: the first `cd-infra` dispatch (I4 › Verification, case 1), then a chained run to
-      confirm `workflow_ref` = `cd-infra.yml@refs/heads/main` (F-01).
+    - **Verification case 1 (no-op) passed:** `cd-infra` run 48674665696, dispatched on
+      `0cf1b8b`. It was dispatched rather than triggered by a comment commit, and the result is
+      equivalent.
+      - `build` succeeded, encrypted to the pipeline key.
+      - `plan` succeeded in about 22 seconds:
+        - fresh at `0cf1b8b`, with `frontend: current` and `backend: current`;
+        - the artifact passed the digest, decrypt and archive checks;
+        - the prepare role and the fetched CLI ran, and it reported `No changes to prepare.`
+      - `execute`, `backend` and `frontend` were skipped, and no `prod` approval was requested.
+      - `complete` succeeded, with both components current.
+      - The only 12-digit number in the run's logs is the `000000000000` placeholder in the
+        build script's text, so the account ID count is 0.
+    - Next: a run with changes (case 2), where a chained deploy must print
+      `workflow_ref` = `cd-infra.yml@refs/heads/main` (F-01).
   - Rollout check (operator, optional now that it fails closed): when a retention change is next
     prepared on the validation stack, save its `describe-change-set` and confirm the
     `LifecycleConfiguration` detail.
