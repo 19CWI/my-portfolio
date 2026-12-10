@@ -151,38 +151,6 @@
       }
     },
     {
-      "Sid": "InvokeDeploymentProvider",
-      "Effect": "Allow",
-      "Action": ["lambda:InvokeFunction"],
-      "Resource": {
-        "Fn::Sub": "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AppStackName}-CustomCDKBucketDeploy*"
-      }
-    },
-    {
-      "Sid": "DeploymentLayers",
-      "Effect": "Allow",
-      "Action": [
-        "lambda:PublishLayerVersion",
-        "lambda:GetLayerVersion",
-        "lambda:DeleteLayerVersion",
-        "lambda:ListLayerVersions"
-      ],
-      "Resource": [
-        {
-          "Fn::Sub": "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:layer:${AppStackName}-*"
-        },
-        {
-          "Fn::Sub": "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:layer:${AppStackName}-*:*"
-        },
-        {
-          "Fn::Sub": "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:layer:SiteDeploy*AwsCliLayer*"
-        },
-        {
-          "Fn::Sub": "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:layer:SiteDeploy*AwsCliLayer*:*"
-        }
-      ]
-    },
-    {
       "Sid": "ContactLogs",
       "Effect": "Allow",
       "Action": [

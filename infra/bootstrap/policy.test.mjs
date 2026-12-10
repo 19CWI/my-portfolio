@@ -336,26 +336,27 @@ test('the stack execution role can resolve only its own bootstrap version parame
   );
 });
 
-test('the execution role can publish the BucketDeployment CLI layers it creates', () => {
-  // CloudFormation names an unnamed LayerVersion after its logical ID, e.g.
-  // SiteDeployStaticAwsCliLayer354EE0C7, without the stack-name prefix.
-  const layers = statements('CloudFormationExecutionRole').find(
-    (statement) => statement.Sid === 'DeploymentLayers',
-  );
-  const patterns = layers.Resource.map((value) => value['Fn::Sub'].split(':layer:')[1]);
-  const matches = (name) =>
-    patterns.some((pattern) =>
-      new RegExp('^' + pattern.replaceAll('*', '.*').replaceAll('$', '\\$') + '$').test(name),
-    );
-  assert.ok(layers.Action.includes('lambda:PublishLayerVersion'));
-  for (const name of [
-    'SiteDeployStaticAwsCliLayer354EE0C7',
-    'SiteDeployShellAwsCliLayer033F91C4',
-  ]) {
-    assert.ok(matches(name), name);
-    assert.ok(matches(name + ':3'), name + ':3');
+test('the execution role has no BucketDeployment permissions', () => {
+  // Frontend CD uploads the site (G3), so the stack has no BucketDeployment provider to invoke and
+  // no Lambda layers to publish. The G1 release removed both from the live stack.
+  const execution = statements('CloudFormationExecutionRole');
+  const text = JSON.stringify(execution);
+  for (const sid of ['InvokeDeploymentProvider', 'DeploymentLayers']) {
+    assert.ok(!execution.some((statement) => statement.Sid === sid), sid);
   }
-  assert.ok(!matches('SomeOtherLayer'));
+  for (const fragment of ['CustomCDKBucketDeploy', 'AwsCliLayer', ':layer:']) {
+    assert.ok(!text.includes(fragment), fragment);
+  }
+  const granted = execution.flatMap((statement) => [statement.Action].flat());
+  for (const action of [
+    'lambda:InvokeFunction',
+    'lambda:PublishLayerVersion',
+    'lambda:GetLayerVersion',
+    'lambda:DeleteLayerVersion',
+    'lambda:ListLayerVersions',
+  ]) {
+    assert.ok(!granted.includes(action), action);
+  }
 });
 
 test('viewer functions and the web ACL are scoped to the explicit <stack>- names', () => {

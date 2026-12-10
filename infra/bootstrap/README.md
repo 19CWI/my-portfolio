@@ -46,8 +46,9 @@ The toolkit does not create a general-purpose deployment or lookup role. The pre
 change sets and may assume the file-publishing role. The execute role can inspect and execute a
 change set for the application. The CloudFormation role can manage scoped stack resources and uses
 a permissions boundary for roles it creates. CDK's standard bootstrap gives that role
-`AdministratorAccess`, which hides what CloudFormation needs. The application policy covers the
-bootstrap version SSM parameter and the BucketDeployment CLI layers. A separate managed policy
+`AdministratorAccess`, which hides what CloudFormation needs. The application policy also covers the
+bootstrap version SSM parameter. It grants no Lambda invoke or layer permissions: the stack has no
+BucketDeployment, because frontend CD uploads the site. A separate managed policy
 attached to the same role covers the stack's metric alarms and SNS topic, and the contact log metric
 filter and SES event destination. A second managed policy covers the imported SES domain identity
 (read and update only, never create or delete) and its DKIM, MAIL FROM and DMARC records, allowed by
