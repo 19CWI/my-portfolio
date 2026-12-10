@@ -1596,6 +1596,7 @@ test('the backend role reaches only the contact function and its versions', () =
     'lambda:GetAlias',
     'lambda:GetFunction',
     'lambda:GetFunctionConfiguration',
+    'lambda:GetFunctionUrlConfig',
     'lambda:InvokeFunction',
     'lambda:ListVersionsByFunction',
     'lambda:PublishVersion',
@@ -1606,6 +1607,8 @@ test('the backend role reaches only the contact function and its versions', () =
     pairs('GitHubBackendRole'),
     [
       `cloudformation:DescribeStacks ${stackSub}`,
+      // Reads the origin CloudFront calls (H2-01 follow-up).
+      `cloudfront:GetDistributionConfig ${distributionSub}`,
       ...lambda.flatMap((action) => contactSubs.map((value) => `${action} ${value}`)),
     ].toSorted(),
   );

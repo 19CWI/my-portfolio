@@ -11,8 +11,10 @@ import {
   CONFIG_FIELDS,
   deployFunction,
   main,
+  recordedRollback,
   rollback,
   smokeEvent,
+  STABLE_STATUSES,
 } from './backend-deploy.mjs';
 
 const COMMIT = 'c'.repeat(40);
@@ -64,6 +66,14 @@ const config = (codeSha256, overrides = {}) => ({
   ...overrides,
 });
 
+const DISTRIBUTION = 'E2EXAMPLE';
+const ALIAS_HOST = 'aliasurl.lambda-url.us-east-1.on.aws';
+const FUNCTION_HOST = 'functionurl.lambda-url.us-east-1.on.aws';
+/** The distribution's origins once CloudFront calls the alias: the site bucket and live's URL. */
+const ALIAS_ORIGINS = ['site.s3.us-east-1.amazonaws.com', ALIAS_HOST];
+/** What a forward deploy to 7 from 6 left on the alias. */
+const DEPLOYED = `commit ${COMMIT} verified 2026-12-09T05:00:00.000Z previous 6`;
+
 /** Lambda's conditional writes: a stale revision fails as PreconditionFailedException. */
 function precondition(args, current) {
   if (option(args, '--revision-id') !== current) throw new Error('PreconditionFailedException');
@@ -73,8 +83,9 @@ function precondition(args, current) {
 const badRequest = (value) => ({ statusCode: 400, body: JSON.stringify(value) });
 
 /**
- * A stub `aws` over a small Lambda model. `versions` maps published numbers to configurations;
- * `publish` decides what publish-version returns and whether it adds a version.
+ * A stub `aws` over a small Lambda and CloudFront model. `versions` maps published numbers to
+ * configurations; `publish` decides what publish-version returns and whether it adds a version;
+ * `origins` are the distribution's origin domains.
  */
 function stubAws({
   zipSha,
@@ -86,10 +97,13 @@ function stubAws({
   smoke = VALIDATION,
   functionError,
   origin = 'alias-with-fallback',
+  origins = ALIAS_ORIGINS,
+  description = DEPLOYED,
 } = {}) {
   const state = {
     versions: { ...versions },
     alias,
+    description,
     aliasRevision: 'alias-rev-1',
     latest: config('old-sha'),
     latestRevision: 'latest-rev-1',
@@ -103,17 +117,30 @@ function stubAws({
         Status: status,
         Outputs: [
           { OutputKey: 'ContactFunctionName', OutputValue: FUNCTION },
+          { OutputKey: 'DistributionId', OutputValue: DISTRIBUTION },
           ...(origin ? [{ OutputKey: 'ContactOrigin', OutputValue: origin }] : []),
         ],
       });
     }
+    if (service === 'cloudfront' && command === 'get-distribution-config') {
+      assert.equal(option(args, '--id'), DISTRIBUTION);
+      return JSON.stringify(origins);
+    }
     assert.equal(service, 'lambda');
     switch (command) {
+      case 'get-function-url-config':
+        assert.equal(option(args, '--qualifier'), ALIAS);
+        return JSON.stringify({ FunctionUrl: `https://${ALIAS_HOST}/` });
       case 'get-alias':
-        return JSON.stringify({ FunctionVersion: state.alias, RevisionId: state.aliasRevision });
+        return JSON.stringify({
+          FunctionVersion: state.alias,
+          RevisionId: state.aliasRevision,
+          Description: state.description,
+        });
       case 'list-versions-by-function':
         return JSON.stringify(['$LATEST', ...Object.keys(state.versions)]);
       case 'update-function-code':
+        precondition(args, state.latestRevision);
         state.latest = config(zipSha, latestOverrides);
         state.latestRevision = 'latest-rev-2';
         return JSON.stringify({ CodeSha256: zipSha });
@@ -147,6 +174,7 @@ function stubAws({
         precondition(args, state.aliasRevision);
         state.aliasRevision = 'alias-rev-2';
         state.alias = option(args, '--function-version');
+        state.description = option(args, '--description');
         return JSON.stringify({ FunctionVersion: state.alias });
       default:
         throw new Error('unexpected aws call: ' + args.join(' '));
@@ -222,6 +250,53 @@ describe('contact origin gate (H2-01)', () => {
       assert.equal(deploy(stubAws({ zipSha: sha, origin }), path).version, '8', origin);
     }
   });
+
+  it('refuses a failed or unrecognized stack state, whatever ContactOrigin says', (t) => {
+    const { path, sha } = zip(t);
+    for (const status of [
+      'UPDATE_FAILED',
+      'UPDATE_ROLLBACK_FAILED',
+      'ROLLBACK_COMPLETE',
+      'ROLLBACK_FAILED',
+      'DELETE_FAILED',
+      'IMPORT_ROLLBACK_FAILED',
+      'SOMETHING_NEW',
+      null,
+    ]) {
+      const label = String(status);
+      const stub = stubAws({ zipSha: sha, status, origin: 'alias' });
+      assert.throws(() => deploy(stub, path), /not a completed release; recover the stack/, label);
+      assert.deepEqual(commands(stub.calls), ['describe-stacks'], label);
+      const back = stubAws({ versions: { 6: config('a'), 7: config('b') }, status });
+      assert.throws(() => rollback({ version: '6', aws: back.aws }), /not a completed release/);
+      assert.deepEqual(commands(back.calls), ['describe-stacks'], label);
+    }
+    for (const status of STABLE_STATUSES) {
+      assert.equal(deploy(stubAws({ zipSha: sha, status }), path).version, '8', status);
+    }
+  });
+
+  it("refuses unless CloudFront's Lambda origin is live's URL, whatever the stack says", (t) => {
+    const { path, sha } = zip(t);
+    for (const [label, origins] of [
+      ['still the function URL', ['site.s3.us-east-1.amazonaws.com', FUNCTION_HOST]],
+      ['both URLs', [ALIAS_HOST, FUNCTION_HOST]],
+      ['no Lambda origin', ['site.s3.us-east-1.amazonaws.com']],
+      ['unreadable', null],
+    ]) {
+      const stub = stubAws({ zipSha: sha, origins });
+      assert.throws(
+        () => deploy(stub, path),
+        /CloudFront's Lambda origin on PortfolioStack is not live's function URL/,
+        label,
+      );
+      assert.ok(!commands(stub.calls).includes('update-function-code'), label);
+      assert.ok(!commands(stub.calls).includes('get-alias'), label);
+      const back = stubAws({ versions: { 6: config('a'), 7: config('b') }, origins });
+      assert.throws(() => rollback({ version: '6', aws: back.aws }), /is not live's function URL/);
+      assert.ok(!commands(back.calls).includes('update-alias'), label);
+    }
+  });
 });
 
 describe('deployFunction', () => {
@@ -268,15 +343,16 @@ describe('deployFunction', () => {
     deployFunction({ zipPath: path, aws, commit: COMMIT, now });
     const update = stub.calls.find((args) => args[1] === 'update-alias');
     const description = update[update.indexOf('--description') + 1];
-    const match = /^commit ([0-9a-f]{40}) verified (\S+)$/.exec(description);
+    const match = /^commit ([0-9a-f]{40}) verified (\S+) previous 7$/.exec(description);
     assert.ok(match, description);
     assert.equal(match[1], COMMIT);
     assert.ok(Date.parse(match[2]) >= publishedAt, 'verified no earlier than publish-version');
 
-    const back = stubAws({ zipSha: sha, versions: { 7: config('x'), 8: config('y') }, alias: '8' });
+    // The recorded predecessor is the rollback target; the rollback records none.
+    const back = stubAws({ versions: { 7: config('x'), 8: config('y') }, alias: '8' });
+    back.state.description = description;
     rollback({ version: '7', aws: back.aws });
-    const rolled = back.calls.find((args) => args[1] === 'update-alias');
-    assert.equal(rolled[rolled.indexOf('--description') + 1], 'rollback to 7');
+    assert.equal(back.state.description, 'rollback to 7 from 8');
   });
 
   it('refuses a missing or malformed commit', (t) => {
@@ -382,6 +458,23 @@ describe('deployFunction', () => {
     assert.ok(!commands(stub.calls).includes('update-alias'));
   });
 
+  it('uploads only over the $LATEST it read (H2-02 follow-up)', (t) => {
+    const { path, sha } = zip(t);
+    const stub = stubAws({ zipSha: sha });
+    const aws = (args) => {
+      // Another writer changes $LATEST between the revision read and the upload.
+      if (args[1] === 'update-function-code') stub.state.latestRevision = 'latest-rev-other';
+      return stub.aws(args);
+    };
+    assert.throws(
+      () => deployFunction({ zipPath: path, aws, commit: COMMIT }),
+      /PreconditionFailedException/,
+    );
+    assert.equal(stub.state.latest.CodeSha256, 'old-sha', "the other writer's $LATEST stands");
+    assert.ok(!commands(stub.calls).includes('publish-version'));
+    assert.equal(stub.state.alias, '7');
+  });
+
   it('publishes only the $LATEST it verified (H2-02)', (t) => {
     const { path, sha } = zip(t);
     const stub = stubAws({ zipSha: sha });
@@ -451,7 +544,10 @@ describe('deployFunction', () => {
       if (args[0] !== 'lambda' || args[1] === 'wait') continue;
       assert.ok(args.includes('--query'), args[1] + ' limits its response with --query');
     }
-    const query = stub.calls.find((args) => args[1] === 'get-function-configuration');
+    const query = stub.calls.find(
+      (args) =>
+        args[1] === 'get-function-configuration' && option(args, '--query').includes('CodeSha256'),
+    );
     // The README's release check compares the same fields (H2-06).
     const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
     const listed = /const fields = \[([^\]]+)\]/.exec(readme)[1].match(/"[A-Za-z0-9]+"/g);
@@ -513,10 +609,46 @@ describe('rollback', () => {
     }
   });
 
-  it('refuses the version live is already on', () => {
-    const stub = stubAws({ versions: { 7: config('b') } });
-    assert.throws(() => rollback({ version: '7', aws: stub.aws }), /already on version 7/);
-    assert.ok(!commands(stub.calls).includes('update-alias'));
+  it('goes only to the recorded predecessor (H2-03 follow-up)', () => {
+    // A version published by a failed deploy never served: not a target, even if it passes smoke.
+    const stub = stubAws({ versions: { 6: config('a'), 7: config('b'), 8: config('c') } });
+    assert.throws(
+      () => rollback({ version: '8', aws: stub.aws }),
+      /recorded rollback target is version 6, not 8/,
+    );
+    assert.ok(!commands(stub.calls).includes('invoke'));
+    assert.equal(stub.state.alias, '7');
+  });
+
+  it('refuses without a record: before any deploy, or after a rollback (H2-03 follow-up)', () => {
+    for (const description of [null, '', 'rollback to 6 from 7', 'commit x verified y']) {
+      const stub = stubAws({ versions: { 6: config('a'), 7: config('b') }, description });
+      assert.throws(
+        () => rollback({ version: '6', aws: stub.aws }),
+        /records no rollback target/,
+        String(description),
+      );
+      assert.ok(!commands(stub.calls).includes('update-alias'));
+    }
+    // A rollback leaves no target, so a second one refuses.
+    const twice = stubAws({ versions: { 5: config('z'), 6: config('a'), 7: config('b') } });
+    rollback({ version: '6', aws: twice.aws });
+    assert.throws(() => rollback({ version: '5', aws: twice.aws }), /records no rollback target/);
+    assert.equal(twice.state.alias, '6');
+  });
+
+  it('parses only a forward deploy record', () => {
+    assert.equal(recordedRollback(DEPLOYED), '6');
+    for (const description of [
+      `commit ${COMMIT} verified 2026-12-09T05:00:00.000Z`,
+      `commit ${COMMIT} verified 2026-12-09T05:00:00.000Z previous $LATEST`,
+      `commit ${COMMIT} verified 2026-12-09T05:00:00.000Z previous 0`,
+      `${DEPLOYED} `,
+      'rollback to 6 from 7',
+      null,
+    ]) {
+      assert.equal(recordedRollback(description), undefined, String(description));
+    }
   });
 
   it('refuses an unknown or malformed version', () => {
@@ -525,7 +657,10 @@ describe('rollback', () => {
       assert.throws(() => rollback({ version, aws: stub.aws }), /published version number/);
       assert.deepEqual(stub.calls, []);
     }
-    const stub = stubAws({ versions: { 7: config('b') } });
+    const stub = stubAws({
+      versions: { 7: config('b') },
+      description: DEPLOYED.replace('previous 6', 'previous 5'),
+    });
     assert.throws(() => rollback({ version: '5', aws: stub.aws }), /not a published version/);
     assert.ok(!commands(stub.calls).includes('update-alias'));
   });

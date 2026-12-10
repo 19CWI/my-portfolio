@@ -4,15 +4,20 @@
 //   node scripts/backend-deploy.mjs deploy <zip> [stack=PortfolioStack]
 //   node scripts/backend-deploy.mjs rollback <version> [stack=PortfolioStack]
 //
-// Both refuse unless the stack's ContactOrigin output says CloudFront calls the alias: before
-// that cutover (H4), CloudFront serves $LATEST, and uploading would expose the candidate before
-// its smoke test (H2-01). After it, an upload changes only the unserved $LATEST.
+// Both write only while CloudFront calls the alias (H2-01): the stack must be in a completed
+// state, its ContactOrigin output an alias stage, and the distribution's Lambda origins exactly
+// `live`'s function URL, read from CloudFront itself. Before the cutover (H4), CloudFront serves
+// $LATEST, and uploading would expose the candidate before its smoke test. After it, an upload
+// changes only the unserved $LATEST. Origin changes are releases; the README's Contact origin
+// procedure keeps them and backend writes apart.
 //
 // deploy uploads the zip to $LATEST, publishes a version, finds the version that holds exactly
 // this build and $LATEST's configuration (never trusting the publish response alone),
-// smoke-tests it, and only then moves `live`, recording the commit (GITHUB_SHA) on the alias.
-// rollback moves `live` to an existing version that shares $LATEST's configuration and passes
-// the smoke test again. Every write is conditional on the revision read before it (H2-02).
+// smoke-tests it, and only then moves `live`. The alias description records the commit
+// (GITHUB_SHA) and the version `live` served before, the only routine rollback target (H2-03).
+// rollback moves `live` back to that recorded version if it still shares $LATEST's
+// configuration and passes the smoke test again. Each write (upload, publish, alias) is
+// conditional on the revision read before it (H2-02).
 //
 // Lambda configuration responses carry the owner and sender addresses (Environment). Every call
 // that returns configuration uses `--query` for the fields it needs, comparisons happen in memory,
@@ -31,9 +36,17 @@ const DEFAULT_STACK = 'PortfolioStack';
 export const ALIAS_STAGES = ['alias-with-fallback', 'alias'];
 
 /**
- * Every version-specific setting GetFunctionConfiguration returns, which a promoted or rollback
- * version must share with $LATEST (H2-06). Not RuntimeVersionConfig: Lambda moves $LATEST's
- * runtime patch automatically, so it would refuse every earlier version without a real difference.
+ * Stack states in which every resource matches the outputs' template. Failed states can leave
+ * partial changes (H2-01 follow-up), so they refuse, as does anything unrecognized.
+ */
+export const STABLE_STATUSES = ['CREATE_COMPLETE', 'UPDATE_COMPLETE', 'UPDATE_ROLLBACK_COMPLETE'];
+
+/**
+ * The version-specific settings a promoted or rollback version must share with $LATEST (H2-06):
+ * everything GetFunctionConfiguration returns that applies to this provisioned zip function.
+ * Revisit it when the stack adopts a setting outside it (DurableConfig, CapacityProviderConfig).
+ * Not RuntimeVersionConfig: Lambda moves $LATEST's runtime patch automatically, so it would refuse
+ * every earlier version without a real difference.
  */
 export const CONFIG_FIELDS = [
   'Environment',
@@ -133,8 +146,9 @@ function parse(output, what) {
 }
 
 /**
- * The contact function's name, refusing while the stack is mid-update or while CloudFront still
- * serves $LATEST (no ContactOrigin output, or the `function` stage).
+ * The contact function's name, once CloudFront is known to call `live`: the stack is in a
+ * completed state, its ContactOrigin output is an alias stage, and every Lambda origin of the
+ * distribution is `live`'s function URL. Anything else refuses before any Lambda write.
  */
 function contactFunction(stack, aws) {
   const { Status, Outputs } = parse(
@@ -150,8 +164,14 @@ function contactFunction(stack, aws) {
     ]),
     'aws cloudformation describe-stacks',
   );
-  if (typeof Status !== 'string' || Status.endsWith('_IN_PROGRESS')) {
+  if (typeof Status === 'string' && Status.endsWith('_IN_PROGRESS')) {
     throw new Error(`${stack} is updating; re-run after the infra release.`);
+  }
+  if (!STABLE_STATUSES.includes(Status)) {
+    throw new Error(
+      `${stack} is ${typeof Status === 'string' ? Status : 'unreadable'}, not a completed release; ` +
+        'recover the stack before deploying the backend.',
+    );
   }
   const output = (key) => Outputs?.find((o) => o.OutputKey === key)?.OutputValue;
   const origin = output('ContactOrigin');
@@ -162,7 +182,46 @@ function contactFunction(stack, aws) {
     );
   }
   const name = output('ContactFunctionName');
-  if (!name) throw new Error(`Stack output ContactFunctionName not found on ${stack}.`);
+  const distributionId = output('DistributionId');
+  if (!name || !distributionId) {
+    throw new Error(
+      `Stack outputs ContactFunctionName and DistributionId are required on ${stack}.`,
+    );
+  }
+
+  // The stack says so; CloudFront must agree.
+  const aliasUrl = lambda(aws, [
+    'get-function-url-config',
+    '--function-name',
+    name,
+    '--qualifier',
+    ALIAS,
+    '--query',
+    '{FunctionUrl: FunctionUrl}',
+  ]).FunctionUrl;
+  const aliasHost = typeof aliasUrl === 'string' ? URL.parse(aliasUrl)?.host : undefined;
+  const domains = parse(
+    aws([
+      'cloudfront',
+      'get-distribution-config',
+      '--id',
+      distributionId,
+      '--query',
+      'DistributionConfig.Origins.Items[].DomainName',
+      '--output',
+      'json',
+    ]),
+    'aws cloudfront get-distribution-config',
+  );
+  const lambdaOrigins = (Array.isArray(domains) ? domains : []).filter(
+    (domain) => typeof domain === 'string' && domain.includes('.lambda-url.'),
+  );
+  if (!aliasHost || lambdaOrigins.length === 0 || lambdaOrigins.some((d) => d !== aliasHost)) {
+    throw new Error(
+      `CloudFront's Lambda origin on ${stack} is not ${ALIAS}'s function URL, whatever ContactOrigin says: ` +
+        'no backend write until the distribution matches the stack (README, Contact origin).',
+    );
+  }
   return name;
 }
 
@@ -193,8 +252,13 @@ function liveAlias(aws, functionName) {
     '--name',
     ALIAS,
     '--query',
-    '{FunctionVersion: FunctionVersion, RevisionId: RevisionId}',
+    '{FunctionVersion: FunctionVersion, RevisionId: RevisionId, Description: Description}',
   ]);
+}
+
+/** The version a forward deploy recorded as `live`'s predecessor, or undefined. */
+export function recordedRollback(description) {
+  return /^commit [0-9a-f]{40} verified \S+ previous ([1-9][0-9]*)$/.exec(description ?? '')?.[1];
 }
 
 /** The compared fields of a version's (or, with RevisionId, $LATEST's) configuration. */
@@ -262,6 +326,13 @@ export function deployFunction({
   const functionName = contactFunction(stack, aws);
   const alias = liveAlias(aws, functionName);
   const before = publishedVersions(aws, functionName);
+  const { RevisionId: uploadBase } = lambda(aws, [
+    'get-function-configuration',
+    '--function-name',
+    functionName,
+    '--query',
+    '{RevisionId: RevisionId}',
+  ]);
 
   lambda(aws, [
     'update-function-code',
@@ -269,6 +340,8 @@ export function deployFunction({
     functionName,
     '--zip-file',
     `fileb://${zipPath}`,
+    '--revision-id',
+    uploadBase,
     '--query',
     '{CodeSha256: CodeSha256}',
   ]);
@@ -315,12 +388,13 @@ export function deployFunction({
   }
 
   smokeTest(aws, functionName, version);
+  const previous = isVersion(alias.FunctionVersion) ? ` previous ${alias.FunctionVersion}` : '';
   moveAlias(
     aws,
     functionName,
     version,
     alias.RevisionId,
-    `commit ${commit} verified ${verifiedAt}`,
+    `commit ${commit} verified ${verifiedAt}${previous}`,
   );
   return {
     functionName,
@@ -366,16 +440,27 @@ function smokeTest(aws, functionName, version) {
 }
 
 /**
- * Moves `live` to an existing published `version` that shares $LATEST's configuration and passes
- * the smoke test again (H2-03). A version rejected at deploy fails that again, and an older one
- * with other settings is refused by name: roll forward instead.
+ * Moves `live` back to the version the last forward deploy recorded as its predecessor: one that
+ * served (H2-03). `version` must name it, so the operator confirms what they expect. It must
+ * still share $LATEST's configuration and pass the smoke test again. Anything else, including a
+ * second rollback or a target from before a configuration change, is a forward deploy (a revert
+ * commit) instead.
  */
 export function rollback({ version, stack = DEFAULT_STACK, aws }) {
   if (!isVersion(version)) throw new Error('rollback needs a published version number.');
   const functionName = contactFunction(stack, aws);
   const alias = liveAlias(aws, functionName);
-  if (alias.FunctionVersion === version)
-    throw new Error(`${ALIAS} is already on version ${version}.`);
+  const recorded = recordedRollback(alias.Description);
+  if (!recorded) {
+    throw new Error(
+      `${ALIAS} records no rollback target (it wasn't set by a forward deploy); deploy a fix forward instead.`,
+    );
+  }
+  if (version !== recorded) {
+    throw new Error(
+      `The recorded rollback target is version ${recorded}, not ${version}; for any other version deploy a fix forward.`,
+    );
+  }
   if (!publishedVersions(aws, functionName).includes(version)) {
     throw new Error(`Version ${version} is not a published version of the contact function.`);
   }
@@ -389,8 +474,15 @@ export function rollback({ version, stack = DEFAULT_STACK, aws }) {
     );
   }
   smokeTest(aws, functionName, version);
-  // No commit: I1b reports the backend as pending until the next forward deploy.
-  moveAlias(aws, functionName, version, alias.RevisionId, `rollback to ${version}`);
+  // No commit and no predecessor: I1b reports the backend as pending, and a second rollback
+  // refuses, until the next forward deploy.
+  moveAlias(
+    aws,
+    functionName,
+    version,
+    alias.RevisionId,
+    `rollback to ${version} from ${alias.FunctionVersion}`,
+  );
   return { functionName, previous: alias.FunctionVersion, version };
 }
 
