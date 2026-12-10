@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { loadOperatorEnv, releaseTarget } from './prepare-release.mjs';
+import { changeSetArn, loadOperatorEnv, releaseTarget } from './prepare-release.mjs';
 import { verifyRelease } from './release-assembly.mjs';
 
 const json = (path) => JSON.parse(readFileSync(path, 'utf8'));
@@ -106,14 +106,40 @@ const HIDDEN = '****';
 const parameterValues = (parameters) =>
   new Map((parameters ?? []).map((p) => [p.ParameterKey, p.ParameterValue]));
 
+/** Whether a template value uses the parameter: a Ref, or a ${name} in an Fn::Sub string. */
+function usesParameter(value, name) {
+  if (Array.isArray(value)) return value.some((item) => usesParameter(item, name));
+  if (!value || typeof value !== 'object') return false;
+  if (value.Ref === name) return true;
+  const sub = value['Fn::Sub'];
+  const text = Array.isArray(sub) ? sub[0] : sub;
+  if (typeof text === 'string' && text.includes('${' + name + '}')) return true;
+  return Object.values(value).some((item) => usesParameter(item, name));
+}
+
+/**
+ * A resource that would show a change to the hidden parameter: it uses the parameter in its
+ * properties, is created unconditionally, and already exists (no row, or a Modify row, whose
+ * details list every changed property). An Add or Remove row carries no details, so it shows
+ * nothing.
+ */
+function hiddenWitness({ template, rows, name }) {
+  return Object.entries(template.Resources ?? {}).find(([id, resource]) => {
+    if (resource.Condition !== undefined || !usesParameter(resource.Properties, name)) return false;
+    const row = rows.get(id);
+    return !row || row.Action === 'Modify';
+  })?.[0];
+}
+
 /**
  * Compares the change set's parameters with the live stack's, by name only. DescribeChangeSet
  * doesn't report UsePreviousValue, and NoEcho values read back as ****. Visible values (the SES
- * flags, BootstrapVersion's SSM name) are compared directly. A hidden value can't be compared, so a
- * change to it is detected from the change set itself: any detail with ChangeSource
- * ParameterReference names the parameter that changed (both emails always reach the function's
- * environment and its SES conditions, so changing either always produces one). An explicit value
- * equal to the live one produces no such detail. Every change must be named in `allowed`, or this
+ * flags, BootstrapVersion's SSM name) are compared directly. A hidden value can't be compared, so it
+ * counts as unchanged only with evidence: an existing, unconditional resource that uses it stays in
+ * place, so a changed value would have modified that resource with a ParameterReference detail,
+ * and none is present. (Both emails reach the function's environment and its SES conditions. An
+ * explicit value equal to the live one produces no such detail.) Without such a resource the value
+ * is `unverified`, which fails like a change. Every change must be named in `allowed`, or this
  * throws. Returns one `<key> <status>` line per parameter.
  */
 export function checkParameters({ changeSet, live, template, allowed = [] }) {
@@ -136,13 +162,24 @@ export function checkParameters({ changeSet, live, template, allowed = [] }) {
       .filter((detail) => detail.ChangeSource === 'ParameterReference')
       .map((detail) => detail.CausingEntity),
   );
+  const rows = new Map(
+    (changeSet.Changes ?? [])
+      .map(({ ResourceChange }) => ResourceChange)
+      .filter(Boolean)
+      .map((change) => [change.LogicalResourceId, change]),
+  );
   const status = new Map();
   for (const key of declared) {
     const next = proposed.get(key);
     if (!current.has(key)) status.set(key, 'added');
     else if (referenced.has(key)) status.set(key, 'changed');
-    else if (next === HIDDEN || current.get(key) === HIDDEN) status.set(key, 'unchanged (hidden)');
-    else status.set(key, next === current.get(key) ? 'unchanged' : 'changed');
+    else if (next === HIDDEN || current.get(key) === HIDDEN) {
+      const witness = hiddenWitness({ template, rows, name: key });
+      status.set(
+        key,
+        witness ? 'unchanged (hidden, shown by ' + witness + ')' : 'unverified (hidden)',
+      );
+    } else status.set(key, next === current.get(key) ? 'unchanged' : 'changed');
   }
   for (const key of current.keys()) if (!status.has(key)) status.set(key, 'removed');
   for (const key of referenced) if (!status.has(key)) status.set(key, 'changed');
@@ -233,7 +270,7 @@ export function verifyFrozenRelease({ directory, target, aws, allowed = [] }) {
   return { bucket, references: references.length, objects: assets.size, parameters };
 }
 
-function awsCli(target, changeSetArn) {
+function awsCli(target, changeSet) {
   const aws = (args) =>
     execFileSync('aws', [...args, '--region', target.region, '--output', 'json'], {
       encoding: 'utf8',
@@ -250,7 +287,7 @@ function awsCli(target, changeSetArn) {
           '--stack-name',
           target.stack,
           '--change-set-name',
-          changeSetArn,
+          changeSet,
           '--template-stage',
           'Original',
         ]),
@@ -265,7 +302,7 @@ function awsCli(target, changeSetArn) {
           '--stack-name',
           target.stack,
           '--change-set-name',
-          changeSetArn,
+          changeSet,
           '--query',
           '{StackName:StackName,Parameters:Parameters,Changes:Changes}',
         ]),
@@ -286,31 +323,44 @@ function awsCli(target, changeSetArn) {
   };
 }
 
-function main(directory, commit, run, digest, changeSetArn) {
-  loadOperatorEnv();
-  const target = releaseTarget(process.env, { commit, run, digest });
+/**
+ * The change set to verify: a full ARN in the target's account and region, or the pipeline's
+ * `<name>/<uuid>` reference, rebuilt into that ARN from the trusted target.
+ */
+export function resolveChangeSet(target, value) {
+  if (!value?.startsWith('arn:')) return changeSetArn(target, value);
   const arn = new RegExp(
     '^arn:aws:cloudformation:' +
       target.region +
       ':' +
       target.account +
-      ':changeSet/[\\w-]+/[\\w-]+$',
+      ':changeSet/[A-Za-z][-A-Za-z0-9]{0,127}/[-a-f0-9]{36}$',
   );
+  if (!arn.test(value)) {
+    throw new Error('The change-set ARN is not for the release account and region.');
+  }
+  return value;
+}
+
+function main(directory, commit, run, digest, changeSet) {
+  loadOperatorEnv();
+  const target = releaseTarget(process.env, { commit, run, digest });
   if (
     !directory ||
     !/^[a-f0-9]{40}$/.test(commit ?? '') ||
     !/^\d+$/.test(run ?? '') ||
     !/^[a-f0-9]{64}$/.test(digest ?? '') ||
-    !arn.test(changeSetArn ?? '')
+    !changeSet
   ) {
     throw new Error(
-      'Usage: pnpm release:verify <release-directory> <commit> <run-id> <assembly-sha256> <change-set-arn>',
+      'Usage: pnpm release:verify <release-directory> <commit> <run-id> <assembly-sha256> <change-set-arn | name/uuid>',
     );
   }
+  const arn = resolveChangeSet(target, changeSet);
   const result = verifyFrozenRelease({
     directory,
     target,
-    aws: awsCli(target, changeSetArn),
+    aws: awsCli(target, arn),
     allowed: allowedParameterChanges(process.env),
   });
   for (const line of result.parameters) console.log('Parameter ' + line);
@@ -322,7 +372,7 @@ function main(directory, commit, run, digest, changeSetArn) {
       ' and ' +
       result.references +
       ' change-set asset references for ' +
-      changeSetArn,
+      arn,
   );
 }
 

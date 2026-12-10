@@ -75,7 +75,7 @@
             "Target": {
               "Attribute": "Properties",
               "Name": "TargetFunctionArn",
-              "RequiresRecreation": "Never"
+              "RequiresRecreation": "Always"
             },
             "Evaluation": "Dynamic",
             "ChangeSource": "ResourceAttribute",
@@ -96,7 +96,7 @@
             "Target": {
               "Attribute": "Properties",
               "Name": "FunctionName",
-              "RequiresRecreation": "Never"
+              "RequiresRecreation": "Always"
             },
             "Evaluation": "Dynamic",
             "ChangeSource": "ResourceAttribute",
@@ -117,7 +117,7 @@
             "Target": {
               "Attribute": "Properties",
               "Name": "FunctionName",
-              "RequiresRecreation": "Never"
+              "RequiresRecreation": "Always"
             },
             "Evaluation": "Dynamic",
             "ChangeSource": "ResourceAttribute",

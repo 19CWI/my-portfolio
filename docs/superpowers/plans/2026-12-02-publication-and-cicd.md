@@ -2646,8 +2646,10 @@ template, ARNs and values elided)
   sender values.
 - In pipeline mode the script appends `has-changes=true|false` (`false`, with no ARN and exit 0,
   when CDK reports no changes or the change set fails with "didn't contain changes"),
-  `change-set-arn=…`, `guard=tripped|clean`,
-  `lambda-changed=true|false` (any `Modify` on `AWS::Lambda::Function` with a `Static` detail) and
+  `change-set-ref=<name>/<uuid>` (the ARN without the account; see I1-01 below),
+  `guard=tripped|clean`,
+  `lambda-changed=true|false` (an Add, Remove, replacement or `Static` Modify of the contact
+  function, logical ID `ContactFunction…`; see I1-05) and
   `site-edge-changed=true|false` to `$GITHUB_OUTPUT`, and the reasons plus the re-evaluated rows to
   `$GITHUB_STEP_SUMMARY`.
 
@@ -2664,7 +2666,7 @@ template, ARNs and values elided)
   - After H1's post-release record: `it('the post-H1 contact-code change set is clean')` with that
     fixture.
   - `it('an empty change set is a successful no-op')`: both no-change signatures give
-    `has-changes=false`, no `change-set-arn` and exit 0.
+    `has-changes=false`, no `change-set-ref` and exit 0.
   - `prepareContext` rejects the wrong workflow ref, a non-main ref and a missing flag.
     `cdkPrepareArgs` in pipeline mode contains no `--parameters`.
   - The existing `inspectChangeSet` tests stay green (exit code 2 behavior unchanged for operators).
@@ -2695,6 +2697,41 @@ be named in `PORTFOLIO_PARAMETER_CHANGES`. Only an operator can set it: `release
 it under GitHub Actions. Verify also requires the change set's `StackName` to equal the target
 stack. It prints names and statuses only.
 
+**Review 2026-12-10 (`docs/security-audits/PORTFOLIO_INFRA_GUARD_DIFFERENTIAL_REVIEW_2026-12-10_72B5D86.md`):**
+
+- **I1-01 (medium), masked ARN as a job output. Fixed.** Pipeline mode outputs
+  `change-set-ref=<name>/<uuid>` instead of the ARN. `release:verify` accepts that reference (or
+  a full ARN for the operator), checks its shape, and rebuilds the ARN from the trusted account and
+  region. I4 passes the same reference to verify and execute. A test asserts no 12-digit run
+  appears in any output. The GitHub handoff itself is an I4 acceptance test.
+- **I1-02 (medium), dynamic rows suppressing review. Fixed, with the noise exception kept but
+  proven.** A dynamic-only row is exempt only when every causing entity is a fixed attribute
+  (`Arn`, `DomainName`, `FunctionArn`, `FunctionUrl`, `Id`) or the Ref of a resource that keeps
+  its physical identity in this change set: no row, `Modify` with `Replacement: False`, or itself
+  proven (cycles fail). Then the referenced value is the same after execution, so no property
+  changes and nothing is recreated. A replaced or conditionally replaced source, an attribute
+  outside the list, or a missing or malformed cause trips the normal rules. The proof is the
+  narrowing the review asked for, so guarded types aren't tripped unconditionally. A contact code
+  release always re-evaluates both CloudFront invoke permissions off `ContactFunction.Arn`. Tripping
+  them would make every code release a guarded dispatch and teach the reviewer to approve guarded
+  dispatches routinely. The CDK metadata exemption is limited to `Conditional`. The contact-code
+  fixture's reconstructed `RequiresRecreation` was corrected to `Always` for the function URL and
+  both permissions.
+- **I1-03 (medium), masked parameters reported unchanged. Fixed.** A hidden value is `unchanged`
+  only with a witness: an unconditional template resource that uses it (a Ref or `${name}` in
+  `Fn::Sub`) and already exists (no row, or a `Modify` row, whose details list every changed
+  property). Otherwise the value is `unverified`, which fails like a change unless named.
+  The pipeline also passes no parameters, so CDK keeps the previous values by construction, and
+  verify is the independent check. Tests cover an Add-only consumer, an add plus remove, a Modify
+  consumer, a conditional-only consumer and a named override.
+- **I1-04 (low), missing plan as a no-op. Fixed.** `preparedOutcome` reports no changes only on
+  CDK's own no-change line or an empty-set `FAILED` reason. A `ChangeSetNotFound` without CDK's
+  line, any other describe error, or a status other than `CREATE_COMPLETE` with
+  `ExecutionStatus: AVAILABLE` fails. Prepare now keeps CDK's stderr, where CDK reports.
+- **I1-05 (low), lifecycle rows and flags. Fixed.** Add, Remove and replacement rows set the flags
+  as well as `Static` modifies. `lambda-changed` is scoped to the contact function, which backend
+  CD promotes, so G1's handler removal doesn't set it.
+
 **Deviations recorded 2026-12-10:**
 
 - `AWS::CDK::Metadata` is exempt from the `Conditional`-replacement rule. Every recorded change set
@@ -2707,8 +2744,8 @@ stack. It prints names and statuses only.
   queried directly. The others follow the recorded Static/Dynamic split. ARNs are `<elided>`.
 - The post-H1 contact-code fixture waits for the first code release after H1. The H4 fixture
   covers the alias-era re-evaluation of the 4 alias records in the meantime.
-- In pipeline mode a no-change result is also recognized when CDK deletes the empty change set
-  before it can be described (`ChangeSetNotFound`).
+- A `ChangeSetNotFound` after CDK ran counts as a no-change result only when CDK's own output
+  also reported no changes (I1-04 below).
 
 ### Task I1b: deployment state (fourth review, finding 1; fifth review)
 
@@ -2876,7 +2913,11 @@ never check-only output`, `the analytics token reaches production builds only` a
   - `execute`: `environment: prod`, role `gh-infra-execute` chained to
     `…portfolio-portfolio-execute-us-east-1`. It downloads the release artifact, decrypts it with
     `secrets.PORTFOLIO_RELEASE_AGE_IDENTITY` (Decision 17), checks its
-    digest, and runs `node scripts/verify-release-assets.mjs <release-dir> <commit> <run-id> <assembly-sha256> <change-set-arn>`
+    digest, and runs `node scripts/verify-release-assets.mjs <release-dir> <commit> <run-id> <assembly-sha256> <change-set-ref>`
+    with the plan job's `change-set-ref` output (I1-01: a full ARN contains the masked account, so
+    GitHub would drop it from a job output). The verifier rebuilds the ARN from its trusted account
+    and region, and the execute step uses that same rebuilt ARN. A missing `change-set-ref` when
+    `has-changes == 'true'` fails the job,
     with the freeze required (the script's only mode), so it refuses unless
     `FreezeAssets=true` is in effect. Only then `aws cloudformation execute-change-set` and
     `wait stack-update-complete`. The workflow contains no `requireFreeze`, no freeze-skipping

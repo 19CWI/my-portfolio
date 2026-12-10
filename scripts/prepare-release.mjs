@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -79,41 +79,79 @@ const details = (change) => (Array.isArray(change.Details) ? change.Details : []
 const hasStatic = (change) => details(change).some((detail) => detail.Evaluation === 'Static');
 
 /**
- * A row CloudFormation lists only because something it references may change: a Modify, not a
- * replacement, whose every detail is a dynamic ResourceAttribute re-evaluation.
+ * Attributes fixed for the life of a physical resource: an in-place update never changes them.
+ * A bare logical ID as the causing entity is its Ref (the physical ID), which is also fixed.
  */
-function reevaluatedOnly(change) {
-  const all = details(change);
-  return (
-    change.Action === 'Modify' &&
-    change.Replacement !== 'True' &&
-    all.length > 0 &&
-    all.every(
-      (detail) => detail.ChangeSource === 'ResourceAttribute' && detail.Evaluation === 'Dynamic',
-    )
-  );
+const STABLE_ATTRIBUTES = ['Arn', 'DomainName', 'FunctionArn', 'FunctionUrl', 'Id'];
+
+/**
+ * The rows CloudFormation lists only because a value they reference can't be resolved before
+ * execution, proven not to change anything. A row qualifies when it is a Modify, not a certain
+ * replacement, and every detail is a dynamic ResourceAttribute re-evaluation whose causing entity
+ * is a fixed attribute (or the Ref) of a resource that keeps its physical identity: unchanged (no
+ * row), updated in place (`Replacement: False`), or itself proven here. Then the referenced value
+ * is the same after execution, so the property, and any conditional replacement it would cause,
+ * stays as it is. Anything else is unresolved and is judged by the guard rules.
+ */
+function provenReevaluations(rows) {
+  const byId = new Map(rows.map((change) => [change.LogicalResourceId, change]));
+  const proven = new Map();
+  const keepsIdentity = (id, visiting) => {
+    const change = byId.get(id);
+    if (!change) return true;
+    if (change.Action === 'Modify' && change.Replacement === 'False') return true;
+    return isProven(change, visiting);
+  };
+  const isProven = (change, visiting = new Set()) => {
+    const id = change.LogicalResourceId;
+    if (proven.has(id)) return proven.get(id);
+    if (visiting.has(id)) return false;
+    visiting.add(id);
+    const all = details(change);
+    const result =
+      change.Action === 'Modify' &&
+      change.Replacement !== 'True' &&
+      all.length > 0 &&
+      all.every((detail) => {
+        if (detail.ChangeSource !== 'ResourceAttribute' || detail.Evaluation !== 'Dynamic') {
+          return false;
+        }
+        const [source, attribute, ...rest] = String(detail.CausingEntity ?? '').split('.');
+        if (!source || rest.length) return false;
+        if (attribute !== undefined && !STABLE_ATTRIBUTES.includes(attribute)) return false;
+        return source !== id && keepsIdentity(source, visiting);
+      });
+    visiting.delete(id);
+    proven.set(id, result);
+    return result;
+  };
+  return new Set(rows.filter((change) => isProven(change)));
 }
 
 /** Resource types whose change alters who may do what, so a pipeline never applies them unasked. */
 const GUARDED_TYPES = ['AWS::Lambda::Permission', 'AWS::S3::BucketPolicy', 'AWS::SNS::TopicPolicy'];
 
 /**
- * Decision 5: whether a change set needs the owner's explicit `allow-guarded-changes`. Re-evaluated
- * rows never trip. Any other row trips on a removal, a possible replacement (except CDK's metadata
- * row, which always reports Conditional), an IAM, permission or policy type, or any SES identity.
+ * Decision 5: whether a change set needs the owner's explicit `allow-guarded-changes`. Rows proven
+ * to be no-effect re-evaluations never trip. Any other row trips on a removal, a possible
+ * replacement (except a conditional one on CDK's metadata row, which always reports Conditional),
+ * an IAM, permission or policy type, or any SES identity. An unresolved dynamic row is judged like
+ * any other, so a permission or a conditional replacement whose source may change trips.
  */
 export function guardChangeSet(changeSet) {
   const reasons = [];
   const reevaluated = [];
-  for (const change of resourceChanges(changeSet)) {
+  const rows = resourceChanges(changeSet);
+  const proven = provenReevaluations(rows);
+  for (const change of rows) {
     const label = `${change.Action} ${change.ResourceType} ${change.LogicalResourceId}`;
-    if (reevaluatedOnly(change)) {
+    if (proven.has(change)) {
       reevaluated.push(label);
       continue;
     }
     const replaces =
-      ['True', 'Conditional'].includes(change.Replacement) &&
-      change.ResourceType !== 'AWS::CDK::Metadata';
+      change.Replacement === 'True' ||
+      (change.Replacement === 'Conditional' && change.ResourceType !== 'AWS::CDK::Metadata');
     if (
       change.Action === 'Remove' ||
       replaces ||
@@ -127,24 +165,38 @@ export function guardChangeSet(changeSet) {
   return { tripped: reasons.length > 0, reasons, reevaluated };
 }
 
-/** Decision 4: a static change to the CSP headers policy or the SPA rewrite function. */
+/**
+ * A row that changes the resource itself: added, removed, replaced, or modified by a static
+ * detail. Add and Remove rows carry no details, so they count by their action alone.
+ */
+const changesResource = (change) =>
+  change.Action === 'Add' ||
+  change.Action === 'Remove' ||
+  change.Replacement === 'True' ||
+  hasStatic(change);
+
+/** Decision 4: a change to the CSP headers policy or the SPA rewrite function, lifecycle included. */
 export function siteEdgeChanged(changeSet) {
   return resourceChanges(changeSet).some(
     (change) =>
-      hasStatic(change) &&
+      changesResource(change) &&
       (change.ResourceType === 'AWS::CloudFront::ResponseHeadersPolicy' ||
         (change.ResourceType === 'AWS::CloudFront::Function' &&
           change.LogicalResourceId?.startsWith('SiteSpaRewrite'))),
   );
 }
 
-/** A static Modify of a Lambda function: $LATEST changes, so backend CD must promote it. */
+/**
+ * A change to the contact function (construct `Contact`, child `Function`, so a logical ID
+ * starting `ContactFunction`), lifecycle included: its $LATEST changes, so backend CD must run.
+ * Other functions, such as custom-resource handlers, aren't promoted by backend CD.
+ */
 export function lambdaChanged(changeSet) {
   return resourceChanges(changeSet).some(
     (change) =>
-      change.Action === 'Modify' &&
       change.ResourceType === 'AWS::Lambda::Function' &&
-      hasStatic(change),
+      change.LogicalResourceId?.startsWith('ContactFunction') &&
+      changesResource(change),
   );
 }
 
@@ -191,13 +243,68 @@ export function cdkPrepareArgs({ app, stack, name, parameters }) {
 
 const NO_CHANGES = /didn't contain changes|No updates are to be performed/;
 
+/** CDK's own report that the stack is already up to date. */
+const CDK_NO_CHANGES = /\(no changes\)|No changes are to be performed/;
+
 /**
- * Whether preparation found nothing to change: CDK reported no changes, or the change set failed
- * because it was empty, or CDK removed the empty change set before it could be described.
+ * Whether preparation positively found nothing to change: CDK said so, or the change set failed
+ * because it was empty. A change set that is merely missing is not evidence of either.
  */
-export function noChanges({ cdkOutput = '', changeSet, missing = false }) {
-  if (missing || /\(no changes\)|No changes/.test(cdkOutput)) return true;
+export function noChanges({ cdkOutput = '', changeSet }) {
+  if (CDK_NO_CHANGES.test(cdkOutput)) return true;
   return changeSet?.Status === 'FAILED' && NO_CHANGES.test(changeSet.StatusReason ?? '');
+}
+
+/**
+ * What a pipeline prepare produced: `undefined` for a positive no-change result, or the executable
+ * change set. `describe` returns the change set or throws. A change set CDK deleted is a no-op only
+ * when CDK also reported no changes; any other absence, failure or unavailable status throws.
+ */
+export function preparedOutcome({ cdkOutput, describe, stack }) {
+  let changeSet;
+  try {
+    changeSet = describe();
+  } catch (error) {
+    if (/ChangeSetNotFound/.test(String(error.stderr ?? error.message))) {
+      if (noChanges({ cdkOutput })) return undefined;
+      throw new Error(
+        'The prepared change set disappeared without a no-change report from CDK. Prepare again.',
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+  if (noChanges({ cdkOutput, changeSet })) return undefined;
+  if (
+    changeSet.Status !== 'CREATE_COMPLETE' ||
+    changeSet.ExecutionStatus !== 'AVAILABLE' ||
+    !changeSet.ChangeSetId
+  ) {
+    throw new Error('No executable change set was prepared for ' + stack + '.');
+  }
+  return changeSet;
+}
+
+const CHANGE_SET_REF = /^[A-Za-z][-A-Za-z0-9]{0,127}\/[-a-f0-9]{36}$/;
+
+/**
+ * The change set's name and unique ID, `<name>/<uuid>`: its ARN without the account, which GitHub
+ * masks and would drop from a job output. The execute job rebuilds the ARN with changeSetArn.
+ */
+export function changeSetRef(arn) {
+  const match = /^arn:aws:cloudformation:[a-z0-9-]+:\d{12}:changeSet\/(.+)$/.exec(arn ?? '');
+  if (!match || !CHANGE_SET_REF.test(match[1])) {
+    throw new Error('Not a CloudFormation change-set ARN.');
+  }
+  return match[1];
+}
+
+/** The full change-set ARN for a `<name>/<uuid>` reference, in the trusted target's account. */
+export function changeSetArn(target, ref) {
+  if (!CHANGE_SET_REF.test(ref ?? '')) {
+    throw new Error('The change-set reference must be <name>/<uuid>.');
+  }
+  return 'arn:aws:cloudformation:' + target.region + ':' + target.account + ':changeSet/' + ref;
 }
 
 /** The pipeline's outputs for one prepared change set (or none). */
@@ -217,7 +324,7 @@ export function pipelineOutputs(changeSet) {
   return {
     outputs: {
       'has-changes': 'true',
-      'change-set-arn': changeSet.ChangeSetId,
+      'change-set-ref': changeSetRef(changeSet.ChangeSetId),
       guard: guard.tripped ? 'tripped' : 'clean',
       'lambda-changed': String(lambdaChanged(changeSet)),
       'site-edge-changed': String(siteEdgeChanged(changeSet)),
@@ -296,12 +403,19 @@ function prepare(directory, commit, run, digest) {
     throw new Error(
       'Set PORTFOLIO_CDK_CLI to the absolute path of the standalone CDK CLI entry point.',
     );
-  const runCdk = (args) =>
-    execFileSync(process.execPath, [cli, ...args], {
+  // CDK writes most of its report, the no-change line included, to stderr: keep both streams.
+  const runCdk = (args) => {
+    const result = spawnSync(process.execPath, [cli, ...args], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-  if (runCdk(['--version']).trim().split(/\s+/)[0] !== CDK_CLI_VERSION) {
+    const output = [result.stdout, result.stderr].filter(Boolean).join('\n');
+    if (result.error || result.status !== 0) {
+      throw Object.assign(new Error('CDK exited with ' + result.status), { output });
+    }
+    return { stdout: result.stdout, output };
+  };
+  if (runCdk(['--version']).stdout.trim().split(/\s+/)[0] !== CDK_CLI_VERSION) {
     throw new Error('Release preparation requires the reviewed CDK CLI ' + CDK_CLI_VERSION + '.');
   }
   const session = execFileSync('aws', ['sts', 'get-caller-identity', '--output', 'json'], {
@@ -318,9 +432,9 @@ function prepare(directory, commit, run, digest) {
   try {
     cdkOutput = runCdk(
       cdkPrepareArgs({ app: resolve(staged.path), stack: target.stack, name, parameters }),
-    );
+    ).output;
   } catch (error) {
-    const diagnostic = [error.stdout, error.stderr].filter(Boolean).join('\n');
+    const diagnostic = error.output ?? error.message;
     if (context === 'pipeline' && noChanges({ cdkOutput: diagnostic })) return none();
     console.error(hide(diagnostic));
     console.error('CDK did not prepare the release change set.');
@@ -330,36 +444,35 @@ function prepare(directory, commit, run, digest) {
     staged.cleanup();
   }
 
-  let changeSet;
-  try {
-    changeSet = JSON.parse(
-      execFileSync(
-        'aws',
-        [
-          'cloudformation',
-          'describe-change-set',
-          '--stack-name',
-          target.stack,
-          '--change-set-name',
-          name,
-          '--region',
-          target.region,
-          '--output',
-          'json',
-          '--query',
-          '{ChangeSetId:ChangeSetId,Status:Status,StatusReason:StatusReason,Changes:Changes}',
-        ],
-        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  const changeSet = preparedOutcome({
+    cdkOutput,
+    stack: target.stack,
+    describe: () =>
+      JSON.parse(
+        execFileSync(
+          'aws',
+          [
+            'cloudformation',
+            'describe-change-set',
+            '--stack-name',
+            target.stack,
+            '--change-set-name',
+            name,
+            '--region',
+            target.region,
+            '--output',
+            'json',
+            '--query',
+            '{ChangeSetId:ChangeSetId,Status:Status,ExecutionStatus:ExecutionStatus,StatusReason:StatusReason,Changes:Changes}',
+          ],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        ),
       ),
-    );
-  } catch (error) {
-    // CDK deletes a change set that holds no changes, so it can no longer be described.
-    if (context === 'pipeline' && /ChangeSetNotFound/.test(String(error.stderr))) return none();
-    throw error;
-  }
-  if (context === 'pipeline' && noChanges({ cdkOutput, changeSet })) return none();
-  if (changeSet.Status !== 'CREATE_COMPLETE' || !changeSet.ChangeSetId) {
-    throw new Error('No executable change set was prepared for ' + target.stack + '.');
+  });
+  if (!changeSet) {
+    if (context === 'pipeline') return none();
+    console.log('No changes to prepare.');
+    return;
   }
   console.log('Prepared change set: ' + changeSet.ChangeSetId);
   console.log('Commit ' + commit + ' · Run ' + run + ' · Assembly SHA-256 ' + digest);

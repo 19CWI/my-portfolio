@@ -4,7 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createRelease } from './release-assembly.mjs';
-import { allowedParameterChanges, verifyFrozenRelease } from './verify-release-assets.mjs';
+import {
+  allowedParameterChanges,
+  checkParameters,
+  resolveChangeSet,
+  verifyFrozenRelease,
+} from './verify-release-assets.mjs';
 
 const identity = { repository: 'example/portfolio', commit: 'a'.repeat(40), run: '123' };
 const target = {
@@ -34,30 +39,35 @@ function fixture(t, { resources } = {}) {
     mkdirSync(join(source, name, '..'), { recursive: true });
     writeFileSync(join(source, name), value);
   };
+  const defaults = {
+    Fn: {
+      Type: 'AWS::Lambda::Function',
+      Properties: { Code: { S3Bucket: bucket, S3Key: code } },
+    },
+    Layer: {
+      Type: 'AWS::Lambda::LayerVersion',
+      Properties: { Content: { S3Bucket: bucket, S3Key: layer } },
+    },
+    Deploy: {
+      Type: 'Custom::CDKBucketDeployment',
+      Properties: { SourceBucketNames: [bucket], SourceObjectKeys: [site] },
+    },
+    // Bucket ARNs in IAM policies are permissions, not asset references.
+    Policy: {
+      Type: 'AWS::IAM::Policy',
+      Properties: { Resource: 'arn:aws:s3:::' + bucket + '/*' },
+    },
+  };
   const template = {
     Parameters: {
       OwnerEmail: { Type: 'String', NoEcho: true },
       CreateOwnerSesIdentity: { Type: 'String', AllowedValues: ['true', 'false'] },
       BootstrapVersion: { Type: 'AWS::SSM::Parameter::Value<String>' },
     },
-    Resources: resources ?? {
-      Fn: {
-        Type: 'AWS::Lambda::Function',
-        Properties: { Code: { S3Bucket: bucket, S3Key: code } },
-      },
-      Layer: {
-        Type: 'AWS::Lambda::LayerVersion',
-        Properties: { Content: { S3Bucket: bucket, S3Key: layer } },
-      },
-      Deploy: {
-        Type: 'Custom::CDKBucketDeployment',
-        Properties: { SourceBucketNames: [bucket], SourceObjectKeys: [site] },
-      },
-      // Bucket ARNs in IAM policies are permissions, not asset references.
-      Policy: {
-        Type: 'AWS::IAM::Policy',
-        Properties: { Resource: 'arn:aws:s3:::' + bucket + '/*' },
-      },
+    Resources: {
+      // An unconditional resource that uses the hidden email, so an email change would show.
+      Alarm: { Type: 'AWS::SNS::Subscription', Properties: { Endpoint: { Ref: 'OwnerEmail' } } },
+      ...(resources ?? defaults),
     },
   };
   const destination = (objectKey) => ({
@@ -165,7 +175,7 @@ test('accepts a frozen release whose change set and objects match the assembly',
     references: 3,
     objects: 4,
     parameters: [
-      'OwnerEmail unchanged (hidden)',
+      'OwnerEmail unchanged (hidden, shown by Alarm)',
       'CreateOwnerSesIdentity unchanged',
       'BootstrapVersion unchanged',
     ],
@@ -374,4 +384,82 @@ test('fails when frozen bytes differ from the assembly', (t) => {
   const { site: siteKey } = truncated.keys;
   truncated.objects.set(siteKey, truncated.objects.get(siteKey).subarray(0, 40));
   assert.throws(() => run(truncated), new RegExp('mismatch.*' + siteKey, 'i'));
+});
+
+test('treats a hidden value as unverified when no existing resource would show its change', (t) => {
+  const release = fixture(t);
+  const withRows = (rows, live = parameters()) => ({
+    ...release.aws,
+    liveParameters: () => live,
+    changeSet: () => ({
+      StackName: target.stack,
+      Parameters: parameters(),
+      Changes: rows.map(([Action, LogicalResourceId]) => ({
+        Type: 'Resource',
+        ResourceChange: { Action, LogicalResourceId, ResourceType: 'AWS::SNS::Subscription' },
+      })),
+    }),
+  });
+  // The only consumer is being added: an Add row has no details, so a changed email can't show.
+  assert.throws(
+    () => run({ ...release, aws: withRows([['Add', 'Alarm']]) }),
+    /OwnerEmail unverified \(hidden\)/,
+  );
+  // Removed alongside: still no witness.
+  assert.throws(
+    () =>
+      run({
+        ...release,
+        aws: withRows([
+          ['Remove', 'OldAlarm'],
+          ['Add', 'Alarm'],
+        ]),
+      }),
+    /OwnerEmail unverified/,
+  );
+  // A Modify row lists its changed properties, so it still witnesses the value.
+  const modified = run({ ...release, aws: withRows([['Modify', 'Alarm']]) });
+  assert.ok(modified.parameters.includes('OwnerEmail unchanged (hidden, shown by Alarm)'));
+  // An operator release that names the parameter may proceed without a witness.
+  const named = run({ ...release, aws: withRows([['Add', 'Alarm']]), allowed: ['OwnerEmail'] });
+  assert.ok(named.parameters.includes('OwnerEmail unverified (hidden)'));
+});
+
+test('does not count a conditional resource as a witness for a hidden value', () => {
+  const template = {
+    Parameters: { OwnerEmail: { Type: 'String', NoEcho: true } },
+    Resources: {
+      Identity: {
+        Type: 'AWS::SES::EmailIdentity',
+        Condition: 'ManageOwnerIdentity',
+        Properties: { EmailIdentity: { Ref: 'OwnerEmail' } },
+      },
+    },
+  };
+  const check = () =>
+    checkParameters({
+      changeSet: {
+        Parameters: parameters({ CreateOwnerSesIdentity: undefined, BootstrapVersion: undefined }),
+        Changes: [],
+      },
+      live: parameters({ CreateOwnerSesIdentity: undefined, BootstrapVersion: undefined }),
+      template,
+    });
+  assert.throws(check, /OwnerEmail unverified/);
+  delete template.Resources.Identity.Condition;
+  assert.deepEqual(check(), ['OwnerEmail unchanged (hidden, shown by Identity)']);
+});
+
+test('rebuilds the pipeline change-set reference into the release account ARN', () => {
+  const ref = 'portfolio-abc-1-deadbeef/0123abcd-0123-4567-89ab-0123456789ab';
+  const arn = 'arn:aws:cloudformation:us-east-1:' + target.account + ':changeSet/' + ref;
+  assert.equal(resolveChangeSet(target, ref), arn);
+  assert.equal(resolveChangeSet(target, arn), arn);
+  assert.throws(
+    () => resolveChangeSet(target, arn.replace(target.account, '210987654321')),
+    /release account/,
+  );
+  for (const bad of [undefined, '', 'name-only', 'a/b', ref + '/extra']) {
+    assert.throws(() => resolveChangeSet(target, bad), /<name>\/<uuid>/);
+  }
 });
