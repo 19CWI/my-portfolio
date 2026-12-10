@@ -160,17 +160,21 @@ function provenReevaluations(rows, template) {
 
 /**
  * A bucket row that may change its LifecycleConfiguration, statically or not. It fails closed
- * (ICD-03 follow-up): `Target.Name` is optional in the API, so a modify row with no details, or a
- * property detail that doesn't name its property, counts too.
+ * (ICD-03 follow-ups): `Target`, `Target.Attribute` and `Target.Name` are all optional in the API,
+ * so a modify row with no details, a detail without a target or attribute, or a property detail
+ * that doesn't name its property, counts too.
  */
 const changesLifecycle = (change) => {
   const list = details(change);
   if (change.Action === 'Modify' && list.length === 0) return true;
-  return list.some(
-    (detail) =>
-      detail.Target?.Attribute === 'Properties' &&
-      (detail.Target?.Name === 'LifecycleConfiguration' || !detail.Target?.Name),
-  );
+  return list.some((detail) => {
+    const target = detail?.Target;
+    if (!target?.Attribute) return true;
+    return (
+      target.Attribute === 'Properties' &&
+      (target.Name === 'LifecycleConfiguration' || !target.Name)
+    );
+  });
 };
 
 /** Resource types whose change alters who may do what, so a pipeline never applies them unasked. */

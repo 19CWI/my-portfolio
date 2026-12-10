@@ -123,6 +123,8 @@ describe('guardChangeSet', () => {
       true,
     );
     assert.equal(bucket([]).tripped, true);
+    assert.equal(bucket([{ Evaluation: 'Static' }]).tripped, true, 'no Target');
+    assert.equal(bucket([{ Target: { Name: 'Tags' } }]).tripped, true, 'no Target.Attribute');
     assert.equal(bucket([{ Target: { Attribute: 'Tags' }, Evaluation: 'Static' }]).tripped, false);
     assert.equal(
       guardChangeSet(

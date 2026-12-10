@@ -3205,6 +3205,10 @@ addressed. ICD-01 and ICD-03 are now fixed too.**
   its property. As evidence of the real shape, G1's recorded change set
   (`change-set-g1-removals.json`) holds the one real bucket row,
   `Modify SiteSiteBucket7CA177D5`, and it names its property (`Properties`/`Tags`).
+  - **Second follow-up (`…/PORTFOLIO_INFRA_CD_FOLLOW_UP_2026-12-10_DDC7A88.md`):** ICD-01 closed.
+    ICD-03 was still partial, because `Target` and `Target.Attribute` are optional too. A bucket
+    detail missing either now trips as ambiguous. ICD-03 stays open until the reviewer confirms,
+    and production rollout waits for that.
   - Rollout check (operator, optional now that it fails closed): when a retention change is next
     prepared on the validation stack, save its `describe-change-set` and confirm the
     `LifecycleConfiguration` detail.
