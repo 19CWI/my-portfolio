@@ -316,11 +316,16 @@ missing or changed, which also completes a sync that stopped part-way.
    origin=$(aws cloudfront get-distribution-config --id "$(out DistributionId)" --profile admin --output text \
      --query "DistributionConfig.Origins.Items[?contains(DomainName,'.lambda-url.')].DomainName | [0]")
    curl -s -o /dev/null -w '%{http_code}\n' -X POST "https://$origin/api/contact" -d '{}'   # 403: origin is IAM-only
+   # Which URL that is: "function" before the cutover, "alias" from alias-with-fallback on.
+   alias_host=$(aws lambda get-function-url-config --function-name "$fn" --qualifier live --profile admin \
+     --output text --query FunctionUrl | sed -E 's#^https://([^/]+)/?$#\1#')
+   [ "$origin" = "$alias_host" ] && echo "origin: alias" || echo "origin: function"
    ```
 
-   From the `alias-with-fallback` stage on, check that `live` serves what was released, both code
-   and configuration. After a release that changed either, they differ until backend CD promotes
-   the result. A fix, including a security fix, isn't live until they match. The comparison uses
+   Before the cutover to `alias-with-fallback`, and after every release from then on, check that
+   `live` serves what was released, both code and configuration. Before the cutover, `live` is
+   unused and must still match, since the cutover would otherwise change served code. After it, a
+   release that changed either leaves them different until backend CD promotes the result. A fix, including a security fix, isn't live until they match. The comparison uses
    the fields backend CD checks before promoting. It prints field names only, never values: the
    environment holds the email addresses.
 
@@ -328,9 +333,13 @@ missing or changed, which also completes a sync that stopped part-way.
    cfg() { aws lambda get-function-configuration --function-name "$fn" --profile admin --output json "$@"; }
    node.exe -e '
      const [live, latest] = process.argv.slice(1).map((json) => JSON.parse(json));
+     // CodeSha256 plus CONFIG_FIELDS in scripts/backend-deploy.mjs: keep the two lists in step.
      const fields = ["CodeSha256", "Environment", "MemorySize", "Timeout", "Role", "Runtime", "Handler",
-       "Architectures", "Layers", "LoggingConfig", "Description", "EphemeralStorage"];
-     const differ = fields.filter((f) => JSON.stringify(live[f]) !== JSON.stringify(latest[f]));
+       "Architectures", "Layers", "LoggingConfig", "Description", "EphemeralStorage", "KMSKeyArn",
+       "VpcConfig", "TracingConfig", "DeadLetterConfig", "FileSystemConfigs", "SnapStart",
+       "PackageType", "ImageConfigResponse"];
+     const value = (config, f) => JSON.stringify(config[f] ?? null);
+     const differ = fields.filter((f) => value(live, f) !== value(latest, f));
      console.log(differ.length ? "live (version " + live.Version + ") differs in: " + differ.join(", ")
        : "live (version " + live.Version + ") matches $LATEST");
    ' "$(cfg --qualifier live)" "$(cfg)"
@@ -500,9 +509,10 @@ after the distribution had switched to it.
 
 **Before moving to `alias-with-fallback`:**
 
-1. **Backend CD has promoted `live`.** Backend CD must be in place and have promoted `live` to
-   the released code and configuration. Step 4 of Releasing's comparison must print
-   `live (version <n>) matches $LATEST`.
+1. **`live` serves the released code and configuration.** The cutover comes before backend CD,
+   which refuses to write while CloudFront calls `$LATEST`. Releasing step 4's comparison must
+   print `live (version 1) matches $LATEST`: the H1 release published version 1 from the same
+   asset, and nothing has written `$LATEST` since. Anything else means stop.
 2. **The alias holds both CloudFront grants for this distribution.** Check:
 
    ```sh
@@ -531,6 +541,36 @@ done
 
 Every line should be 400. On any 403, set `contactOrigin` back to `function` and release. That
 rollback moves only the origin, because the function URL and its grants still exist.
+
+**Origin changes and backend writes don't overlap.** An origin change is a release; a backend
+write is `scripts/backend-deploy.mjs` (backend CD, or the operator with admin credentials). From
+executing an origin-change change set until its probe ends, and through any rollback of it, run no
+backend deploy or rollback. Before resuming, Releasing step 4 must print `origin: alias`, and
+`aws cloudfront get-distribution --id "$(out DistributionId)" --profile admin --query Distribution.Status`
+must print `Deployed`. The script also refuses on its own unless the stack is in a completed state
+(`CREATE_COMPLETE`, `UPDATE_COMPLETE` or `UPDATE_ROLLBACK_COMPLETE`), its `ContactOrigin` output
+is an alias stage, the distribution's status is `Deployed`, and its only Lambda origin is
+`live`'s function URL. Before
+backend CD exists, a backend fix after the cutover is the same script run by the operator, from a
+clean checkout of the commit to deploy:
+
+```sh
+pnpm turbo run build --filter=@portfolio/backend...
+node -e "import('./scripts/release-assembly.mjs').then((m) =>
+  require('fs').writeFileSync('contact.zip', m.zipDirectory('backend/dist/apps/contact')))"
+AWS_PROFILE=admin GITHUB_SHA=$(git rev-parse HEAD) node scripts/backend-deploy.mjs deploy contact.zip
+```
+
+**Backend rollback.** `rollback <n>` moves `live` only to the version the last forward deploy
+recorded as its predecessor (the alias description ends `previous <n>`), the version that served
+before it. The deploy summary prints that command, or says none is recorded. A retry that finds
+its version already on `live` keeps the existing record, and rolling back to the version `live` is
+on refuses. The target must still share `$LATEST`'s
+configuration and pass the smoke test again. Everything else is a forward deploy of a revert
+commit: a second rollback, an older or never-promoted version, or a target from before a
+configuration change. A release that changes the function's configuration (environment, role,
+memory, timeout and the rest of `CONFIG_FIELDS`) changes what a rollback would have to revert,
+so it is refused until a forward deploy promotes the new configuration.
 
 **Moving to `alias`:** do it only after a stable period. Its change set must remove only the
 function URL and its two grants.

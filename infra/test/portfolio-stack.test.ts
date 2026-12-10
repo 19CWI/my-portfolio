@@ -465,6 +465,19 @@ describe('PortfolioStack', () => {
       ) as Record<(typeof stages)[number], StageShape>;
     });
 
+    it('publishes the deployed stage as the ContactOrigin output', () => {
+      for (const stage of stages) {
+        const t = Template.fromStack(
+          new PortfolioStack(new App(), 'TestStack', {
+            env: { account: config.account, region: config.region },
+            config: { ...config, contactOrigin: stage },
+            ...builds,
+          }),
+        );
+        expect(t.findOutputs('ContactOrigin').ContactOrigin.Value).toBe(stage);
+      }
+    });
+
     it('routes CloudFront to the URL each stage names', () => {
       expect(shapes.function.originUrl).toBe(shapes.function.functionUrl);
       expect(shapes['alias-with-fallback'].originUrl).toBe(shapes['alias-with-fallback'].liveUrl);

@@ -192,6 +192,7 @@ describe('cd-freshness', () => {
     ]);
     assert.deepEqual(CONTROL_PATHS.backend, [
       '.github/workflows/cd-backend.yml',
+      'scripts/backend-deploy.mjs',
       'scripts/cd-freshness.mjs',
     ]);
     assert.deepEqual(COMPONENT_PATHS.frontend, [
@@ -287,6 +288,8 @@ describe('cd-freshness', () => {
       ['scripts/frontend-deploy.mjs', ['frontend', 'infra'], ['backend']],
       ['scripts/cd-freshness.mjs', ['frontend', 'backend', 'infra'], []],
       ['.github/workflows/cd-backend.yml', ['backend', 'infra'], ['frontend']],
+      // H2-05: a fix to the backend publisher alone supersedes queued backend and infra deploys.
+      ['scripts/backend-deploy.mjs', ['backend', 'infra'], ['frontend']],
     ];
     for (const [path, superseded, untouched] of cases) {
       const { base, commit, git } = repos(t);

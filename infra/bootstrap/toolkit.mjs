@@ -161,9 +161,12 @@ const githubBackend = [
       'lambda:UpdateAlias',
       'lambda:InvokeFunction',
       'lambda:ListVersionsByFunction',
+      // With GetDistribution: backend CD writes only once CloudFront calls the alias's URL.
+      'lambda:GetFunctionUrlConfig',
     ],
     contactFunction,
   ),
+  allow('cloudfront:GetDistribution', distribution),
   describeStack,
 ];
 // I1b's deployment state, read-only. GetAlias returns the version, description and revision only.

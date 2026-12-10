@@ -2263,10 +2263,10 @@ fixture.
 - `rollback({ version, stack, aws })` runs `update-alias` to that version.
 - CLI: `node scripts/backend-deploy.mjs deploy <zip>` and `node scripts/backend-deploy.mjs rollback <version>`.
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - `it('records the commit on the alias')`: `update-alias` carries `--description commit <sha> verified <time>`,
     with a time no earlier than the `publish-version` call,
-    and `rollback` sets `--description "rollback to <version>"`. That has no commit, so I1b reports
+    and `rollback` sets `--description "rollback to <version> from <previous>"` (follow-up: deploy appends `previous <n>`). That has no commit, so I1b reports
     the backend as pending until a forward deploy. A rollback is a deliberate incomplete state.
   - `it('reuses a verified version when nothing changed')`: `publish-version` returns version 8,
     which already exists, while `live` is on 7. Version 8's code and configuration both match.
@@ -2290,12 +2290,135 @@ fixture.
   - `it('waits for no stack update')`: `UPDATE_IN_PROGRESS` throws before `update-function-code`.
   - `it('the smoke request has no side effects')`: the event body is `{}`, which the backend
     validation rejects with 400.
-- [ ] **Steps 2–4:** Fail, implement with built-ins only, pass.
-- [ ] **Step 5:** Commit `feat(release): publish, smoke-test and promote the contact Lambda`.
+- [x] **Steps 2–4:** Fail, implement with built-ins only, pass.
+- [x] **Step 5:** Commit `feat(release): publish, smoke-test and promote the contact Lambda`.
+
+**Implemented (2026-12-10, branch `feat/backend-deploy`, `04b8ffe`):** `scripts/backend-deploy.mjs`
+and its 17 tests, plus a case in `contact.lambda.spec.ts`: the real handler answers the smoke body
+`{}` with 400 and makes no S3 or SES call. Mutation checks were run because the script was written
+before its tests. Removing the configuration comparison, the smoke test, the stack-status guard or
+the reuse flag each fails tests. test:tools now passes 277.
+
+Deviations:
+
+- **Smoke event shape:** `smokeEvent()` uses the Lambda Function URL event shape, the one
+  CloudFront's origin sends and the backend spec uses. `invoke-local.cjs` uses the older API
+  Gateway shape.
+- **`--query` on every Lambda call:** each call limits its response with `--query`, which is
+  stricter than parsing the full response for a few fields. `get-function-configuration` asks for
+  `CodeSha256` plus the configuration fields above. A test checks every call, and the CLI test spies
+  stdout, stderr and the step summary for a marker in `Environment` and for the account ID.
+- **Concurrent-update guard:** before checking candidates, the script refuses unless `$LATEST`
+  holds the uploaded zip (`CodeSha256`). A concurrent update then fails with a clear error rather
+  than "no version matches".
+- **Rollback guard:** `rollback` accepts only a published version number, which it checks with
+  `list-versions-by-function` before `update-alias`.
+- **Commit guard:** `deploy` refuses unless `GITHUB_SHA` is a 40-character lowercase SHA.
+- **Testable CLI:** `main(argv, { aws, env, log, error })` is exported. On success, the step summary
+  reads `Promoted new|reused version <n> to live (previous <m>).` followed by the rollback command.
+
+**Security review (2026-12-09,
+`docs/security-audits/PORTFOLIO_BACKEND_DEPLOY_DIFFERENTIAL_REVIEW_2026-12-09_2770449.md`):** one
+high, four medium and two low findings. All are fixed; H2-06 keeps one deliberate limit.
+
+- **H2-01 (high), fixed by order and a gate:** in the `function` stage CloudFront calls
+  `$LATEST`, so `update-function-code` served the candidate before its smoke test. Uploading
+  elsewhere can't avoid that, since CI's zip never equals CDK's asset bytes. The stack now outputs
+  `ContactOrigin`, and `deploy` and `rollback` both refuse unless it is `alias-with-fallback`
+  or `alias`. A missing output (any stack released before this change) refuses too. **H4 now
+  runs before H3**: `live` is version 1, which the H1 release published from the same asset as
+  `$LATEST`, so the cutover changes no served code. Between H4 and H3, the emergency path for a
+  backend fix is this script run by the operator with admin credentials, which is H1-02's
+  reviewed operator procedure.
+- **H2-02 (medium), fixed:** `get-alias` reads `RevisionId` too, and `update-alias` passes it as
+  `--revision-id`. `publish-version` passes `--code-sha256` (the zip's) and `--revision-id`
+  (`$LATEST`'s, read in the verification step). A concurrent upload, configuration change, deploy
+  or rollback fails with `PreconditionFailedException` instead of being overwritten. The
+  `$LATEST` check now runs before publishing. Tests: "publishes only the $LATEST it verified" and
+  "moves live only from the version it read".
+- **H2-03 (medium), fixed:** `rollback` accepts a published version only if its configuration
+  equals `$LATEST`'s (field names on refusal) and it passes the smoke test again, then moves
+  `live` conditionally. A version that failed smoke fails it again, and one from before a
+  configuration change is refused: roll forward instead. It also refuses the version `live` is
+  already on.
+- **H2-04 (medium), fixed:** `assertSmoke` requires status 400 and a JSON body with `ok: false`,
+  `message: 'Validation failed'` and a non-empty `fieldErrors` entry for `name`, `email` and
+  `message`. Its messages are fixed strings, so no response text reaches the log. Malformed CLI
+  output fails the same way. The backend spec asserts the same body from the real handler.
+- **H2-05 (medium), fixed:** `COMPONENT_PATHS.backend` lists `scripts/backend-deploy.mjs` and
+  `scripts/cd-freshness.mjs` beside `cd-backend.yml`, with a supersession test.
+- **H2-06 (low), fixed with a limit:** `CONFIG_FIELDS` adds `KMSKeyArn`, `VpcConfig`,
+  `TracingConfig`, `DeadLetterConfig`, `FileSystemConfigs`, `SnapStart`, `PackageType` and
+  `ImageConfigResponse`; missing fields compare as null. A test holds Releasing step 4's list
+  equal to it. Defended: `RuntimeVersionConfig` stays out, because Lambda moves `$LATEST`'s
+  runtime patch by itself and every older version would then be refused. Lambda's
+  `ConfigSha256` isn't used: nothing here has verified what it covers, and there's no
+  non-production account to check it in.
+- **H2-07 (low), fixed:** the printed rollback command names the stack when it isn't
+  `PortfolioStack`.
+
+test:tools passes 285; the script has 25 tests.
+
+**Security review follow-up (2026-12-10,
+`docs/security-audits/PORTFOLIO_BACKEND_DEPLOY_FOLLOW_UP_2026-12-10_ADAF35B.md`):** H2-01 and
+H2-03 were partially resolved, and H2-02's upload was still unconditional. H2-04, -05 and -07 were
+resolved, and the H2-06 limits were accepted. Now:
+
+- **H2-01:** the script writes only when the stack is `CREATE_COMPLETE`, `UPDATE_COMPLETE` or
+  `UPDATE_ROLLBACK_COMPLETE`. Failed and unrecognized states refuse, whatever `ContactOrigin` says.
+  It then reads CloudFront itself: every Lambda origin of the distribution (`DistributionId`
+  output) must be `live`'s function URL (`get-function-url-config --qualifier live`). That's why
+  `gh-backend` gains `lambda:GetFunctionUrlConfig` and `cloudfront:GetDistribution` (second
+  follow-up: it was `GetDistributionConfig`), a
+  toolkit update before H3. The README now puts the cutover before backend CD, gives the
+  pre-cutover comparison its own entry point, and prints `origin: alias|function` in Releasing
+  step 4. It defines one procedure, under which origin changes (releases) and backend writes never
+  overlap, and it documents the operator's backend deploy between H4 and H3.
+- **H2-02:** the upload is now conditional too. `update-function-code` passes the `$LATEST`
+  `RevisionId` read just before it, so all three writes are conditional.
+- **H2-03:** routine rollback goes only to the version recorded in the alias description. A
+  forward deploy writes `commit <sha> verified <time> previous <n>`, where `<n>` is the version
+  that served before it. The operator must name that version. It must still match `$LATEST`'s
+  configuration and pass the smoke test, and the alias write stays conditional. A rollback records
+  no predecessor, so a second rollback refuses. Older and never-promoted versions refuse too.
+  Exceptional recovery is a forward deploy of a revert commit. There's no bootstrap record for
+  version 1: until the first forward deploy there's nothing to roll back to, and that deploy
+  records version 1. A release that changes the function's configuration blocks rollback until
+  it's promoted, deliberately: rolling back would revert that change. The README's _Backend
+  rollback_ states the policy.
+- **H2-05:** H3's trigger bullet now names `COMPONENT_PATHS.backend`.
+- **H2-06:** the `CONFIG_FIELDS` comment names the projection, and when to revisit it.
+
+test:tools passes 290; the script has 30 tests. Mutation checks: disabling the CloudFront comparison, the stable-status
+list or the recorded-target check each fails a test.
+
+**Second follow-up (2026-12-10,
+`docs/security-audits/PORTFOLIO_BACKEND_DEPLOY_FOLLOW_UP_2026-12-10_F021C22.md`):** H2-01's cutover
+fixes and H2-02's conditional upload were confirmed. Two changes:
+
+- **Same-version retry (H2-03):** a retry whose verified version was already on `live` wrote
+  `previous <its own version>`, which lost the real target. Rollback to that version would then
+  "succeed" without changing anything. Now a same-version deploy keeps the recorded predecessor,
+  or records none if there was none, and its summary then says so. `rollback` refuses the version
+  `live` is on. Regression tests cover the retry followed by a rollback to the original
+  predecessor, and a retry with no record.
+- **Propagation (H2-01):** the reviewer asked that `Deployed` be confirmed before H3. The script
+  now enforces it: it reads `get-distribution`, which returns the status together with the
+  origins, and refuses unless the status is `Deployed`. `gh-backend`'s grant changes from
+  `GetDistributionConfig` to `GetDistribution`. It isn't deployed yet, so there's nothing to
+  migrate. The README's resume check names it too.
+
+test:tools passes 293; the script has 33 tests. Mutation checks: dropping the preserved predecessor, the current-version
+guard or the `Deployed` check each fails a test.
 
 ### Task H3: `cd-backend.yml`
 
-- [ ] Same structure and tests as G3. Triggers: `push` paths `backend/**` plus G2b's `SHARED_PATHS`, `workflow_dispatch` (input `rollback-to`, optional version number), and
+**Preconditions:** H4 is done (H2-01), and a toolkit update has granted `gh-backend`
+`lambda:GetFunctionUrlConfig` and `cloudfront:GetDistribution` (H2 follow-ups): the script
+reads both before any write, so without them every run fails closed. In the operator handoff,
+`get-distribution` reports `Status: Deployed` before H3's first run.
+
+- [ ] Same structure and tests as G3. Triggers: `push` paths `COMPONENT_PATHS.backend` plus G2b's `SHARED_PATHS` (verify the trigger list against `scripts/cd-freshness.mjs` when it lands), `workflow_dispatch` (input `rollback-to`, optional version number), and
       `workflow_call`, which Part I uses. `build` runs `pnpm turbo run build --filter=@portfolio/backend...`,
       zips `backend/dist/apps/contact` with `zipDirectory` from `scripts/release-assembly.mjs`
       (`node -e`), and writes `SHA256SUMS`. `deploy` uses `environment: prod` and role `gh-backend`,
@@ -2310,18 +2433,22 @@ shows the new version. One live form submission yields one email. Then dispatch 
 version appears (`aws lambda list-versions-by-function --function-name <fn> --profile admin --query 'Versions[].Version'`,
 which prints only the version numbers), the smoke test passes, and `live` is back on `<n>`.
 
-H3 runs before the cutover, so the form still reaches `$LATEST` through the function URL. Its
-email shows only that the code H3 uploaded works. The smoke test is what checks `live`'s version.
+**Precondition (H2-01):** H4 is done, so the stack's `ContactOrigin` output is
+`alias-with-fallback`. Before that the script refuses. The form then reaches `live`, so H3's email
+checks the version it promoted.
 
 ### Task H4: contact origin cutover (`alias-with-fallback`)
 
-**Precondition (H1-02):**
+Runs **before H3** (H2-01): backend CD can't write safely while CloudFront calls `$LATEST`.
 
-- H3 has verified, including the reuse re-run.
-- One `cd-backend.yml` run has promoted `live` to the released build and configuration.
-  Releasing step 4's comparison prints `live (version <n>) matches $LATEST`. It covers
-  `CodeSha256` and H2's configuration fields, so a configuration-only release counts too
-  (follow-up review).
+**Precondition (H1-02, as amended by H2-01):**
+
+- H2 is merged. Its stack adds the `ContactOrigin` output, which arrives with this release.
+- `live` serves the released build and configuration: Releasing step 4's comparison prints
+  `live (version 1) matches $LATEST`. It covers `CodeSha256` and H2's configuration fields, so
+  a configuration-only change counts too (follow-up review). Nothing has written `$LATEST` since
+  the H1 release published version 1. If it doesn't match, stop: the cutover would change served
+  code.
 
 - [ ] **Step 1:** Before the PR, run _Contact origin_'s alias-grant read-back. Expect two
       statements for `cloudfront.amazonaws.com`, each ending in the stack's `DistributionId`.
@@ -2473,7 +2600,8 @@ whenever the check matters.
     this run, and its own build was right for its own commit.
 
   - **backend** is pending when any of these holds:
-    1. the `live` alias description has no `commit <sha> verified <time>`;
+    1. the `live` alias description has no `commit <sha> verified <time>` (a forward deploy writes
+       `commit <sha> verified <time> previous <n>`; a rollback writes `rollback to <n> from <m>`);
     2. the recorded commit is an ancestor of `R`, and `git log <recorded>..R -- <G2b backend paths>`
        is non-empty;
     3. **configuration or code changed after the live version was published:**
