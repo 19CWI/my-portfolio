@@ -688,3 +688,73 @@ test('the README documents frontend CD and its two operator steps', () => {
     /replaced site bucket or distribution also needs `SiteBucketName` or `DistributionId` updated before frontend CD can publish/,
   );
 });
+
+test('cd-backend builds the CDK contact bundle, then deploys or rolls back through the alias', () => {
+  const source = workflow('cd-backend');
+  const build = jobBlock(source, 'build');
+  const deploy = jobBlock(source, 'deploy');
+
+  // The bundle CloudFormation also packages: the same directory infra/bin/app.ts hands to CDK.
+  assert.match(read('infra/bin/app.ts'), /resolve\(repoRoot, 'backend\/dist\/apps\/contact'\)/);
+  assert.match(build, /^ {8}run: pnpm install --frozen-lockfile\r?$/m);
+  assert.match(build, /^ {8}run: pnpm turbo run build --filter=@portfolio\/backend\.\.\.\r?$/m);
+  assert.match(build, /tar -C backend\/dist\/apps\/contact -cf contact\.tar \.\r?$/m);
+  assert.match(build, /sha256sum contact\.tar > SHA256SUMS\r?$/m);
+  assert.doesNotMatch(build, /vars\./, 'the backend build reads no variables');
+  assert.match(build, /^ {10}name: backend-contact-\$\{\{ github\.sha \}\}\r?$/m);
+  assert.match(deploy, /^ {10}name: backend-contact-\$\{\{ github\.sha \}\}\r?$/m);
+
+  // Dispatch takes an optional rollback target; a push or a chained call always deploys.
+  const dispatch = /^ {2}workflow_dispatch:\r?\n((?: {4}.*\r?\n)*)/m.exec(source)[1];
+  assert.match(
+    dispatch,
+    /^ {6}rollback-to:\r?\n {8}description: .*\r?\n {8}type: string\r?\n {8}default: ''\r?$/m,
+  );
+
+  // Verify and unpack with the archive script, zip deterministically, then assume the role.
+  const unpack = workflowStep(deploy, 'Verify, unpack and zip the bundle');
+  assert.ok(unpack, 'missing the unpack step');
+  assert.match(unpack, /set -euo pipefail/);
+  const archive = unpack.indexOf(
+    'node scripts/artifact-archive.mjs --sha256sums "$RUNNER_TEMP/artifact/SHA256SUMS" "$RUNNER_TEMP/artifact/contact.tar" "$RUNNER_TEMP/contact"',
+  );
+  const zip = unpack.indexOf(
+    `node -e "import('./scripts/release-assembly.mjs').then((m) => require('node:fs').writeFileSync(process.argv[2], m.zipDirectory(process.argv[1])))" "$RUNNER_TEMP/contact" "$RUNNER_TEMP/contact.zip"`,
+  );
+  assert.ok(archive >= 0 && zip > archive, 'unpack, then zip');
+
+  const publish = workflowStep(deploy, 'Deploy or roll back the contact function');
+  assert.ok(publish, 'missing the deploy step');
+  assert.match(publish, /^ {10}ROLLBACK_TO: \$\{\{ inputs\.rollback-to \}\}\r?$/m);
+  assert.match(
+    publish,
+    /^ {10}if \[ -n "\$ROLLBACK_TO" \]; then\r?\n {12}node scripts\/backend-deploy\.mjs rollback "\$ROLLBACK_TO"\r?\n {10}else\r?\n {12}node scripts\/backend-deploy\.mjs deploy "\$RUNNER_TEMP\/contact\.zip"\r?\n {10}fi\r?$/m,
+  );
+  assert.ok(
+    deploy.indexOf('- name: Verify, unpack and zip the bundle') <
+      deploy.indexOf('aws-actions/configure-aws-credentials@') &&
+      deploy.indexOf('aws-actions/configure-aws-credentials@') <
+        deploy.indexOf('- name: Deploy or roll back the contact function'),
+    'unpack and zip, configure AWS, then deploy',
+  );
+  assert.deepEqual(
+    (deploy.match(/uses: [\w./-]+@/g) ?? []).map((uses) => uses.slice(6, -1)),
+    [
+      'actions/checkout',
+      'actions/setup-node',
+      'actions/download-artifact',
+      'aws-actions/configure-aws-credentials',
+    ],
+  );
+});
+
+test('the README documents backend CD, its rollback and its preconditions', () => {
+  const section = read('README.md').match(/^### Backend CD\r?\n([\s\S]*?)^### /m)?.[1];
+  assert.ok(section, 'README › AWS releases › Backend CD');
+  const text = section.replace(/\s+/g, ' ');
+  assert.match(text, /`prod`/);
+  assert.ok(text.includes('gh workflow run cd-backend.yml --ref main -f rollback-to='));
+  assert.ok(text.includes('cloudfront:GetDistribution'));
+  assert.ok(text.includes('lambda:GetFunctionUrlConfig'));
+  assert.ok(text.includes('#contact-origin'));
+});
