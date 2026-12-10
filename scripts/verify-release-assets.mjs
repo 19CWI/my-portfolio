@@ -138,13 +138,25 @@ function directUse(value, name, path = 'Properties') {
  * either it has no row (then a changed value would have given it one), or it has a Modify row with
  * details (which list every changed property, so a changed value would appear as a
  * ParameterReference). An Add or Remove row, or a Modify row without details, shows nothing.
+ * The deployed template must have the same resource, type and direct use at the same path.
  * Returns `<logical ID>.<property path>`.
  */
-function hiddenWitness({ template, rows, name }) {
+function hiddenWitness({ template, deployedTemplate, rows, name }) {
   for (const [id, resource] of Object.entries(template.Resources ?? {})) {
     if (resource.Condition !== undefined) continue;
     const path = directUse(resource.Properties, name);
     if (!path) continue;
+    // The deployed resource must already use the parameter the same way, or a rewired property
+    // could change with no ParameterReference to show it.
+    const deployed = deployedTemplate?.Resources?.[id];
+    if (
+      !deployed ||
+      deployed.Type !== resource.Type ||
+      deployed.Condition !== undefined ||
+      directUse(deployed.Properties, name) !== path
+    ) {
+      continue;
+    }
     const row = rows.get(id);
     const details = Array.isArray(row?.Details) ? row.Details : [];
     if (!row || (row.Action === 'Modify' && details.length > 0)) return id + '.' + path;
@@ -163,7 +175,7 @@ function hiddenWitness({ template, rows, name }) {
  * is `unverified`, which fails like a change. Every change must be named in `allowed`, or this
  * throws. Returns one `<key> <status>` line per parameter.
  */
-export function checkParameters({ changeSet, live, template, allowed = [] }) {
+export function checkParameters({ changeSet, live, template, deployedTemplate, allowed = [] }) {
   const proposed = parameterValues(changeSet.Parameters);
   const current = parameterValues(live);
   const declared = Object.keys(template.Parameters ?? {});
@@ -195,7 +207,7 @@ export function checkParameters({ changeSet, live, template, allowed = [] }) {
     if (!current.has(key)) status.set(key, 'added');
     else if (referenced.has(key)) status.set(key, 'changed');
     else if (next === HIDDEN || current.get(key) === HIDDEN) {
-      const witness = hiddenWitness({ template, rows, name: key });
+      const witness = hiddenWitness({ template, deployedTemplate, rows, name: key });
       status.set(
         key,
         witness ? 'unchanged (hidden, shown by ' + witness + ')' : 'unverified (hidden)',
@@ -256,6 +268,7 @@ export function verifyFrozenRelease({ directory, target, aws, allowed = [] }) {
   const parameters = checkParameters({
     changeSet,
     live: aws.liveParameters(),
+    deployedTemplate: aws.deployedTemplate(),
     template: reviewed,
     allowed,
   });
@@ -309,6 +322,19 @@ function awsCli(target, changeSet) {
           target.stack,
           '--change-set-name',
           changeSet,
+          '--template-stage',
+          'Original',
+        ]),
+      );
+      return typeof TemplateBody === 'string' ? JSON.parse(TemplateBody) : TemplateBody;
+    },
+    deployedTemplate: () => {
+      const { TemplateBody } = JSON.parse(
+        aws([
+          'cloudformation',
+          'get-template',
+          '--stack-name',
+          target.stack,
           '--template-stage',
           'Original',
         ]),

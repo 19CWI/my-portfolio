@@ -2771,6 +2771,14 @@ type-aware proof accepts all nine. Saved, sanitized, as
 `scripts/fixtures/change-set-owner-email-probe.json`: the first alias-era fixture with recorded
 details. Both scripts have regression tests against it.
 
+**Follow-up 2026-12-10 (`docs/security-audits/PORTFOLIO_INFRA_GUARD_FOLLOW_UP_2026-12-10_83BA388.md`):**
+I1-02 and I1-03 resolved, and I1 ready to push. The review's advisory was that a release that
+rewires a witness should also be checked against the deployed template. That is now enforced: the
+verifier reads the stack's deployed template (`get-template --template-stage Original`, covered
+by the existing `readStack` grant), and a witness must have the same resource, type, no
+condition, and the same direct-use path there. Otherwise the value is `unverified`. On today's
+template both emails are still witnessed. The hosted handoff remains an I4 acceptance check.
+
 **Deviations recorded 2026-12-10:**
 
 - `AWS::CDK::Metadata` is exempt from the `Conditional`-replacement rule. Every recorded change set

@@ -141,6 +141,7 @@ function fixture(t, { resources } = {}) {
   const aws = {
     bucketPolicy: () => ({ Statement: [freeze] }),
     changeSetTemplate: () => structuredClone(released),
+    deployedTemplate: () => structuredClone(released),
     changeSet: () => ({ StackName: target.stack, Parameters: parameters(), Changes: [] }),
     liveParameters: () => parameters(),
     download: (objectKey, path) => {
@@ -446,6 +447,7 @@ test('does not count a conditional resource as a witness for a hidden value', ()
       },
       live: parameters({ CreateOwnerSesIdentity: undefined, BootstrapVersion: undefined }),
       template,
+      deployedTemplate: template,
     });
   assert.throws(check, /OwnerEmail unverified/);
   delete template.Resources.Identity.Condition;
@@ -474,16 +476,19 @@ const unrelatedDetail = {
   ChangeSource: 'DirectModification',
 };
 
+const declareOwnerEmail = (Resources) => ({
+  Parameters: { OwnerEmail: { Type: 'String', NoEcho: true } },
+  Resources,
+});
+
 /** checkParameters for one hidden OwnerEmail against a template and change rows. */
-function checkHidden(resources, rows = []) {
+function checkHidden(resources, rows = [], deployedResources = resources) {
   const only = { CreateOwnerSesIdentity: undefined, BootstrapVersion: undefined };
   return checkParameters({
     changeSet: { Parameters: parameters(only), Changes: rows },
     live: parameters(only),
-    template: {
-      Parameters: { OwnerEmail: { Type: 'String', NoEcho: true } },
-      Resources: resources,
-    },
+    template: declareOwnerEmail(resources),
+    deployedTemplate: declareOwnerEmail(deployedResources),
   });
 }
 
@@ -562,7 +567,13 @@ test('reports the recorded changed-email probe as an OwnerEmail change, by name 
     },
   };
   const check = (allowed) =>
-    checkParameters({ changeSet: probe, live: probe.Parameters, template, allowed });
+    checkParameters({
+      changeSet: probe,
+      live: probe.Parameters,
+      template,
+      deployedTemplate: template,
+      allowed,
+    });
   assert.throws(
     () => check([]),
     (error) => {
@@ -580,4 +591,48 @@ test('reports the recorded changed-email probe as an OwnerEmail change, by name 
       '.Properties.PolicyDocument.Statement[0].Condition.StringEquals.ses:FromAddress)',
     'OwnerEmail changed',
   ]);
+});
+
+test('needs the same direct use in the deployed template', () => {
+  const proposed = {
+    Sub: { Type: 'AWS::SNS::Subscription', Properties: { Endpoint: { Ref: 'OwnerEmail' } } },
+  };
+  for (const deployed of [
+    // The release rewires the property onto the parameter: before, it didn't depend on it.
+    { Sub: { Type: 'AWS::SNS::Subscription', Properties: { Endpoint: 'fixed@example.invalid' } } },
+    {
+      Sub: {
+        Type: 'AWS::SNS::Subscription',
+        Properties: { Endpoint: { 'Fn::If': ['C', { Ref: 'OwnerEmail' }, 'x'] } },
+      },
+    },
+    // The resource is new, conditional before, or of another type.
+    {},
+    {
+      Sub: {
+        Type: 'AWS::SNS::Subscription',
+        Condition: 'C',
+        Properties: { Endpoint: { Ref: 'OwnerEmail' } },
+      },
+    },
+    { Sub: { Type: 'AWS::SNS::Topic', Properties: { Endpoint: { Ref: 'OwnerEmail' } } } },
+  ]) {
+    assert.throws(
+      () => checkHidden(proposed, [], deployed),
+      /OwnerEmail unverified/,
+      JSON.stringify(deployed),
+    );
+  }
+  assert.throws(
+    () =>
+      checkParameters({
+        changeSet: {
+          Parameters: [{ ParameterKey: 'OwnerEmail', ParameterValue: '****' }],
+          Changes: [],
+        },
+        live: [{ ParameterKey: 'OwnerEmail', ParameterValue: '****' }],
+        template: { Parameters: { OwnerEmail: {} }, Resources: proposed },
+      }),
+    /OwnerEmail unverified/,
+  );
 });
