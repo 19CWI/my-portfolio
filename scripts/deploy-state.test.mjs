@@ -272,6 +272,15 @@ describe('pendingDeploys', () => {
       );
     });
 
+    it('reads the first of duplicate directives, as a browser enforces it (DS-01)', async () => {
+      // The browser enforces the leading script-src and blocks the recorded scripts.
+      await pendingIn(
+        'frontend',
+        { fetch: cspFetch(`script-src 'self'; ${COVERING_CSP}`).fetch },
+        /CSP doesn't cover/,
+      );
+    });
+
     it('needs the beacon connection and no unsafe keyword, as the publisher does (DS-01)', async () => {
       await pendingIn(
         'frontend',

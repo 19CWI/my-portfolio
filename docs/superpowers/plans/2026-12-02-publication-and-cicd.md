@@ -2937,6 +2937,14 @@ whenever the check matters.
   the page copy fails after the bundle upload, and feeds the stored record to the reader. The
   reader reports "a frontend deploy started and did not finish".
 - **I4 concurrency.** `complete` joins `prod-write`, recorded in I4.
+- **Follow-up 2026-12-10 (`…/PORTFOLIO_DEPLOY_STATE_FOLLOW_UP_2026-12-10_09DC621.md`): DS-01
+  duplicate directives. Fixed.** DS-02 and DS-03 closed. Within one policy, the shared
+  `directives()` parser kept the last duplicate directive, while a browser enforces the first and
+  ignores later ones. It now keeps the first, with names compared case-insensitively. This also
+  closes the same gap in the publisher's `coverageProblems`, which shares the parser. Tests: a
+  leading narrow `script-src` (either case) fails both `coverageProblems` and
+  `requirementProblems`, a later `connect-src` can't supply the beacon endpoint, and the reader
+  reports the frontend pending.
 - **Backend evidence.** The reader relies on the alias's writers and the stack's update time. Direct
   Lambda drift outside CloudFormation and backend CD stays outside its evidence, by the role
   boundary that keeps it away from the function configuration.

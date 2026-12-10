@@ -55,11 +55,16 @@ function scriptsIn(html) {
   return out;
 }
 
+/**
+ * A policy's directives by lowercase name. A browser enforces the first occurrence of a directive
+ * and ignores any later duplicate (CSP Level 3, "parse a serialized CSP"), so the first one wins
+ * here too: reading a later, looser duplicate could pass a page the browser blocks.
+ */
 function directives(csp) {
   const map = new Map();
   for (const part of csp.split(';')) {
     const [name, ...sources] = part.trim().split(/\s+/);
-    if (name) map.set(name.toLowerCase(), sources);
+    if (name && !map.has(name.toLowerCase())) map.set(name.toLowerCase(), sources);
   }
   return map;
 }
