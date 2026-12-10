@@ -3134,8 +3134,11 @@ never check-only output`, `the analytics token reaches production builds only` a
   exiting 1.
 - **Fixed in passing:** `deploy.yml`'s summary line `"Artifact ID \`$ARTIFACT_ID\`"` used
   unescaped backticks, so bash ran the ID as a command. The release build escapes them.
-- **`actionlint` wasn't run by the agent:** running it through Docker was denied in this session.
-  The operator runs it before merging.
+- **`actionlint` (run by the operator, `rhysd/actionlint:1.7.12`).** 1.7.7 doesn't know
+  `environment.deployment`, which 1.7.12 added. No release knows `concurrency.queue` yet, so the run
+  ignores exactly that message
+  (`-ignore 'unexpected key "queue" for "concurrency" section'`). The one finding, SC2016 on the
+  reopen reminder's literal Markdown backticks, is suppressed in place.
 - **Operator prerequisites before the first run:**
   - set `PORTFOLIO_AWS_ACCOUNT` and `PORTFOLIO_RELEASE_AGE_IDENTITY` in `prod-plan`;
   - set `PORTFOLIO_RELEASE_AGE_IDENTITY` in `prod`;

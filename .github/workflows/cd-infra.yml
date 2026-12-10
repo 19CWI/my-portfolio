@@ -214,6 +214,7 @@ jobs:
       - name: Remind to reopen publication
         if: always()
         run: |
+          # shellcheck disable=SC2016 # the backticks are Markdown for the summary, not a command
           echo 'Reopen publication: `FreezeAssets=false` through the toolkit review flow.' >> "$GITHUB_STEP_SUMMARY"
 
   # An empty change set (execute skipped) still deploys a component the live state lacks; a refused
