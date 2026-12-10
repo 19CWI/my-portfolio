@@ -96,6 +96,17 @@ export const COMPONENT_PATHS = {
   ],
 };
 
+/**
+ * A chained deploy (`--refuse frontend|backend`, only cd-infra calls that) also answers to
+ * cd-infra's controls (ICD-01): the decision to chain was made under them, so a later fix to one
+ * refuses the deploy even when the plan found no stack change, and on a job-only re-run too.
+ */
+export const CHAINED_PATHS = {
+  frontend: [...new Set([...COMPONENT_PATHS.frontend, ...CONTROL_PATHS.infra])],
+  backend: [...new Set([...COMPONENT_PATHS.backend, ...CONTROL_PATHS.infra])],
+  infra: COMPONENT_PATHS.infra,
+};
+
 /** Thrown when the commit isn't on origin/main (rewritten history, or never merged). */
 class NotOnMainError extends Error {}
 
@@ -104,8 +115,8 @@ class NotOnMainError extends Error {}
  * paths, or null.
  * Throws when `sha` isn't an ancestor of origin/main: nothing to deploy, so never an answer.
  */
-export function supersededBy({ sha, component, git }) {
-  const paths = COMPONENT_PATHS[component];
+export function supersededBy({ sha, component, git, chained = false }) {
+  const paths = chained ? CHAINED_PATHS[component] : COMPONENT_PATHS[component];
   if (!paths) throw new Error(`Unknown component ${component}`);
   git(['fetch', '--no-tags', 'origin', 'main']);
   try {
@@ -182,7 +193,7 @@ export function main({ args, env, git, gh, log, error }) {
   }
   let newer;
   try {
-    newer = supersededBy({ sha, component, git });
+    newer = supersededBy({ sha, component, git, chained: refuse });
   } catch (caught) {
     error(
       caught instanceof NotOnMainError

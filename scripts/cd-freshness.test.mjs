@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  CHAINED_PATHS,
   COMPONENT_PATHS,
   CONTROL_PATHS,
   SHARED_PATHS,
@@ -286,6 +287,32 @@ describe('cd-freshness', () => {
       ),
     );
     assert.equal(cli(runner, ['--refuse', base, 'infra'], root).status, 1);
+  });
+
+  // ICD-01 follow-up: a control fix that lands after an empty plan's check must still stop the
+  // chained deploy that plan decided on, at the deploy job itself (so a job-only re-run too).
+  it('an infra-control commit refuses chained deploys but leaves direct ones alone', (t) => {
+    for (const path of ['scripts/deploy-state.mjs', '.github/workflows/cd-infra.yml']) {
+      const { base, commit, git, runner, root } = repos(t);
+      const sha = commit(path);
+      for (const component of ['frontend', 'backend']) {
+        assert.equal(supersededBy({ sha: base, component, git }), null, `${path} ${component}`);
+        assert.equal(
+          supersededBy({ sha: base, component, git, chained: true }),
+          sha,
+          `${path} chained ${component}`,
+        );
+        const refused = cli(runner, ['--refuse', base, component], root);
+        assert.equal(refused.status, 1, `${path} --refuse ${component}`);
+        assert.match(refused.stderr, new RegExp('Superseded by `' + sha + '`: re-plan from main'));
+      }
+    }
+    assert.deepEqual(CHAINED_PATHS.infra, COMPONENT_PATHS.infra);
+    for (const component of ['frontend', 'backend']) {
+      for (const path of [...COMPONENT_PATHS[component], ...CONTROL_PATHS.infra]) {
+        assert.ok(CHAINED_PATHS[component].includes(path), `${component} chained: ${path}`);
+      }
+    }
   });
 
   it('a later deployment-control commit supersedes the deploys it controls', (t) => {

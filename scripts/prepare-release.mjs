@@ -158,12 +158,20 @@ function provenReevaluations(rows, template) {
   return new Set(rows.filter((change) => isProven(change)));
 }
 
-/** A row whose details name the bucket's LifecycleConfiguration, statically or not. */
-const changesLifecycle = (change) =>
-  details(change).some(
+/**
+ * A bucket row that may change its LifecycleConfiguration, statically or not. It fails closed
+ * (ICD-03 follow-up): `Target.Name` is optional in the API, so a modify row with no details, or a
+ * property detail that doesn't name its property, counts too.
+ */
+const changesLifecycle = (change) => {
+  const list = details(change);
+  if (change.Action === 'Modify' && list.length === 0) return true;
+  return list.some(
     (detail) =>
-      detail.Target?.Attribute === 'Properties' && detail.Target?.Name === 'LifecycleConfiguration',
+      detail.Target?.Attribute === 'Properties' &&
+      (detail.Target?.Name === 'LifecycleConfiguration' || !detail.Target?.Name),
   );
+};
 
 /** Resource types whose change alters who may do what, so a pipeline never applies them unasked. */
 const GUARDED_TYPES = ['AWS::Lambda::Permission', 'AWS::S3::BucketPolicy', 'AWS::SNS::TopicPolicy'];

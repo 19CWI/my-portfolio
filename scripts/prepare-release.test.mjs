@@ -117,6 +117,13 @@ describe('guardChangeSet', () => {
       1,
     );
     assert.equal(bucket([propertyDetail('Tags')]).tripped, false);
+    // Fails closed: an unnamed property detail, or a modify row without details, may be lifecycle.
+    assert.equal(
+      bucket([{ Target: { Attribute: 'Properties' }, Evaluation: 'Static' }]).tripped,
+      true,
+    );
+    assert.equal(bucket([]).tripped, true);
+    assert.equal(bucket([{ Target: { Attribute: 'Tags' }, Evaluation: 'Static' }]).tripped, false);
     assert.equal(
       guardChangeSet(
         changeSet(

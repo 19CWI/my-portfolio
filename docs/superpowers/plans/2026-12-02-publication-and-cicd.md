@@ -3187,6 +3187,28 @@ conditional approval, three medium and one low. All four are fixed.**
   - The plan job assumes the prepare role only after the archive check and the CLI fetch.
   - The archive script accepted a tar built the way the release build builds it (`./` entries).
 
+**Follow-up 2026-12-10 (`…/PORTFOLIO_INFRA_CD_FOLLOW_UP_2026-12-10_41348CE.md`): ICD-02 and ICD-04
+addressed. ICD-01 and ICD-03 are now fixed too.**
+
+- **ICD-01: an infra-control fix landing after an empty plan's check. Fixed at the deploy
+  itself.**
+  - `--refuse frontend|backend` (chained runs only) now checks `CHAINED_PATHS`: the component's
+    paths plus `CONTROL_PATHS.infra`.
+  - The chained deploy job runs that check after its own `prod` approval and before any role. A
+    control fix that lands at any point before the write refuses it, and so does a job-only
+    re-run, which repeats the step.
+  - Direct deploys keep their component paths.
+  - Tests: an infra-control commit (`deploy-state.mjs`, `cd-infra.yml`) refuses both chained
+    deploys through the CLI and leaves both direct ones fresh.
+- **ICD-03: dependence on CloudFormation's optional detail fields. Fails closed.** The guard also
+  trips on a bucket `Modify` row with no details, or with a `Properties` detail that doesn't name
+  its property. As evidence of the real shape, G1's recorded change set
+  (`change-set-g1-removals.json`) holds the one real bucket row,
+  `Modify SiteSiteBucket7CA177D5`, and it names its property (`Properties`/`Tags`).
+  - Rollout check (operator, optional now that it fails closed): when a retention change is next
+    prepared on the validation stack, save its `describe-change-set` and confirm the
+    `LifecycleConfiguration` detail.
+
 **Owner sequence for a pipeline infra release (Decision 14):**
 
 1. `plan` prepares the change set, publishes its assets and runs the guard. `execute` waits at the
