@@ -1608,7 +1608,7 @@ test('the backend role reaches only the contact function and its versions', () =
     [
       `cloudformation:DescribeStacks ${stackSub}`,
       // Reads the origin CloudFront calls (H2-01 follow-up).
-      `cloudfront:GetDistributionConfig ${distributionSub}`,
+      `cloudfront:GetDistribution ${distributionSub}`,
       ...lambda.flatMap((action) => contactSubs.map((value) => `${action} ${value}`)),
     ].toSorted(),
   );

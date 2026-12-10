@@ -99,6 +99,7 @@ function stubAws({
   origin = 'alias-with-fallback',
   origins = ALIAS_ORIGINS,
   description = DEPLOYED,
+  distributionStatus = 'Deployed',
 } = {}) {
   const state = {
     versions: { ...versions },
@@ -122,9 +123,9 @@ function stubAws({
         ],
       });
     }
-    if (service === 'cloudfront' && command === 'get-distribution-config') {
+    if (service === 'cloudfront' && command === 'get-distribution') {
       assert.equal(option(args, '--id'), DISTRIBUTION);
-      return JSON.stringify(origins);
+      return JSON.stringify({ Status: distributionStatus, Domains: origins });
     }
     assert.equal(service, 'lambda');
     switch (command) {
@@ -276,6 +277,18 @@ describe('contact origin gate (H2-01)', () => {
     }
   });
 
+  it('refuses while CloudFront is still propagating a change', (t) => {
+    const { path, sha } = zip(t);
+    for (const distributionStatus of ['InProgress', null]) {
+      const stub = stubAws({ zipSha: sha, distributionStatus });
+      assert.throws(() => deploy(stub, path), /still propagating a change on PortfolioStack/);
+      assert.ok(!commands(stub.calls).includes('update-function-code'));
+      const back = stubAws({ versions: { 6: config('a'), 7: config('b') }, distributionStatus });
+      assert.throws(() => rollback({ version: '6', aws: back.aws }), /still propagating/);
+      assert.ok(!commands(back.calls).includes('update-alias'));
+    }
+  });
+
   it("refuses unless CloudFront's Lambda origin is live's URL, whatever the stack says", (t) => {
     const { path, sha } = zip(t);
     for (const [label, origins] of [
@@ -309,6 +322,7 @@ describe('deployFunction', () => {
       previous: '7',
       version: '8',
       reused: false,
+      rollbackTarget: '7',
       verifiedAt: result.verifiedAt,
     });
     const order = commands(stub.calls);
@@ -558,6 +572,52 @@ describe('deployFunction', () => {
     for (const field of ['CodeSha256', ...CONFIG_FIELDS]) {
       assert.ok(query[query.indexOf('--query') + 1].includes(`${field}: ${field}`), field);
     }
+  });
+});
+
+describe('same-version retry', () => {
+  const retried = `commit ${COMMIT} verified 2026-12-10T05:00:00.000Z previous 7`;
+
+  it('keeps the recorded predecessor when the version is already on live', (t) => {
+    const { path, sha } = zip(t);
+    // Version 8 was promoted from 7; the retry finds 8 again.
+    const stub = stubAws({
+      zipSha: sha,
+      versions: { 7: config('old-sha'), 8: config(sha) },
+      alias: '8',
+      description: retried,
+      publish: '8',
+    });
+    const result = deploy(stub, path);
+    assert.equal(result.version, '8');
+    assert.equal(result.rollbackTarget, '7');
+    assert.match(stub.state.description, /^commit [0-9a-f]{40} verified \S+ previous 7$/);
+    assert.throws(() => rollback({ version: '8', aws: stub.aws }), /already on version 8/);
+    rollback({ version: '7', aws: stub.aws });
+    assert.equal(stub.state.alias, '7');
+  });
+
+  it('records no target when the retried alias had none', (t) => {
+    const { path, sha } = zip(t);
+    const stub = stubAws({
+      zipSha: sha,
+      versions: { 7: config('old-sha'), 8: config(sha) },
+      alias: '8',
+      description: 'rollback to 8 from 9',
+      publish: '8',
+    });
+    const printed = [];
+    const log = (line) => printed.push(line);
+    assert.equal(
+      main(['deploy', path], { aws: stub.aws, env: { GITHUB_SHA: COMMIT }, log, error: log }),
+      0,
+    );
+    assert.doesNotMatch(stub.state.description, /previous/);
+    assert.ok(
+      printed.includes(
+        'Rollback: none recorded; recover with a forward deploy of a revert commit.',
+      ),
+    );
   });
 });
 

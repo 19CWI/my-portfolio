@@ -200,19 +200,27 @@ function contactFunction(stack, aws) {
     '{FunctionUrl: FunctionUrl}',
   ]).FunctionUrl;
   const aliasHost = typeof aliasUrl === 'string' ? URL.parse(aliasUrl)?.host : undefined;
-  const domains = parse(
+  // GetDistribution returns the propagation status with the configuration: a configured origin
+  // isn't yet what every edge calls until the status is Deployed.
+  const distribution = parse(
     aws([
       'cloudfront',
-      'get-distribution-config',
+      'get-distribution',
       '--id',
       distributionId,
       '--query',
-      'DistributionConfig.Origins.Items[].DomainName',
+      'Distribution.{Status: Status, Domains: DistributionConfig.Origins.Items[].DomainName}',
       '--output',
       'json',
     ]),
-    'aws cloudfront get-distribution-config',
+    'aws cloudfront get-distribution',
   );
+  if (distribution?.Status !== 'Deployed') {
+    throw new Error(
+      `CloudFront is still propagating a change on ${stack} (status is not Deployed); re-run once it has deployed.`,
+    );
+  }
+  const domains = distribution.Domains;
   const lambdaOrigins = (Array.isArray(domains) ? domains : []).filter(
     (domain) => typeof domain === 'string' && domain.includes('.lambda-url.'),
   );
@@ -388,19 +396,27 @@ export function deployFunction({
   }
 
   smokeTest(aws, functionName, version);
-  const previous = isVersion(alias.FunctionVersion) ? ` previous ${alias.FunctionVersion}` : '';
+  // The version that served before this one. A retry that finds its version already on `live`
+  // keeps the existing record: the alias's own version is never its rollback target.
+  const rollbackTarget =
+    version === alias.FunctionVersion
+      ? recordedRollback(alias.Description)
+      : isVersion(alias.FunctionVersion)
+        ? alias.FunctionVersion
+        : undefined;
   moveAlias(
     aws,
     functionName,
     version,
     alias.RevisionId,
-    `commit ${commit} verified ${verifiedAt}${previous}`,
+    `commit ${commit} verified ${verifiedAt}${rollbackTarget ? ` previous ${rollbackTarget}` : ''}`,
   );
   return {
     functionName,
     previous: alias.FunctionVersion,
     version,
     reused: before.includes(version),
+    rollbackTarget,
     verifiedAt,
   };
 }
@@ -450,6 +466,9 @@ export function rollback({ version, stack = DEFAULT_STACK, aws }) {
   if (!isVersion(version)) throw new Error('rollback needs a published version number.');
   const functionName = contactFunction(stack, aws);
   const alias = liveAlias(aws, functionName);
+  if (alias.FunctionVersion === version) {
+    throw new Error(`${ALIAS} is already on version ${version}; nothing to roll back.`);
+  }
   const recorded = recordedRollback(alias.Description);
   if (!recorded) {
     throw new Error(
@@ -518,7 +537,9 @@ export function main(argv, { aws, env = process.env, log = console.log, error = 
       });
       const lines = [
         `Promoted ${result.reused ? 'reused' : 'new'} version ${result.version} to ${ALIAS} (previous ${result.previous}).`,
-        `Rollback: node scripts/backend-deploy.mjs rollback ${result.previous}${stackArg}`,
+        result.rollbackTarget
+          ? `Rollback: node scripts/backend-deploy.mjs rollback ${result.rollbackTarget}${stackArg}`
+          : 'Rollback: none recorded; recover with a forward deploy of a revert commit.',
       ];
       lines.forEach((line) => log(line));
       summary(lines);

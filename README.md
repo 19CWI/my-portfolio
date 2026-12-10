@@ -545,9 +545,12 @@ rollback moves only the origin, because the function URL and its grants still ex
 **Origin changes and backend writes don't overlap.** An origin change is a release; a backend
 write is `scripts/backend-deploy.mjs` (backend CD, or the operator with admin credentials). From
 executing an origin-change change set until its probe ends, and through any rollback of it, run no
-backend deploy or rollback. Before resuming, Releasing step 4 must print `origin: alias`. The script also refuses on its own unless the stack is in a completed state
+backend deploy or rollback. Before resuming, Releasing step 4 must print `origin: alias`, and
+`aws cloudfront get-distribution --id "$(out DistributionId)" --profile admin --query Distribution.Status`
+must print `Deployed`. The script also refuses on its own unless the stack is in a completed state
 (`CREATE_COMPLETE`, `UPDATE_COMPLETE` or `UPDATE_ROLLBACK_COMPLETE`), its `ContactOrigin` output
-is an alias stage, and the distribution's only Lambda origin is `live`'s function URL. Before
+is an alias stage, the distribution's status is `Deployed`, and its only Lambda origin is
+`live`'s function URL. Before
 backend CD exists, a backend fix after the cutover is the same script run by the operator, from a
 clean checkout of the commit to deploy:
 
@@ -560,7 +563,9 @@ AWS_PROFILE=admin GITHUB_SHA=$(git rev-parse HEAD) node scripts/backend-deploy.m
 
 **Backend rollback.** `rollback <n>` moves `live` only to the version the last forward deploy
 recorded as its predecessor (the alias description ends `previous <n>`), the version that served
-before it. The deploy summary prints that command. The target must still share `$LATEST`'s
+before it. The deploy summary prints that command, or says none is recorded. A retry that finds
+its version already on `live` keeps the existing record, and rolling back to the version `live` is
+on refuses. The target must still share `$LATEST`'s
 configuration and pass the smoke test again. Everything else is a forward deploy of a revert
 commit: a second rollback, an older or never-promoted version, or a target from before a
 configuration change. A release that changes the function's configuration (environment, role,
