@@ -2093,46 +2093,91 @@ expected. A `Replacement: True` on the `Distribution` means stop. After executin
 step 4's unsigned check against the **new** URL (`get-function-url-config --qualifier live`) should
 return 403, and the live form should deliver one email.
 
-**Implemented (2026-12-10, branch `feat/contact-live-alias`, `a5b3200`):**
+**Implemented (2026-12-10, branch `feat/contact-live-alias`):** `a5b3200` (alias, policy), then
+`2caf1f5` (staged cutover, after the review below).
 
-- **Policy:** inline, because the margin allowed it. The statement is renamed
-  `ContactAndDeploymentFunctions` → `ContactFunctions` (G4's follow-up, done with this toolkit
-  change) and gains `PublishVersion`, `ListVersionsByFunction`, `CreateAlias`, `GetAlias`,
-  `UpdateAlias` and `DeleteAlias` on the same `function:${AppStackName}-*`. That pattern already
-  covers a version's qualified ARN for its `DeleteFunction`, and the `Url` and `Permission`
-  actions were already granted. The resolved inline policy is 8,213 → 8,337 characters. Tests:
-  `the execution role can manage the contact alias and versions` pins the 25-action list and that
-  no other statement grants `lambda:`. The existing size test is replaced by
-  `the inline application policy keeps a 500-character margin` (≤ 9,740).
-- **Deviation, permission target:** CDK's `FunctionUrlOrigin` grants CloudFront both invoke
-  permissions on the URL's `FunctionArn` attribute. The CloudFormation docs don't say whether that
-  attribute carries the `live` qualifier. For the unqualified URL it was the function ARN, which
-  is what the old permissions used. The stack now sets both permissions' `FunctionName` to the
-  alias `Ref` (the documented alias ARN), and it throws unless it finds exactly those two
-  CloudFront permissions. The test asserts `{ Ref: <alias> }`.
-- **`synth:check` diff against `main`:**
-  - Remove `ContactFunctionFunctionUrl51DE4E10` (`Url`).
-  - Add `ContactInitialVersion3FD99A5E` (`Version`), `ContactLiveCA6364C0` (`Alias`) and
-    `ContactLiveFunctionUrl8E249A5B` (`Url`, `Qualifier: live`).
-  - Modify both CloudFront `Permission`s (`FunctionName`). They are replace-only, so they are
-    recreated on the alias.
-  - Modify `SiteDistribution390DED28`: only `Origins[1].DomainName`, which now reads the new URL.
-  - Modify `CDKMetadata`, and add the `ContactFunctionName` output.
+- **Policy:** the new actions went inline, because the margin allowed it.
+  - The statement is renamed `ContactAndDeploymentFunctions` → `ContactFunctions` (G4's
+    follow-up, done with this toolkit change).
+  - It gains `PublishVersion`, `ListVersionsByFunction`, `CreateAlias`, `GetAlias`,
+    `UpdateAlias` and `DeleteAlias` on the same `function:${AppStackName}-*`. That pattern already
+    covers a version's qualified ARN for its `DeleteFunction`, and the `Url` and `Permission`
+    actions were already granted.
+  - The resolved inline policy grows from 8,213 to 8,337 characters.
+  - Tests: `the execution role can manage the contact alias and versions` pins the 25-action list
+    and checks that no other statement grants `lambda:`. The old size test is replaced by
+    `the inline application policy keeps a 500-character margin` (≤ 9,740).
+- **Staged origin:** `portfolio.contactOrigin` (`ContactOrigin` in `config.ts`) is required and
+  has no default. `cdk.json` sets it to `function`. The stages are:
+
+  | Stage                 | CloudFront calls     | URLs and grants                         |
+  | --------------------- | -------------------- | --------------------------------------- |
+  | `function`            | the function URL     | both, the alias pair unused             |
+  | `alias-with-fallback` | the `live` alias URL | both, the function pair is the rollback |
+  | `alias`               | the `live` alias URL | the alias URL and its pair only         |
+
+- **Grants:** the stack removes the two grants that `FunctionUrlOrigin` adds and owns
+  CloudFront's grants itself, one pair per URL for as long as the URL exists:
+  - `ContactLiveCloudFrontInvokeUrl` and `…Invoke` on the alias `Ref`.
+  - `ContactFunctionCloudFrontInvokeUrl` and `…Invoke` on `GetAtt Function.Arn`.
+
+  They never use the URL's `FunctionArn` attribute, whose qualifier the docs don't specify.
+  The stack throws unless it finds exactly the origin's two grants to remove.
+
+- **Tests:**
+  - `creates the live alias on one fixed version that stack updates never move`.
+  - The `contact origin stages (H1-01)` suite: the origin URL per stage, the grants on every URL
+    that exists, and `never changes a URL or grant while the origin moves`. The last asserts that
+    `alias-with-fallback` has `function`'s URLs and grants byte for byte, and that `alias` keeps
+    a subset of them.
+  - `requires a named contact origin stage`.
+  - The `cdk.json` test, which expects `function`.
+- **Stage 1 (`function`) `synth:check` diff against `main`:**
+  - Add `ContactInitialVersion3FD99A5E`, `ContactLiveCA6364C0`, `ContactLiveFunctionUrl8E249A5B`
+    and the four grants above.
+  - Remove the origin's two auto-generated grants. CloudFormation deletes them in its cleanup
+    phase, after the identical function grants exist.
+  - Modify `CDKMetadata` and add the `ContactFunctionName` output.
+  - **The distribution is unchanged.** A change set that modifies it means stop.
 - **Dependency chain, for I1's post-H1 fixture:**
-  - `ContactFunction1CFEEAD3` → `ContactInitialVersion…` (`FunctionName: Ref`).
-  - `ContactLive…` (`FunctionName: Ref` of the function, `FunctionVersion: GetAtt Version.Version`).
-  - `ContactLiveFunctionUrl…` (`TargetFunctionArn: GetAtt Function.Arn`, `DependsOn` the alias).
-  - The two `Permission`s (`FunctionName: Ref` of the alias, `SourceArn` from `Ref` of the
-    distribution).
-  - `SiteDistribution…` (origin domain from `GetAtt Url.FunctionUrl`).
+  - The function leads to the version (`FunctionName: Ref`), then the alias (`FunctionName: Ref`,
+    `FunctionVersion: GetAtt Version.Version`), then the alias URL (`TargetFunctionArn: GetAtt
+Function.Arn`, `DependsOn` the alias).
+  - The grants take `FunctionName` from the alias `Ref` or the function ARN, and `SourceArn` from
+    the distribution `Ref`.
+  - In `alias-with-fallback`, the distribution reads its origin domain from
+    `GetAtt ContactLiveFunctionUrl….FunctionUrl`.
 - **README:**
-  - Releasing step 4 reads the `ContactFunctionName` output and checks `--qualifier live`.
-  - The Releasing intro says a release changes only `$LATEST`, and backend CD moves `live`.
-- **Gap until H3:** after this release, an infra release that changes contact code or
-  configuration doesn't reach visitors until backend CD promotes it. Don't release contact
-  changes between H1 and H3.
-- **Rollout order:** first the toolkit (`Modify CloudFormationExecutionRole` only), then the
-  release. This is also the first `deploy.yml` build in `prod-build`.
+  - _Contact origin_ documents the stages, the alias-grant read-back (`get-policy --qualifier
+live`), the probe and the rollback.
+  - Releasing step 4 reads the origin from the distribution and, from `alias-with-fallback` on,
+    compares `live`'s `CodeSha256` with `$LATEST`'s.
+  - The Releasing intro is stage-aware.
+- **Rollout order:**
+  1. The toolkit update (`Modify CloudFormationExecutionRole` only).
+  2. The stage-1 release, which is also the first `deploy.yml` build in `prod-build`.
+  3. After it, step 4's unsigned check reads the function URL from the distribution and should
+     return 403, and the form should deliver one email.
+
+**Differential review of H1
+([report](../../security-audits/PORTFOLIO_CONTACT_LIVE_ALIAS_DIFFERENTIAL_REVIEW_2026-12-09.md),
+`49345d7..2f5f655`):** one high and one medium finding, both amended in `2caf1f5`.
+
+- **H1-01 (high): CloudFront could reach the alias URL before Lambda granted it. Amended.** The
+  grants' `SourceArn` references the distribution, so a change set that swaps the origin and the
+  grants replaces the grants only after the distribution update. Making the distribution depend
+  on the grants would be a cycle. Now no stage moves the origin and creates its grants in the
+  same update, as described above, and `alias-with-fallback` keeps an origin-only rollback.
+- **H1-02 (medium): a contact fix could release while `live` kept the old version. Amended.** The
+  cutover is gated on backend CD (Task H4's precondition). Until then, the origin stays on the
+  function URL, and releases keep serving `$LATEST` as before.
+  - From `alias-with-fallback` on, release step 4 compares `live`'s build with `$LATEST`'s, and
+    the README says a fix isn't live until they match.
+  - Pre-cutover, H3's `update-function-code` changes the served `$LATEST` before its smoke test.
+    That's how a release behaves today, and H4's precondition requires one H3 run that promoted
+    `live`.
+  - The review's alarm observation stays open: an origin 403 isn't a function metric, so the
+    Lambda alarms miss it. H4's probe covers the cutover window.
 
 **Post-H1 change-set shape (agent):** the first operator release after H1 that carries a contact-code
 change records its `describe-change-set` rows (action, type, logical ID, replacement, each detail's
@@ -2233,6 +2278,51 @@ shows the new version. One live form submission yields one email. Then dispatch 
 `live` isn't on it (sixth review). Expected: the summary says "reused version <n>", no new
 version appears (`aws lambda list-versions-by-function --function-name <fn> --profile admin --query 'Versions[].Version'`,
 which prints only the version numbers), the smoke test passes, and `live` is back on `<n>`.
+
+H3 runs before the cutover, so the form still reaches `$LATEST` through the function URL. Its
+email shows only that the code H3 uploaded works. The smoke test is what checks `live`'s version.
+
+### Task H4: contact origin cutover (`alias-with-fallback`)
+
+**Precondition (H1-02):**
+
+- H3 has verified, including the reuse re-run.
+- One `cd-backend.yml` run has promoted `live` to the released build. Releasing step 4's two
+  `CodeSha256` values match.
+
+- [ ] **Step 1:** Before the PR, run _Contact origin_'s alias-grant read-back. Expect two
+      statements for `cloudfront.amazonaws.com`, each ending in the stack's `DistributionId`.
+- [ ] **Step 2:** A one-line PR sets `portfolio.contactOrigin` to `alias-with-fallback`, and the
+      `cdk.json` test expects it. Commit `feat(infra): cut the contact origin over to the live alias`.
+- [ ] **Step 3 (operator release):** the change set must have exactly these rows:
+  - `Modify SiteDistribution390DED28`, `Replacement: False`. The only template change is
+    `Origins[1].DomainName`.
+  - `CDKMetadata`.
+
+  Any `Lambda::Url` or `Lambda::Permission` row means stop. Start _Contact origin_'s probe
+  before executing, and keep it running for 20 minutes after `UPDATE_COMPLETE`.
+
+- [ ] **Step 4:** Every probe line is 400. Then:
+  - Releasing step 4: the unsigned check against the origin read from the distribution, now the
+    alias URL, returns 403.
+  - One form submission delivers one email.
+  - `get-alias live` shows the promoted version.
+
+  On any 403, the rollback is a one-line PR setting `function`, and its change set is the
+  reverse origin-only modify.
+
+### Task H5: remove the function URL (`alias`)
+
+After H4 has been stable for at least a week, with backend CD in use:
+
+- [ ] A one-line PR sets `portfolio.contactOrigin` to `alias`, and the `cdk.json` test expects it.
+      Commit `chore(infra): remove the contact function URL fallback`.
+- [ ] **Operator release:** the change set must have exactly these rows:
+  - `Remove ContactFunctionFunctionUrl51DE4E10`.
+  - `Remove ContactFunctionCloudFrontInvokeUrl` and `Remove ContactFunctionCloudFrontInvoke`.
+  - `CDKMetadata`.
+
+  A distribution row means stop. Run the probe for 5 minutes, then Releasing step 4.
 
 ---
 
