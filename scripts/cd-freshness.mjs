@@ -46,6 +46,7 @@ export const CONTROL_PATHS = {
     'scripts/build-digest.mjs',
     'scripts/artifact-archive.mjs',
     'scripts/cd-freshness.mjs',
+    'scripts/oidc-claims.mjs',
   ],
   backend: [
     '.github/workflows/cd-backend.yml',
@@ -54,6 +55,7 @@ export const CONTROL_PATHS = {
     'scripts/artifact-archive.mjs',
     'scripts/release-assembly.mjs',
     'scripts/cd-freshness.mjs',
+    'scripts/oidc-claims.mjs',
   ],
 };
 

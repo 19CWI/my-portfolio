@@ -1,0 +1,141 @@
+# The release build (I4): check, strict synth, CSP coverage, then the age-encrypted release
+# assembly. deploy.yml calls it for operator releases and cd-infra.yml for pipeline releases. It has
+# no AWS access; its inputs come from prod-build (main only, no reviewer).
+name: Release build
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        description: Release target (production or validation)
+        type: string
+        required: true
+      expire-messages:
+        description: Expire contact messages after 180 days
+        type: boolean
+        required: true
+      retention-days:
+        description: Days to keep the encrypted release artifact
+        type: number
+        required: true
+    secrets:
+      PORTFOLIO_AWS_ACCOUNT:
+        required: true
+      PORTFOLIO_VALIDATION_AWS_ACCOUNT:
+        required: false
+    outputs:
+      artifact-name:
+        description: The encrypted release artifact
+        value: ${{ jobs.build.outputs.artifact-name }}
+      assembly-sha256:
+        description: SHA-256 of the plaintext release assembly
+        value: ${{ jobs.build.outputs.assembly-sha256 }}
+      frontend-digest:
+        description: treeDigest of the frontend build the assembly's CSP and routes describe
+        value: ${{ jobs.build.outputs.frontend-digest }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Its inputs live in prod-build (main only, no reviewer); deployment: false records no deployment.
+    environment:
+      name: prod-build
+      deployment: false
+    permissions:
+      contents: read
+    outputs:
+      artifact-name: portfolio-assembly-${{ github.sha }}
+      assembly-sha256: ${{ steps.package.outputs.assembly-sha256 }}
+      frontend-digest: ${{ steps.digest.outputs.frontend-digest }}
+    env:
+      PRODUCTION_AWS_ACCOUNT: ${{ secrets.PORTFOLIO_AWS_ACCOUNT }}
+      VALIDATION_AWS_ACCOUNT: ${{ secrets.PORTFOLIO_VALIDATION_AWS_ACCOUNT }}
+      PORTFOLIO_VALIDATION: ${{ inputs.target == 'validation' }}
+      HOSTED_ZONE_ID: ${{ vars.HOSTED_ZONE_ID }}
+      PORTFOLIO_BOOTSTRAP_QUALIFIER: ${{ inputs.target == 'validation' && 'portval' || vars.PORTFOLIO_BOOTSTRAP_QUALIFIER }}
+      PORTFOLIO_MESSAGE_EXPIRATION: ${{ inputs.expire-messages }}
+      VITE_SITE_URL: ${{ inputs.target == 'production' && vars.VITE_SITE_URL || '' }}
+      VITE_CF_ANALYTICS_TOKEN: ${{ inputs.target == 'production' && vars.VITE_CF_ANALYTICS_TOKEN || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Validate release settings
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          if [[ "$TARGET" != production && "$TARGET" != validation ]]; then
+            echo 'The release target is production or validation.'
+            exit 1
+          fi
+          target_account="$PRODUCTION_AWS_ACCOUNT"
+          if [[ "$PORTFOLIO_VALIDATION" == true ]]; then
+            target_account="$VALIDATION_AWS_ACCOUNT"
+          fi
+          if [[ ! "$target_account" =~ ^[0-9]{12}$ || "$target_account" == 000000000000 ]]; then
+            echo 'Set the PORTFOLIO_AWS_ACCOUNT or PORTFOLIO_VALIDATION_AWS_ACCOUNT secret for the selected account.'
+            exit 1
+          fi
+          if [[ "$PORTFOLIO_VALIDATION" != true && -z "$HOSTED_ZONE_ID" ]]; then
+            echo 'Set HOSTED_ZONE_ID for production.'
+            exit 1
+          fi
+          echo "CDK_DEFAULT_ACCOUNT=$target_account" >> "$GITHUB_ENV"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      # pnpm check only synthesizes check-only fixture output; the release packages this strict one.
+      - run: pnpm synth
+      # The release's own CSP must cover the pages it ships (beacon tag included).
+      - run: node scripts/csp-coverage.mjs frontend/dist infra/cdk.out
+      # The digest frontend-deploy records for this build; deploy-state compares the live record.
+      - name: Record the frontend digest
+        id: digest
+        run: |
+          node -e "import('./scripts/build-digest.mjs').then((m) => console.log('frontend-digest=' + m.treeDigest('frontend/dist')))" >> "$GITHUB_OUTPUT"
+      - name: Package and fingerprint the release assembly
+        id: package
+        run: node scripts/release-assembly.mjs create infra/cdk.out release
+      # The assembly holds the account ID, and anyone signed in can download a public repo's
+      # artifacts, so only the age-encrypted release is uploaded.
+      # Release assets don't change, so the SHA-256 pins this exact tarball.
+      - name: Install age
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/age-v1.4.0-linux-amd64.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz
+          echo "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
+      - name: Encrypt the release
+        env:
+          AGE_RECIPIENT: ${{ vars.PORTFOLIO_RELEASE_AGE_RECIPIENT }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$AGE_RECIPIENT" =~ ^age1[0-9a-z]+$ ]]; then
+            echo "Set the PORTFOLIO_RELEASE_AGE_RECIPIENT variable to the owner's age public key."
+            exit 1
+          fi
+          recipient_file="$RUNNER_TEMP/release-age-recipient.txt"
+          printf '%s\n' "$AGE_RECIPIENT" > "$recipient_file"
+          tar -C release -cf - . | age -R "$recipient_file" -o release.tar.age
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: portfolio-assembly-${{ github.sha }}
+          path: release.tar.age
+          retention-days: ${{ inputs.retention-days }}
+          if-no-files-found: error
+      - name: Record artifact ID
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+        run: echo "Artifact ID \`$ARTIFACT_ID\`" >> "$GITHUB_STEP_SUMMARY"

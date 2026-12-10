@@ -24,6 +24,7 @@ on:
       - 'scripts/artifact-archive.mjs'
       - 'scripts/release-assembly.mjs'
       - 'scripts/cd-freshness.mjs'
+      - 'scripts/oidc-claims.mjs'
   workflow_dispatch:
     inputs:
       rollback-to:
@@ -119,6 +120,18 @@ jobs:
         if: steps.fresh.outputs.superseded == ''
         with:
           node-version-file: .nvmrc
+      # F-01: a chained run must come from cd-infra on main, a direct one from this file. Prints
+      # only the claims, never the token, before any role is assumed.
+      - name: Check the OIDC claims
+        if: steps.fresh.outputs.superseded == ''
+        env:
+          CHAINED: ${{ inputs.chained }}
+        run: |
+          if [ "$CHAINED" = true ]; then
+            node scripts/oidc-claims.mjs cd-backend.yml chained
+          else
+            node scripts/oidc-claims.mjs cd-backend.yml direct
+          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.fresh.outputs.superseded == ''
         with:
@@ -139,6 +152,9 @@ jobs:
           role-to-assume: arn:aws:iam::${{ secrets.PORTFOLIO_AWS_ACCOUNT }}:role/portfolio-portfolio-gh-backend
           aws-region: us-east-1
           mask-aws-account-id: true
+      - name: Show the assumed role
+        if: steps.fresh.outputs.superseded == ''
+        run: aws sts get-caller-identity --query Arn --output text
       # Deploy (default) or roll back (dispatch input). The script prints versions only.
       - name: Deploy or roll back the contact function
         if: steps.fresh.outputs.superseded == ''

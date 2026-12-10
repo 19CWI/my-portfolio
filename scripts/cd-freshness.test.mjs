@@ -189,6 +189,7 @@ describe('cd-freshness', () => {
       'scripts/build-digest.mjs',
       'scripts/artifact-archive.mjs',
       'scripts/cd-freshness.mjs',
+      'scripts/oidc-claims.mjs',
     ]);
     assert.deepEqual(CONTROL_PATHS.backend, [
       '.github/workflows/cd-backend.yml',
@@ -196,6 +197,7 @@ describe('cd-freshness', () => {
       'scripts/artifact-archive.mjs',
       'scripts/release-assembly.mjs',
       'scripts/cd-freshness.mjs',
+      'scripts/oidc-claims.mjs',
     ]);
     assert.deepEqual(COMPONENT_PATHS.frontend, [
       'frontend/',

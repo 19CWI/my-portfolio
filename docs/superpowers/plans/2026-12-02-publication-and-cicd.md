@@ -2657,7 +2657,7 @@ template, ARNs and values elided)
   `site-edge-changed=true|false` to `$GITHUB_OUTPUT`, and the reasons plus the re-evaluated rows to
   `$GITHUB_STEP_SUMMARY`.
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - One per tripping rule, each with a `Static` detail.
   - `it('the recorded contact-code change set is clean')`: the 11-row fixture (`ContactFunction`
     and both `CDKBucketDeployment`s `Modify` with `Static` details; the function URL, both
@@ -2859,7 +2859,7 @@ whenever the check matters.
 - Both jobs that run it check out with `fetch-depth: 0`, so the ancestry checks have the history
   (fifth review, gap 1).
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - `treeDigest` is equal for the same tree in any file order, and differs on one changed byte or
     one renamed file.
   - Each pending reason on its own, for both components. A recorded commit newer than `R` with a
@@ -3007,7 +3007,7 @@ never check-only output`, `the analytics token reaches production builds only` a
   `release builds check the strict synth CSP against the built pages`.
   `release builds have no contact origin stage` checks both files.
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - `deploy.yml` is `workflow_dispatch` only, keeps the main-only `if:`, and calls
     `release-build.yml` with `retention-days: 7`.
   - `release-build.yml` has no `id-token`, `environment:`, `origin-stage` or
@@ -3096,7 +3096,51 @@ never check-only output`, `the analytics token reaches production builds only` a
   - Concurrency group `cd-infra`.
   - `execute` runs `verify-release-assets.mjs` before `execute-change-set`, and the workflow never
     mentions `requireFreeze`, `FreezeAssets` as an input, or `PortfolioToolkit`.
-- [ ] **Steps 2–4:** Fail, implement, pass, then `actionlint`. Commit `feat(cd): prepare, guard and execute infra change sets through prod`.
+- [x] **Steps 2–4:** Fail, implement, pass, then `actionlint`. Commit `feat(cd): prepare, guard and execute infra change sets through prod`.
+
+**Implemented 2026-12-10, with these deviations:**
+
+- **`release-build.yml` runs in `prod-build`.** Step 1's "no `environment:`" predates the
+  2026-12-09 deviation that ties every value-reading job to an environment. Its build job keeps
+  `environment: { name: prod-build, deployment: false }` and the test pins that block. Callers
+  pass `PORTFOLIO_AWS_ACCOUNT` by name. That secret lives only in the environments, which GitHub
+  documents as supported: the called job, which sets `environment`, receives the environment
+  value. `PORTFOLIO_VALIDATION_AWS_ACCOUNT` is `required: false`, and only `deploy.yml` passes it.
+- **The chained callers also grant `actions: read`.** A called job can't have more permissions
+  than its caller grants, and the deploy jobs of `cd-frontend` and `cd-backend` hold
+  `actions: read` for the freshness successor query. With only `contents` and `id-token`, the run
+  would be rejected at startup.
+- **The rebuilt ARN reaches `execute-change-set` as a step output.** `verify-release-assets.mjs`
+  appends `change-set-arn=<arn>` to `GITHUB_OUTPUT`, and that output stays inside the job. The
+  execute step refuses an empty value, so if GitHub ever drops the masked value, nothing
+  executes. `release-assembly.mjs create` likewise writes `assembly-sha256`, and the release build
+  writes `frontend-digest` with `treeDigest`.
+- **F-01 is automated.** [`scripts/oidc-claims.mjs`](../../../scripts/oidc-claims.mjs) runs in
+  both deploy jobs after the freshness check and before any role is assumed. It requests the job's
+  own token (audience `sts.amazonaws.com`) and prints only `sub`, `job_workflow_ref`,
+  `workflow_ref`, `event_name`, `ref` and `environment`. It fails on any mismatch:
+  - `job_workflow_ref` must be the called file at `main`;
+  - `workflow_ref` must be `cd-infra.yml@refs/heads/main` when chained, and the file itself when
+    direct;
+  - `ref` must be `main` and `environment` must be `prod`;
+  - `sub` must be the trust's subject, built from the toolkit's `GitHubSubjectPrefix`, which a
+    test ties to the policy tests.
+
+  A following step prints the assumed role ARN (account masked). The script joins both
+  components' control paths. The operator still compares the printed `sub` with the live trust on
+  the first chained run.
+
+- **`deploy-state --require-none`** now prints "Pending: <components>. Dispatch …" before
+  exiting 1.
+- **Fixed in passing:** `deploy.yml`'s summary line `"Artifact ID \`$ARTIFACT_ID\`"` used
+  unescaped backticks, so bash ran the ID as a command. The release build escapes them.
+- **`actionlint` wasn't run by the agent:** running it through Docker was denied in this session.
+  The operator runs it before merging.
+- **Operator prerequisites before the first run:**
+  - set `PORTFOLIO_AWS_ACCOUNT` and `PORTFOLIO_RELEASE_AGE_IDENTITY` in `prod-plan`;
+  - set `PORTFOLIO_RELEASE_AGE_IDENTITY` in `prod`;
+  - confirm that `GitHubDeploy` is on in the toolkit, so the `gh-infra-plan` and
+    `gh-infra-execute` roles and their chaining trust exist.
 
 **Owner sequence for a pipeline infra release (Decision 14):**
 
@@ -3401,7 +3445,7 @@ pnpm) and `scripts/terraform-plan.test.mjs`
   `guard=clean|tripped` to `$GITHUB_OUTPUT`, and a Markdown table of address and action to
   `$GITHUB_STEP_SUMMARY`. It prints no attribute value to stdout.
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - An import-only plan gives `importing: true`, `actions ['no-op']`, `changes=1` and
     `guard=clean` with `--import-only cloudflare_web_analytics_site.portfolio`.
   - With `--import-only`, an update, a create, a second import or a missing import each trips.
