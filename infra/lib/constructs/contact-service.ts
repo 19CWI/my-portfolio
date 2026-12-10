@@ -9,7 +9,7 @@ import {
 } from 'aws-cdk-lib';
 import type { Metric } from 'aws-cdk-lib/aws-cloudwatch';
 import { PolicyStatement } from 'aws-cdk-lib/aws-iam';
-import { Architecture, Code, Function, Runtime } from 'aws-cdk-lib/aws-lambda';
+import { Alias, Architecture, Code, Function, Runtime, Version } from 'aws-cdk-lib/aws-lambda';
 import { FilterPattern, LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
 import { BlockPublicAccess, Bucket, BucketEncryption, ObjectOwnership } from 'aws-cdk-lib/aws-s3';
 import {
@@ -37,6 +37,8 @@ export interface ContactServiceProps {
  */
 export class ContactService extends Construct {
   readonly fn: Function;
+  /** The alias CloudFront invokes. Backend CD publishes versions and moves it; the stack never does. */
+  readonly live: Alias;
   readonly messagesBucket: Bucket;
   readonly ownerEmail: string;
   readonly mailConfigurationSetName: string;
@@ -160,5 +162,14 @@ export class ContactService extends Construct {
         },
       }),
     );
+
+    // The stack creates `live` once, on this fixed initial version. Its logical ID never changes, so
+    // CloudFormation never publishes another version and later stack updates never move `live`:
+    // backend CD (cd-backend.yml) owns it. A stack update changes only $LATEST, which backend CD
+    // publishes, smoke-tests and promotes.
+    this.live = new Alias(this, 'Live', {
+      aliasName: 'live',
+      version: new Version(this, 'InitialVersion', { lambda: this.fn }),
+    });
   }
 }

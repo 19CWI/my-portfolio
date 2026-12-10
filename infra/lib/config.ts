@@ -82,6 +82,17 @@ function accessLogsConfig(raw: unknown): AccessLogsConfig {
   return { retentionDays };
 }
 
+/**
+ * Which contact Lambda URL CloudFront calls, staged so that no step swaps the origin and its
+ * invoke grants in one update (the H1 review, H1-01):
+ * - `function`: the unqualified function URL. The `live` alias URL and its grants exist, unused.
+ * - `alias-with-fallback`: the `live` alias URL. The function URL and its grants stay, so
+ *   switching back to `function` is an origin-only rollback.
+ * - `alias`: the `live` alias URL only; the function URL and its grants are removed.
+ */
+export type ContactOrigin = 'function' | 'alias-with-fallback' | 'alias';
+const CONTACT_ORIGINS: readonly ContactOrigin[] = ['function', 'alias-with-fallback', 'alias'];
+
 export interface PortfolioConfig {
   account?: string;
   region: string;
@@ -97,14 +108,17 @@ export interface PortfolioConfig {
   csp: CspConfig;
   /** CloudFront access log retention (cdk.json › portfolio.accessLogs). */
   accessLogs: AccessLogsConfig;
+  /** The contact URL CloudFront calls (cdk.json › portfolio.contactOrigin, required). */
+  contactOrigin: ContactOrigin;
 }
 
 export function loadConfig(app: App): PortfolioConfig {
   const ctx = (app.node.tryGetContext('portfolio') ?? {}) as Partial<
-    Omit<PortfolioConfig, 'csp' | 'accessLogs'>
+    Omit<PortfolioConfig, 'csp' | 'accessLogs' | 'contactOrigin'>
   > & {
     csp?: unknown;
     accessLogs?: unknown;
+    contactOrigin?: unknown;
   };
   const env = process.env;
   const synthFixture = [true, 'true'].includes(app.node.tryGetContext(SYNTH_FIXTURE_CONTEXT));
@@ -131,5 +145,14 @@ export function loadConfig(app: App): PortfolioConfig {
     synthFixture,
     csp: cspConfig(ctx.csp),
     accessLogs: accessLogsConfig(ctx.accessLogs),
+    contactOrigin: contactOriginConfig(ctx.contactOrigin),
   };
+}
+
+// No default: each stage is a reviewed one-line change, and a missing value must not pick one.
+function contactOriginConfig(raw: unknown): ContactOrigin {
+  if (!CONTACT_ORIGINS.includes(raw as ContactOrigin)) {
+    throw new Error('portfolio.contactOrigin must be "function", "alias-with-fallback" or "alias"');
+  }
+  return raw as ContactOrigin;
 }

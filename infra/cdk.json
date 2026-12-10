@@ -22,7 +22,8 @@
         "scriptOrigins": ["https://static.cloudflareinsights.com"],
         "connectOrigins": ["https://cloudflareinsights.com"]
       },
-      "accessLogs": { "retentionDays": 30 }
+      "accessLogs": { "retentionDays": 30 },
+      "contactOrigin": "function"
     },
     "@aws-cdk/core:checkSecretUsage": true,
     "@aws-cdk/aws-iam:minimizePolicies": true,
