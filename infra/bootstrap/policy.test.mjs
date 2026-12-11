@@ -624,8 +624,11 @@ const domainIdentity =
   'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${DomainName}';
 const dkimTokenParameters = ['DkimToken1', 'DkimToken2', 'DkimToken3'];
 const dkimTokens = ['a'.repeat(31) + '1', 'b'.repeat(31) + '2', 'c'.repeat(31) + '3'];
+const certTokenParameters = ['CertValidationToken1', 'CertValidationToken2'];
+const certTokens = ['d'.repeat(31) + '1', 'e'.repeat(31) + '2'];
 const mailValues = {
   DomainName: 'example.com',
+  ...Object.fromEntries(certTokenParameters.map((name, index) => [name, certTokens[index]])),
   ...Object.fromEntries(dkimTokenParameters.map((name, index) => [name, dkimTokens[index]])),
 };
 // Evaluates the Fn::Equals, Fn::Not, Fn::And and Ref forms the toolkit's rules use.
@@ -662,6 +665,7 @@ test('the mail-domain policy is a separate managed policy on the execution role'
       'MailDkimRecords',
       'MailFromRecords',
       'DmarcRecord',
+      'ApexSpfRecord',
       'FindHostedZonesForRecordImport',
     ],
   );
@@ -712,11 +716,11 @@ test('the stack execution role reads and updates only the domain SES identity', 
 
 const resolveMailName = (value) =>
   (typeof value === 'string' ? value : (value['Fn::Sub'] ?? `\${${value.Ref}}`)).replace(
-    /\$\{(DomainName|DkimToken[1-3])\}/g,
+    /\$\{(DomainName|DkimToken[1-3]|CertValidationToken[12])\}/g,
     (_, name) => mailValues[name],
   );
 
-test('mail DNS changes are limited to DKIM, MAIL FROM and DMARC names and types', () => {
+test('Route 53 changes are limited to the site, certificate-validation and mail names and types', () => {
   const recordStatements = [
     ...statements('CloudFormationExecutionRole'),
     ...alarmStatements,
@@ -744,13 +748,24 @@ test('mail DNS changes are limited to DKIM, MAIL FROM and DMARC names and types'
     ['mail.example.com', 'TXT'],
     ['_dmarc.example.com', 'TXT'],
     ['example.com', 'A'],
-    ['_x.example.com', 'CNAME'],
+    ['example.com', 'TXT'],
+    ['www.example.com', 'AAAA'],
+    [`_${certTokens[0]}.example.com`, 'CNAME'],
+    [`_${certTokens[1]}.www.example.com`, 'CNAME'],
   ]) {
     assert.ok(allowed(name, type), `${name} ${type} must be allowed`);
   }
   for (const [name, type] of [
-    ['example.com', 'TXT'],
+    ['_x.example.com', 'CNAME'],
+    ['_x._domainkey.example.com', 'CNAME'],
+    [`_${certTokens[0]}._domainkey.example.com`, 'CNAME'],
+    [`_${certTokens[1]}.example.com`, 'CNAME'],
+    ['www.example.com', 'TXT'],
     ['example.com', 'MX'],
+    ['example.com', 'CNAME'],
+    ['www.example.com', 'CNAME'],
+    [`_${certTokens[0]}.example.com`, 'A'],
+    [`_${certTokens[1]}.www.example.com`, 'AAAA'],
     ['www.example.com', 'MX'],
     ['mail.example.com', 'CNAME'],
     [`${dkimTokens[0]}._domainkey.example.com`, 'TXT'],
@@ -870,6 +885,34 @@ test('a real domain requires the three DKIM tokens, so the defaults grant nothin
     );
   }
   assert.deepEqual(failedAssertions(rule, mailValues), []);
+});
+
+test('a real domain requires both certificate validation tokens', () => {
+  const rule = toolkit.Rules.CertValidationTokens;
+  assert.ok(rule, 'CertValidationTokens rule is required');
+  assert.deepEqual(rule.RuleCondition, toolkit.Rules.MailDomainDkimTokens.RuleCondition);
+  const defaults = Object.fromEntries(certTokenParameters.map((name) => [name, 'unused']));
+  assert.deepEqual(failedAssertions(rule, { ...defaults, DomainName: 'unused.invalid' }), []);
+  assert.equal(failedAssertions(rule, { ...defaults, DomainName: 'example.com' }).length, 2);
+  for (const name of certTokenParameters) {
+    assert.equal(failedAssertions(rule, { ...mailValues, [name]: 'unused' }).length, 1, name);
+    const parameter = toolkit.Parameters[name];
+    assert.equal(parameter.Default, 'unused', name);
+    const pattern = new RegExp(`^(?:${parameter.AllowedPattern})$`);
+    for (const value of ['0123456789abcdef0123456789abcdef', 'unused'])
+      assert.ok(pattern.test(value));
+    for (const value of [
+      '*',
+      '',
+      'a'.repeat(31),
+      'A'.repeat(32),
+      'g'.repeat(32),
+      'a'.repeat(31) + '*',
+    ])
+      assert.ok(!pattern.test(value), value);
+  }
+  assert.deepEqual(failedAssertions(rule, mailValues), []);
+  assert.deepEqual(toolkitTemplate.CERT_VALIDATION_TOKEN_PARAMETERS, certTokenParameters);
 });
 
 test('toolkit DKIM token overrides come from cdk.json and fit the parameters', () => {
@@ -1028,6 +1071,8 @@ const validationValues = {
   LogDeliveryId: 'gEdQzE4sSZOyrLBv',
   HostedZoneId: 'Z0123456789ABCDEFGHIJ',
   DomainName: 'iwamototech.ca',
+  CertValidationToken1: '0123456789abcdef0123456789abcdef',
+  CertValidationToken2: 'fedcba9876543210fedcba9876543210',
   OwnerEmail: 'portfolio-owner@example.com',
   SenderEmail: 'portfolio-contact@example.com',
 };
