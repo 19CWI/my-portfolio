@@ -1,5 +1,5 @@
 // Has a later commit on main superseded this deploy? A superseded direct deploy skips (the newer
-// commit's own run deploys it); a chained deploy or an infra re-plan refuses instead. Node
+// commit's own run deploys it); a chained deploy, an infra re-plan or a Terraform apply refuses instead. Node
 // built-ins only: the deploy jobs don't run `pnpm install`.
 //
 //   node scripts/cd-freshness.mjs <sha> <frontend|backend>     superseded=<sha>| to GITHUB_OUTPUT
@@ -71,6 +71,12 @@ export const CONTROL_PATHS = {
     'scripts/build-digest.mjs',
     'scripts/cd-freshness.mjs',
   ],
+  // K5: the Terraform workflow's controls. Independent of the CDK stack and its builds.
+  terraform: [
+    '.github/workflows/terraform.yml',
+    'scripts/terraform-plan.mjs',
+    'scripts/cd-freshness.mjs',
+  ],
 };
 
 /**
@@ -94,6 +100,7 @@ export const COMPONENT_PATHS = {
       ...CONTROL_PATHS.infra,
     ]),
   ],
+  terraform: ['terraform/', ...CONTROL_PATHS.terraform],
 };
 
 /**
@@ -105,6 +112,7 @@ export const CHAINED_PATHS = {
   frontend: [...new Set([...COMPONENT_PATHS.frontend, ...CONTROL_PATHS.infra])],
   backend: [...new Set([...COMPONENT_PATHS.backend, ...CONTROL_PATHS.infra])],
   infra: COMPONENT_PATHS.infra,
+  terraform: COMPONENT_PATHS.terraform,
 };
 
 /** Thrown when the commit isn't on origin/main (rewritten history, or never merged). */
@@ -176,13 +184,15 @@ const runGh = (ghArgs) =>
 
 const USAGE =
   'Usage: node scripts/cd-freshness.mjs <sha> <frontend|backend>\n' +
-  '       node scripts/cd-freshness.mjs --refuse <sha> <frontend|backend|infra>';
+  '       node scripts/cd-freshness.mjs --refuse <sha> <frontend|backend|infra|terraform>';
 
 /** The CLI, with git, gh, env and output injected. Returns the exit code. */
 export function main({ args, env, git, gh, log, error }) {
   const refuse = args[0] === '--refuse';
   const [sha, component, ...extra] = refuse ? args.slice(1) : args;
-  const components = refuse ? ['frontend', 'backend', 'infra'] : ['frontend', 'backend'];
+  const components = refuse
+    ? ['frontend', 'backend', 'infra', 'terraform']
+    : ['frontend', 'backend'];
   if (!/^[0-9a-f]{40}$/.test(sha ?? '') || !components.includes(component) || extra.length) {
     error(USAGE);
     return 2;
@@ -208,8 +218,10 @@ export function main({ args, env, git, gh, log, error }) {
     return 0;
   }
   if (refuse) {
+    // Only cd-infra refuses frontend, backend and infra; terraform.yml refuses its own apply.
+    const workflow = component === 'terraform' ? 'terraform.yml' : 'cd-infra.yml';
     error(
-      `Superseded by \`${newer}\`: re-plan from main (\`gh workflow run cd-infra.yml --ref main\`)`,
+      `Superseded by \`${newer}\`: re-plan from main (\`gh workflow run ${workflow} --ref main\`)`,
     );
     return 1;
   }
