@@ -7,8 +7,8 @@
 // <ref> is the run's own commit (GITHUB_SHA); <expected-frontend-digest> is treeDigest of the
 // frontend build that run packaged. "main" is the remote's real main: actions/checkout force-moves
 // origin/main to the run's own commit, so each call first refreshes it (`git fetch origin main`),
-// and if that fails both components are pending. It never reads the contact function's configuration (its
-// environment holds the addresses) and never prints an AWS response body.
+// and if that fails both components are pending. It never reads the contact function's
+// configuration (its environment holds the addresses) and never prints an AWS response body.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
