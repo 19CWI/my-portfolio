@@ -14,6 +14,7 @@ export function mount(container: HTMLElement, router: DataRouter, options?: Root
       <RouterProvider router={router} />
     </StrictMode>
   );
+  // A prerendered page arrives with markup in the container; the SPA shell arrives empty.
   if (container.firstElementChild) return hydrateRoot(container, app, options);
   const root = createRoot(container, options);
   root.render(app);
