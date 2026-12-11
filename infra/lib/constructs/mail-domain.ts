@@ -31,7 +31,7 @@ export const IMPORTED_IDENTITY = {
   feedbackForwarding: true,
   /** The exact live `_dmarc` TXT value, trailing semicolon included. */
   dmarcValue: 'v=DMARC1; p=none;',
-  /** TTL of all six live mail records. */
+  /** TTL of all live mail records. */
   recordTtl: Duration.seconds(300),
 } as const;
 
@@ -123,5 +123,15 @@ export class MailDomain extends Construct {
       }),
     ];
     records.forEach(retain);
+
+    // The apex sends no mail, so it publishes a no-sender SPF policy. Unlike the imported records
+    // it is created by this stack: RETAIN_ON_UPDATE_OR_DELETE renders DeletionPolicy
+    // RetainExceptOnCreate (a failed first create rolls back and removes it) and
+    // UpdateReplacePolicy Retain.
+    new TxtRecord(this, 'ApexSpf', {
+      zone,
+      values: ['v=spf1 -all'],
+      ttl: IMPORTED_IDENTITY.recordTtl,
+    }).applyRemovalPolicy(RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE);
   }
 }

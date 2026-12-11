@@ -1001,6 +1001,7 @@ describe('PortfolioStack with a custom domain', () => {
     ).toEqual(['MailIdentity4EC7C521']);
     const records = Object.keys(template.findResources('AWS::Route53::RecordSet'));
     expect(records.filter((id) => !id.startsWith('Alias')).toSorted()).toEqual([
+      'MailApexSpfE1FFFF12',
       'MailDkimRecord1523D1070',
       'MailDkimRecord26232ECD4',
       'MailDkimRecord31D29CABA',
@@ -1008,7 +1009,7 @@ describe('PortfolioStack with a custom domain', () => {
       'MailMailFromMxE9ADAB79',
       'MailMailFromSpf7A8C1C2A',
     ]);
-    expect(records).toHaveLength(4 + 6);
+    expect(records).toHaveLength(4 + 7);
     template.hasResourceProperties('AWS::Route53::RecordSet', {
       Name: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1._domainkey.example.com.',
       Type: 'CNAME',
