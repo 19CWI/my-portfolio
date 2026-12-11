@@ -3709,7 +3709,7 @@ to destroy.` The summary had one `import` row, `changes=1 guard=clean`, digest
 imported, 0 added, 0 changed, 0 destroyed.` The state object is 1831 bytes, and the current
   `.tflock` returns 404.
 
-- [ ] **Step 6 (agent), the post-import no-op** (re-review, medium). After a successful import, the
+- [x] **Step 6 (agent), the post-import no-op** (re-review, medium). After a successful import, the
       import-only guard is correctly unsatisfiable: the resource is already in state, so the plan
       has no import row, and `--import-only` would trip on the missing import. So first a
       follow-up PR removes the `import` block and the `--import-only` flag together (the K1 and K5
@@ -3721,6 +3721,11 @@ imported, 0 added, 0 changed, 0 destroyed.` The state object is 1831 bytes, and 
       drops `analytics_site_tag`, its `TF_VAR_` lines and the `CF_ANALYTICS_SITE_TAG` secret,
       which only formed the import ID (tflint rejects an unused variable). After the merge, delete
       that secret from both environments.
+
+**Done (2026-12-10), Step 6.** #59 (`f358848`) removed the import. Its run, 48699988393, printed
+`No changes. Your infrastructure matches the configuration.` and `changes=0 guard=clean`, and
+`apply` was skipped. The masked log scan found no account ID. The `/about` beacon check printed
+`1`, and `CF_ANALYTICS_SITE_TAG` is deleted from both environments. K6 and G5 are complete.
 
 **Known failure modes:** `AccessDenied` on `.tflock` from `plan` means `-lock=false` is missing.
 `Error acquiring the state lock` on apply means another run holds it; concurrency should prevent
