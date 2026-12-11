@@ -3776,9 +3776,24 @@ that. Read the lock file's `Who`, and never `force-unlock` without G5. Cloudflar
 - `frontend/src/content/projects.ts`: the highlight returns to "deployed through per-component
   GitHub Actions pipelines with OIDC".
 
-- [ ] Run the full gate and commit `docs: describe the published repository and per-component pipelines`.
+- [x] Run the full gate and commit `docs: describe the published repository and per-component pipelines`.
       Request a whole-branch review (superpowers:requesting-code-review) and the security review
       skill on the Part F, I and K diffs. The owner merges; the agent never merges.
+
+**Done (2026-12-11).** Differences from the list above:
+
+- **`TODO.md` is left to the owner.** It's the owner's working file and never committed by the
+  agent.
+- **The Terraform section already existed** (K5). J1 adds its layout, state and #22 as next.
+- **Also corrected:** the architecture's origin (the `live` alias's URL, since H4) and CSP mode
+  (enforced). The frontend CD coupling now dispatches `cd-infra` instead of an operator release.
+  The repository tree lists `terraform/`. The status in both READMEs' security-review paragraph
+  is current: I4's first stack change and H5 are still to come.
+- **Reviews:** each part already had a differential security review with follow-ups:
+  `PORTFOLIO_PUBLICATION_CICD_*` (Parts A–F), `PORTFOLIO_FRONTEND_CD_*` (G),
+  `PORTFOLIO_BACKEND_DEPLOY_*`, `PORTFOLIO_CONTACT_LIVE_ALIAS_*` and `PORTFOLIO_DEPLOY_STATE_*`
+  (H), `PORTFOLIO_INFRA_GUARD_*` and `PORTFOLIO_INFRA_CD_*` (I), and `PORTFOLIO_TERRAFORM_CD_*`
+  (K). J1 changes documentation, the project highlight and the README test that checks the stored credentials. The owner's reviewer reviews this PR.
 
 ### Task J2: record evidence
 
@@ -3792,3 +3807,25 @@ that. Read the lock file's `Who`, and never `force-unlock` without G5. Cloudflar
   - the F4 denial run ID;
   - the K6 import run ID;
   - the change-set ARNs of the G1 and H1 manual releases, and the post-H1 change-set shape.
+
+**Recorded (2026-12-11).** Commit SHAs from before the purge stay private (R2). Every value below
+is public and holds no account ID.
+
+| Evidence                            | Value                                                                                                                       | Where               |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| `sub_claim_prefix` after B4         | `repo:19CWI@70977642/my-portfolio@1478693279`                                                                               | B4, F3 Step 1       |
+| PR refs and residual exposure       | 20 read-only pre-purge PR refs, 199 commits reachable only through them; accepted and published                             | Decisions 18 and 19 |
+| `main` ruleset                      | `28538172`                                                                                                                  | B2 result           |
+| Toolkit size                        | 44,707 bytes for today's `toolkit.mjs` (the Agent validation command), against 51,200 inline                                | Measured 2026-12-11 |
+| F4 trust probes                     | success through the trust `48177521406`, wrong workflow `48177886304`, wrong branch (refused before any step) `48178595436` | F4                  |
+| First `cd-frontend` deploy          | `48456636829` (`b78bcdc`, 2026-12-10). `48177521406` was F4's probe                                                         | G3                  |
+| First `cd-backend` deploy           | `48597295312` (`7be0d8e`, #50): promoted new version 3                                                                      | H3                  |
+| First `cd-infra` run                | `48674665696` (`0cf1b8b`): a clean no-op                                                                                    | I4 case 1           |
+| First `terraform` apply (K6 import) | `48695579292` (`79ce34f`, #58)                                                                                              | K6                  |
+| G1 operator release                 | run `48394469326` (`d51d173`, #40), 15-row change set                                                                       | G1                  |
+| H4 operator release                 | run `48587323430` (`25d066d`, #48), 5-row change set                                                                        | H4                  |
+
+**Not recorded, by decision:** change-set ARNs embed the account ID (Decision 17), so the plan
+keeps their row shapes instead, with ARNs elided. **Still open:** the post-H1 contact-code shape
+waits for the first contact-code release after H1. H5's removal and I4 case 2 add their own run
+IDs when they happen.

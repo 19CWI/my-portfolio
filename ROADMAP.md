@@ -49,30 +49,26 @@ launch content and post-launch operations.
    and blocks force pushes and deletion, with admin bypass only through pull requests; a second
    ruleset requires contributors' latest push to be approved (admins exempt). The GitHub profile
    and source links are on the site.
-9. 📋 **Per-component CI/CD.** The goal is to demonstrate CI/CD practice in the public repo. This
-   needs #8 first: environment protection and rulesets are free only for public repositories.
-   - **CI:** path-filtered checks per component (frontend, backend, infra, tooling), plus one
-     always-reported summary job that the ruleset requires. Landed (2026-12-07); `CI result` is
-     required by the `main` ruleset since 2026-12-08.
-   - **Frontend CD:** build, sync the site bucket, invalidate CloudFront. The stack stops uploading
-     site files (`BucketDeployment`) and only defines the bucket and distribution. Landed
-     (2026-12-10): pushes to `main` build in `prod-build` and deploy through `prod`, and the first
-     run (`b78bcdc`) verified headers, CSP coverage and the release record.
-   - **Backend CD:** upload new Lambda code for each existing service and publish a version. Smoke-test
-     it, then move a `live` alias that CloudFront's origin uses. Rollback moves the alias back.
-   - **Infra CD:** the pipeline prepares and executes the CDK change set. An automated guard stops
-     on removals, replacements, IAM changes or SES identity changes, with approval through the `prod`
-     environment's required reviewers.
-   - **Trust:** one GitHub OIDC role per pipeline with least privilege, trusted only for
-     `environment:prod` and that workflow file (`job_workflow_ref`). This deliberately relaxes H-01's
+9. ✅ **Per-component CI/CD.** The public repo demonstrates CI/CD practice. Environment protection
+   and rulesets became free with publication (#8).
+   - **CI:** path-filtered checks per component (frontend, backend, infra, tooling, Terraform),
+     plus one always-reported summary job that the ruleset requires. Landed 2026-12-07;
+     `CI result` is required by the `main` ruleset since 2026-12-08.
+   - **Frontend CD:** builds in `prod-build`, refuses to upload unless the live CSP covers the
+     build, syncs the site bucket and invalidates CloudFront through `prod`. The stack no longer
+     uploads the site. First run 2026-12-10 (`b78bcdc`).
+   - **Backend CD:** publishes a Lambda version, smoke-tests it and moves the `live` alias that
+     CloudFront's origin uses since the 2026-12-10 cutover. A dispatch rolls back by moving the
+     alias. Landed 2026-12-10 (#50). Promote and rollback are both proven in production.
+   - **Infra CD:** `cd-infra` builds, prepares the CDK change set with a read-only plan role, and
+     stops on removals, replacements, IAM or SES identity changes. Executing waits for the `prod`
+     reviewer and the asset freeze, then chains frontend and backend CD when needed. Landed
+     2026-12-10 (#55); its first run was a clean no-op.
+   - **Trust:** one GitHub OIDC role per pipeline with least privilege, each trusting exactly one
+     environment and workflow file on `main` (`job_workflow_ref`). This deliberately relaxes H-01's
      "no GitHub principal can deploy" rule, which only made sense without environment protection.
-   - **Known coupling:** a new page route still needs an infra deploy, because the CloudFront
-     routing function gets its route list from `frontend/dist` at synth time. The same goes for the
-     CSP (#14): changing the inline theme script, adding an inline script, or adding or removing the
-     analytics beacon changes the header. Frontend CD must run
-     `curl -sI <site> | node scripts/csp-coverage.mjs frontend/dist -` before uploading and stop if
-     the live header doesn't cover the new build. The frontend pipeline also needs
-     `VITE_CF_ANALYTICS_TOKEN`.
+   - **Still to come:** removing the contact function URL fallback (H5, from 2026-12-17) and the
+     first stack change through `cd-infra`.
    - **Approaches considered:** one CDK stack per component (everything stays in CloudFormation,
      but slow frontend deploys and another stack recreation), and one change-detecting pipeline that
      deploys the whole stack (simplest, but not split CI/CD).
@@ -92,8 +88,8 @@ launch content and post-launch operations.
     ([plan](docs/superpowers/plans/2026-12-02-csp-and-access-logs.md)). A build-derived CSP (hashes
     for inline scripts, the Cloudflare beacon allowlisted, no `'unsafe-inline'`) is enforced since
     2026-12-09 (1c530a7), with the other security headers kept. The browser reports no violations.
-15. ✅ **Keep pinned dependencies current.** Dependabot (PR #25) opens weekly grouped updates for npm,
-    the SHA-pinned actions and the Terraform provider, with a 3-day cooldown.
+15. ✅ **Keep pinned dependencies current.** Dependabot (PR #25, 2026-12-08) opens weekly grouped
+    updates for npm, the SHA-pinned actions and the Terraform provider, with a 3-day cooldown.
 16. ✅ **Make `pnpm check` work locally without settings.** `pnpm check` runs the check-only
     `synth:check` (fixture zone and account, `infra/cdk.check.out`, a template marker that releases
     refuse); `pnpm synth` stays strict and the release workflow packages it. The `messageExpiration`
@@ -109,7 +105,7 @@ launch content and post-launch operations.
 19. ✅ **Social share image** (`og:image`, `summary_large_image`). Released 2026-12-03 (79e9da6).
 20. ✅ **Image pipeline:** responsive `srcset`, WebP/AVIF variants generated by `assets:sync`.
     Released 2026-12-03 (79e9da6).
-21. ✅ **Lighthouse CI budget** in PR checks (PR #24): resource-size budgets and an accessibility score
+21. ✅ **Lighthouse CI budget** in PR checks (PR #24, 2026-12-08): resource-size budgets and an accessibility score
     of 1 fail the `lighthouse` job; performance below 0.9 warns.
 22. 📋 **Cloudflare reverse proxy, managed with Terraform.** Put Cloudflare's free firewall and DDoS
     protection in front of CloudFront, with the Cloudflare configuration in Terraform (Cloudflare
@@ -130,10 +126,13 @@ launch content and post-launch operations.
     - **Terraform state and credentials:** remote state, a scoped Cloudflare API token, and where
       plan/apply run in the release flow.
 
-    Status: the credential-free foundation landed in PR #29 (`terraform/` with remote locked state,
-    the imported Web Analytics site, and a `terraform` CI job with no credentials). Next is the
-    state bucket and Terraform roles in `PortfolioToolkit`
-    ([plan](docs/superpowers/plans/2026-12-02-publication-and-cicd.md), Part K3 onward).
+    Status: the Terraform foundation is complete
+    ([plan](docs/superpowers/plans/2026-12-02-publication-and-cicd.md), Part K). `terraform/` has
+    remote locked state in `PortfolioToolkit`'s state bucket (#29, 2026-12-08). `terraform.yml`
+    plans read-only in `cloudflare-plan` and applies only the reviewed plan through `cloudflare`
+    (#57). The existing Web Analytics site was imported on 2026-12-10 with a read-only token
+    (#58, #59). Next is #22's own plan: DNS, proxy and origin lock, and the write-capable token
+    they need.
 
 23. 📋 **A separate GitHub identity for the coding agent, so its PRs get real reviews.** GitHub
     never lets a PR's author approve it, and the agent pushes with the owner's account, so its PRs
@@ -195,7 +194,7 @@ The initial scaffold in this repository.
 
 - ✅ Real content from the résumé (`frontend/src/content/*`): summary, skills, 5 roles, education, 3 projects, interests
 - ✅ Headshot, résumé PDF and share card in `assets/` + `assets/publish.json`, published with `pnpm assets:sync` (#4, released 2026-12-03)
-- 📋 Add GitHub link + repo link once public (#8)
+- ✅ GitHub profile and repository links, added after publication (#8, 2026-12-08)
 - ✅ First release through the AWS operator toolkit (see README → AWS releases)
 - ✅ Visual design pass: clean minimal, slate + teal accent tokens, self-hosted Inter variable font
 - ✅ Responsive navigation: mobile menu disclosure (Escape, focus return, closes on navigation)
@@ -233,20 +232,20 @@ A finding closes after its live evidence is recorded (#3).
 - ✅ Per-IP and aggregate AWS WAF rate limits; public HTTP API retired
 - 📋 Bot protection upgrade if spam appears (Cloudflare Turnstile)
 - ✅ CloudFront standard logs → S3 with lifecycle; privacy-friendly analytics (Cloudflare Web Analytics) (#18), released 2026-12-04
-- 📋 Cloudflare reverse proxy (firewall, DDoS protection) with its DNS and settings in Terraform (#22)
+- 📋 Cloudflare reverse proxy (firewall, DDoS protection) with its DNS and settings in Terraform (#22); the Terraform pipeline exists
 - ✅ Alarms: Lambda errors and throttles, owner notification failures, 5xx rate, WAF blocks, SES bounces/complaints → SNS email (#10)
 - ✅ SEO: per-page meta + Open Graph/Twitter tags, Person JSON-LD, build-time prerendering of every route, CloudFront routing for prerendered pages
 - ✅ `VITE_SITE_URL` repository variable → canonical links, absolute `og:url`, `sitemap.xml`
 - ✅ Social share image (`og:image`) (#19), released 2026-12-03
 - ✅ Image pipeline: responsive `srcset`, WebP/AVIF variants generated by `assets:sync` (#20), released 2026-12-03
-- 📋 Lighthouse CI budget in PR checks (#21)
+- ✅ Lighthouse CI budget in PR checks (#21), 2026-12-08
 - ✅ Dark/light theme: follows system, header toggle, persisted, no flash (inline head script)
-- 🔜 Content-Security-Policy response header tuned for the app (#14), live in Report-Only since 2026-12-04; enforce after Part C
+- ✅ Content-Security-Policy response header tuned for the app (#14), enforced since 2026-12-09
 - ✅ Review and enable recommended CDK feature flags (`cdk flags`) (#17), released 2026-12-03
-- 📋 Dependabot/Renovate for SHA-pinned actions and npm dependencies (#15)
+- ✅ Dependabot for SHA-pinned actions, npm dependencies and the Terraform provider (#15), 2026-12-08
 - ✅ Production toolkit IDs narrowed, wildcard guard enabled, and bootstrap upgraded to version 34 (#11, #12)
-- 📋 Pre-publication history review, then secret scanning, push protection and a `main` ruleset (#7, #8)
-- 📋 Per-component CI/CD: path-filtered CI, frontend → S3, backend → Lambda versions and alias, infra → guarded change sets (#9)
+- ✅ Pre-publication history review, then secret scanning, push protection and a `main` ruleset (#7, #8), 2026-12-08
+- ✅ Per-component CI/CD: path-filtered CI, frontend → S3, backend → Lambda versions and alias, infra → guarded change sets (#9), 2026-12-10
 
 ## Phase 3 — Extras 💭
 

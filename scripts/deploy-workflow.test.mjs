@@ -203,7 +203,7 @@ test('release builds upload only the age-encrypted release, never the plaintext 
   assert.match(read('scripts/release-assembly.mjs'), /Assembly SHA-256: /);
 });
 
-test('the README decrypts the release before prepare and names the account ID as the one secret', () => {
+test('the README decrypts the release before prepare and names the stored credentials', () => {
   const readme = read('README.md');
   const commands = [
     'gh run download "$run_id" -n "portfolio-assembly-$commit" -D "$release_dir"',
@@ -220,9 +220,15 @@ test('the README decrypts the release before prepare and names the account ID as
   }
   assert.ok(at < readme.indexOf('pnpm release:prepare "$release_dir"'), 'decrypt before prepare');
   assert.match(readme, /`PORTFOLIO_RELEASE_AGE_RECIPIENT`/);
+  // J1: jobs exchange OIDC tokens for roles; the Cloudflare token is the only stored credential.
+  assert.match(readme, /No environment holds an AWS credential/);
   assert.match(
     readme,
-    /`PORTFOLIO_AWS_ACCOUNT` is the one secret in each environment, apart from the age\s+identity/,
+    /The only credential GitHub stores is the read-only Cloudflare API token, in the two Cloudflare\s+environments\./,
+  );
+  assert.match(
+    readme,
+    /^- \*\*`cloudflare-plan` and `cloudflare`:\*\* the secrets `CLOUDFLARE_API_TOKEN`,\s+`CLOUDFLARE_ACCOUNT_ID` and `PORTFOLIO_AWS_ACCOUNT`/m,
   );
   assert.match(
     readme,
