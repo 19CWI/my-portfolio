@@ -6,6 +6,7 @@ A professional portfolio SPA and its serverless backend and infrastructure, all 
 frontend/         React 19 + Vite + Tailwind v4 + React Router — static SPA on S3 + CloudFront
 backend/          NestJS 12 microservices — each app is compiled by SWC and bundled into its own Lambda
 infra/            AWS CDK — private S3 + CloudFront + WAF + Lambda + SES
+terraform/        Terraform — the Cloudflare objects (Web Analytics site; the proxy is #22)
 packages/shared/  Schemas/types shared by frontend and backend (contact form)
 assets/           Local media (gitignored) synced to s3://<site-bucket>/assets/
 scripts/          Repo scripts (asset sync, release packaging and preparation)
@@ -34,13 +35,14 @@ See [ROADMAP.md](ROADMAP.md) for what is built and what's next.
 - Each contact message is stored as its own JSON object, `messages/YYYY/MM/<timestamp>-<id>.json`.
   Concurrent writes can't conflict, and no database is needed.
 - The browser sends a same-origin `POST /api/contact` with a SHA-256 digest of the exact JSON body.
-  CloudFront signs the origin request to the IAM-authenticated Lambda function URL. AWS WAF applies
+  CloudFront signs the origin request to the IAM-authenticated function URL of the contact
+  function's `live` alias ([Contact origin](#contact-origin)). AWS WAF applies
   a per-IP limit before the aggregate API limit.
 - Successful submissions show an on-page confirmation. The notification goes to the owner and uses
   the visitor's address as Reply-To.
 - Every behavior uses the site's response headers policy: the managed security headers plus a
-  Content-Security-Policy derived from the build at synth time, sent as Report-Only until it's
-  enforced ([Security headers and CSP](#security-headers-and-csp)).
+  Content-Security-Policy derived from the build at synth time, enforced
+  ([Security headers and CSP](#security-headers-and-csp)).
 - CloudFront access logs (standard logging v2) go to a private bucket that expires them after 30
   days. They keep no IP address, user agent, cookie, referrer or query string
   ([Access logs and analytics](#access-logs-and-analytics)).
@@ -146,12 +148,27 @@ width and height). The site-wide social card is
 ## AWS releases
 
 Production runs as `PortfolioStack` in `us-east-1`, deployed through the custom `PortfolioToolkit`
-bootstrap stack ([operator setup](infra/bootstrap/README.md)). GitHub holds no long-lived AWS
-credentials. It builds a fingerprinted release from `main`, with the Lambda code already zipped, so
-the fingerprint covers the exact archive AWS receives. On your workstation, the **prepare** role publishes
-its assets and creates a CloudFormation change set. A separate **execute** role reviews and applies
-that change set. The stack doesn't upload the site: [frontend CD](#frontend-cd) publishes it from
-`main` through short-lived OIDC credentials. Pull requests targeting `main` run CI.
+bootstrap stack ([operator setup](infra/bootstrap/README.md)). Changes reach production through
+per-component pipelines from `main` first:
+
+- [Frontend CD](#frontend-cd) publishes the site.
+- [Backend CD](#backend-cd) publishes the contact function and promotes it to `live`.
+- [Infra CD](#infra-cd) releases the stack, then chains the two deploys when they're needed.
+- [Cloudflare Terraform](#cloudflare-terraform) manages the Cloudflare objects.
+
+Each pipeline job assumes its own AWS role through GitHub OIDC. A role trusts exactly one
+environment and workflow on `main`, so GitHub stores no AWS credentials: each job gets a
+short-lived session. Every production write waits for a reviewer in `prod` or `cloudflare`.
+Infra pipeline releases keep the asset freeze: approve `execute` only after freezing, and reopen
+after the job. Pull requests targeting `main` run CI, with no credentials.
+
+The [operator release](#releasing) is the fallback, and the path for toolkit-sensitive changes:
+stack parameters, SES identities, change sets the pipeline guard refuses (removals, replacements,
+IAM) and the contact origin stages. Both paths build the same fingerprinted release from `main`,
+with the Lambda code already zipped, so the fingerprint covers the exact archive AWS receives. In
+the operator release, the **prepare** role publishes its assets and creates a CloudFormation change
+set on your workstation, and a separate **execute** role reviews and applies it. The stack doesn't
+upload the site; frontend CD does.
 
 ### One-time workstation setup
 
@@ -213,11 +230,14 @@ that change set. The stack doesn't upload the site: [frontend CD](#frontend-cd) 
    | `MESSAGES_BUCKET`                                         | Leave empty, or `pnpm dev` sends real email using `OWNER_EMAIL`                                                           |
 
 Every workflow job that reads a value is tied to an environment, and every environment accepts
-only `main`. `PORTFOLIO_AWS_ACCOUNT` is the one secret in each environment, apart from the age
-identity that `cd-infra` decrypts its own release with. The build jobs (the release build and the CD
-builds) use `prod-build`, which has no reviewer. `cd-infra`'s read-only jobs use `prod-plan`,
-which has none either. Every production write uses `prod`, which requires one. The repository level
-holds none, and callers pass secrets by name, never with `inherit`.
+only `main`. No environment holds an AWS credential: jobs exchange their OIDC token for their role.
+The only credential GitHub stores is the read-only Cloudflare API token, in the two Cloudflare
+environments. The other secrets are the account IDs, kept secret so that logs mask them, and the
+age identity that `cd-infra` decrypts its own release with. The build jobs (the release build and
+the CD builds) use `prod-build`, which has no reviewer. The read-only plan jobs use `prod-plan`
+(`cd-infra`) and `cloudflare-plan` (`terraform`), which have none either. Every production write
+uses `prod` or `cloudflare`, which require one. The repository level holds no secrets, and callers
+pass secrets by name, never with `inherit`.
 
 - **`prod-build`:** the secret `PORTFOLIO_AWS_ACCOUNT` (GitHub masks secrets in logs, not
   variables, and the account ID is never shown publicly) and the variables `HOSTED_ZONE_ID`,
@@ -231,6 +251,9 @@ holds none, and callers pass secrets by name, never with `inherit`.
   for `cd-infra`'s plan.
 - **`prod`:** the secret `PORTFOLIO_AWS_ACCOUNT`, for the deploy roles' ARNs, and
   `PORTFOLIO_PIPELINE_AGE_IDENTITY`, for `cd-infra`'s execute.
+- **`cloudflare-plan` and `cloudflare`:** the secrets `CLOUDFLARE_API_TOKEN`,
+  `CLOUDFLARE_ACCOUNT_ID` and `PORTFOLIO_AWS_ACCOUNT`, for `terraform`
+  ([Cloudflare Terraform](#cloudflare-terraform)).
 
 The pipeline key is a separate age key pair, made for `cd-infra` alone: `age-keygen` prints the
 public key for `PORTFOLIO_PIPELINE_AGE_RECIPIENT`, and its `AGE-SECRET-KEY-…` line is the secret.
@@ -421,9 +444,10 @@ missing or changed, which also completes a sync that stopped part-way.
 
 - **Known coupling.** Some changes need an infra release first, because the stack carries the route
   table and the CSP: a new prerendered route, a changed inline script, or a beacon change. For those
-  the run fails before uploading, with "dispatch cd-infra (it chains cd-frontend)". Until `cd-infra`
-  exists, run the [release](#releasing) from the workstation, then re-run the failed `cd-frontend`
-  run.
+  the run fails before uploading, with "dispatch cd-infra (it chains cd-frontend)". Dispatch
+  `gh workflow run cd-infra.yml --ref main`: it releases the stack, then chains `cd-frontend`. If
+  the change set needs an [operator release](#releasing), re-run the failed `cd-frontend` run after
+  it.
 
 Two steps stay with the operator:
 
@@ -581,9 +605,19 @@ write runs at a time.
 ### Cloudflare Terraform
 
 [`terraform`](.github/workflows/terraform.yml) manages the Cloudflare objects in
-[`terraform/`](terraform/). State is in the toolkit's state bucket. It runs on a push to `main`
-under `terraform/` or its controls, and on a manual dispatch. Pull requests get only CI's
-credential-free `fmt`, `validate` and `tflint`.
+[`terraform/`](terraform/). It runs on a push to `main` under `terraform/` or its controls, and on
+a manual dispatch. Pull requests get only CI's credential-free `fmt`, `validate` and `tflint`.
+
+- **Layout:** `versions.tf` pins Terraform (`.terraform-version`) and the Cloudflare provider (the
+  committed `.terraform.lock.hcl`) and declares the S3 backend. `providers.tf` and `variables.tf`
+  take the token and account ID from the environment. `web-analytics.tf` holds the one managed
+  object: the Web Analytics site behind the beacon, with automatic injection off. It was imported
+  on 2026-12-10, and Terraform ignores its `host`, which Cloudflare's read API doesn't return.
+- **State:** `cloudflare/terraform.tfstate` in the toolkit's `TerraformState` bucket (versioned,
+  encrypted, SSL-only, retained), locked with an S3 lock file. Only the two Terraform roles and
+  account administrators can read it, and it holds no credential.
+- **Next:** #22 (the Cloudflare proxy, DNS and origin lock) builds on this. It decides on a
+  write-capable token and how a sensitive value is bound into the plan digest.
 
 1. **`plan`** (`cloudflare-plan`, no reviewer) plans with the read-only `gh-tf-plan` role and no
    state lock. [`terraform-plan.mjs`](scripts/terraform-plan.mjs) writes the address and action of
@@ -743,8 +777,12 @@ frame-ancestors 'none'; object-src 'none'; upgrade-insecure-requests
   without the beacon, or if a page has an inline style. The release workflow runs it again on the
   strict synth. Against the live site: `curl -sI https://iwamototech.ca/about | node scripts/csp-coverage.mjs frontend/dist -`.
 - **Known coupling:** changing the inline theme script in `frontend/index.html`, adding an inline
-  script, or adding or removing the beacon tag changes the CSP, so it needs a stack release (today
-  every release redeploys the site with its stack).
+  script, or adding or removing the beacon tag changes the CSP, so it needs an infra release first.
+  [Frontend CD](#frontend-cd) refuses to upload while the live CSP doesn't cover the build.
+  `cd-infra` chains `cd-frontend` after an execute that changed the headers policy or the SPA
+  rewrite function. Under `enforce`, the pages still live between the two can fail the new policy
+  for those minutes. At most the theme bootstrap or the beacon is refused: the page still renders,
+  and hydration restores the theme.
 - **Local enforcing preview:** build as production and print the policy, then serve the build with it
   as an enforcing header and check every page's console for `Refused …` lines:
 
@@ -918,13 +956,15 @@ Audit reports live in [docs/security-audits/](docs/security-audits/). The remedi
 2026-11-30 review is in [docs/superpowers/plans/](docs/superpowers/plans/2026-12-01-security-audit-remediation.md).
 Commit IDs in the reports were updated after the 2026-12 history purge; the findings are unchanged.
 
-H-01 removed GitHub federation while the repository was private and had no environment protection. Since publication (2026-12-08), the toolkit can federate again, through one role per pipeline (`gh-frontend`, `gh-backend`, `gh-infra-plan`, `gh-infra-execute`, `gh-tf-plan` and `gh-tf-apply`). Each role trusts one exact environment-and-workflow subject on `main`, and the `prod` and `cloudflare` environments require a reviewer. The other compensating controls arrive with each pipeline and are proven before it deploys:
+H-01 removed GitHub federation while the repository was private and had no environment protection. Since publication (2026-12-08), the toolkit can federate again, through one role per pipeline (`gh-frontend`, `gh-backend`, `gh-infra-plan`, `gh-infra-execute`, `gh-tf-plan` and `gh-tf-apply`). Each role trusts one exact environment-and-workflow subject on `main`, and the `prod` and `cloudflare` environments require a reviewer. Each pipeline also has its own compensating controls:
 
 - the build in a separate job without OIDC;
 - the change-set guard, and the parameter check and asset freeze for pipeline infra releases;
 - the Terraform plan digest.
 
-F4 proves the trust boundary, and G3, H3, I4 and K5 prove the rest. Until a pipeline's workflow is on `main`, nothing can assume its role.
+F4 proved the trust boundary. Frontend CD (G3), backend CD (H3) and Terraform (K6, the import)
+have each deployed to production. Infra CD (I4) has run its no-op path, and its first stack change
+is still to come.
 
 The roles are described in the [operator setup](infra/bootstrap/README.md#github-deployment-roles).
 

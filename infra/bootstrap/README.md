@@ -157,6 +157,8 @@ frontend CD can publish
 ## GitHub deployment roles
 
 With `GitHubSubjectPrefix` set, the toolkit creates one role per pipeline (the H-01 relaxation).
+Production runs with `GitHubSubjectPrefix`, `GitHubRepository`, `SiteBucketName` and
+`TerraformState=true`, so all six roles and the Terraform state bucket exist.
 Each trusts only `sts:AssumeRoleWithWebIdentity` from the GitHub OIDC provider, with
 `StringEquals` on the audience (`sts.amazonaws.com`) and on the full subject
 `<prefix>:environment:<env>:job_workflow_ref:<repo>/.github/workflows/<file>@refs/heads/main`. No
@@ -202,13 +204,15 @@ contact origin. For any other account still on that path, do the same: delete th
 the GitHub OIDC provider if nothing else uses it, and confirm no IAM role trusts it for this
 repository.
 
-The 2026-11-30 review's H-01 finding removed GitHub federation while the repository was private and had no environment protection. Since publication (2026-12-08), the toolkit can federate again, through one role per pipeline (`gh-frontend`, `gh-backend`, `gh-infra-plan`, `gh-infra-execute`, `gh-tf-plan` and `gh-tf-apply`). Each role trusts one exact environment-and-workflow subject on `main`, and the `prod` and `cloudflare` environments require a reviewer. The other compensating controls arrive with each pipeline and are proven before it deploys:
+The 2026-11-30 review's H-01 finding removed GitHub federation while the repository was private and had no environment protection. Since publication (2026-12-08), the toolkit can federate again, through one role per pipeline (`gh-frontend`, `gh-backend`, `gh-infra-plan`, `gh-infra-execute`, `gh-tf-plan` and `gh-tf-apply`). Each role trusts one exact environment-and-workflow subject on `main`, and the `prod` and `cloudflare` environments require a reviewer. Each pipeline also has its own compensating controls:
 
 - the build in a separate job without OIDC;
 - the change-set guard, and the parameter check and asset freeze for pipeline infra releases;
 - the Terraform plan digest.
 
-F4 proves the trust boundary, and G3, H3, I4 and K5 prove the rest. Until a pipeline's workflow is on `main`, nothing can assume its role.
+F4 proved the trust boundary. Frontend CD (G3), backend CD (H3) and Terraform (K6, the import)
+have each deployed to production. Infra CD (I4) has run its no-op path, and its first stack change
+is still to come.
 
 The current roles are under [GitHub deployment roles](#github-deployment-roles).
 
