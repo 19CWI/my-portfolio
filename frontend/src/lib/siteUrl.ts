@@ -14,6 +14,7 @@ export function parseSiteUrl(value: string | undefined): string | undefined {
   }
 }
 
+// Read once at build time: changing VITE_SITE_URL changes the build's digest.
 export const SITE_URL = parseSiteUrl(import.meta.env.VITE_SITE_URL);
 
 /** Absolute URL for a site path, or `undefined` when no site URL is configured. */
