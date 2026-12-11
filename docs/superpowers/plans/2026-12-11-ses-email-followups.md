@@ -123,10 +123,16 @@ RetainExceptOnCreate` and `UpdateReplacePolicy: Retain`. A rolled-back release t
    `<domain> CNAME`, `_<token1>.<domain> A` and `www.<domain> TXT` are denied as well. Test in Task 1.
 3. **A later certificate change.** Ordinary renewal, and a same-name replacement in the same
    account, reuse ACM's validation records, so the tokens stay valid. A certificate for a **new
-   name** gets a new record. Expected: its stack update fails with an access denial before any DNS
-   change. The README procedure is to request the certificate, read its validation record, add the
-   token to the toolkit while keeping the old ones, and remove the old ones only after cutover.
+   name** gets a new record, and the two parameters are fixed to apex and www. Expected: its stack
+   update fails with an access denial before any DNS change. The README procedure is a reviewed
+   toolkit **template** change, not just a parameter change:
+   - widen `RequestCertificate`'s `acm:DomainNames` to the new name;
+   - add a parameter and an exact `CertificateValidation` name for its record, keeping the old
+     names;
+   - read the new record from ACM, release, and remove the old names only after cutover.
+
    Documented in Task 1.
+
 4. **Change A meets a release in flight** (H5, a freeze, another `cd-infra` run). Expected: B0's
    gate, and `cd-infra`'s concurrency and freshness checks, refuse it. Nothing executes partially.
 5. **A failed change A.** If a marker update fails after the SPF record was created, the rollback
@@ -140,35 +146,51 @@ RetainExceptOnCreate` and `UpdateReplacePolicy: Retain`. A rolled-back release t
 
 ## Task 0 (operator read-only; agent records): facts
 
-- [ ] **0.1 Production access.** `aws sesv2 get-account --profile admin --region us-east-1 --query '{Production:ProductionAccessEnabled,Enforcement:EnforcementStatus,Quota:SendQuota,Suppression:SuppressionAttributes}'`.
-      Expected: `Production: true` and `Enforcement: HEALTHY`. Record the quota and the
-      suppressed reasons (`BOUNCE` and `COMPLAINT` expected). Once this is recorded, D0 records
-      production access right away, independent of the I4 drill.
-- [ ] **0.2 Apex records and senders (gate for Task 2; repeated in B0).**
-  - **Zone, authoritative.** `aws route53 list-resource-record-sets --hosted-zone-id "$HOSTED_ZONE_ID" --profile admin --query "ResourceRecordSets[?Name=='iwamototech.ca.'].[Type,length(ResourceRecords || \`[]\`)]" --output text`.
-Expected: `NS`, `SOA`and the alias`A`/`AAAA`only, with **no`TXT`**.
-  - **Public DNS, authoritative** (agent):
-    `dig +noall +comments +answer TXT iwamototech.ca @"$(dig +short NS iwamototech.ca | head -1)"`.
-    Expected: `status: NOERROR` and no answer. A failed lookup (`SERVFAIL`, a timeout) is not
-    "empty", so stop.
+- [ ] **0.1 Production access.**
+      `aws sesv2 get-account --profile admin --region us-east-1 --query '{Production:ProductionAccessEnabled,Sending:SendingEnabled,Enforcement:EnforcementStatus,Quota:SendQuota,Suppression:SuppressionAttributes}'`.
+      Expected: `Production: true`, `Sending: true` (account-level sending) and
+      `Enforcement: HEALTHY`. Record the quota and the suppressed reasons (`BOUNCE` and
+      `COMPLAINT` expected). Once this is recorded, D0 records production access right away,
+      independent of the I4 drill.
+- [ ] **0.2 Apex TXT and senders (decides E5 before B1; the zone check repeats in B0 and B2).**
+      **The gate is the absence of an apex `TXT` set.** Apex `MX`, `CAA` or other types can
+      coexist with SPF and don't block it.
+  - **Zone.**
+    `aws route53 list-resource-record-sets --hosted-zone-id "$HOSTED_ZONE_ID" --profile admin --query "ResourceRecordSets[?Name=='iwamototech.ca.'].Type" --output text`.
+    Expected: no `TXT` in the list.
+  - **Delegation.** Compare
+    `aws route53 get-hosted-zone --id "$HOSTED_ZONE_ID" --profile admin --query DelegationSet.NameServers --output text`
+    with `dig +short NS iwamototech.ca` (agent). Expected: the same four name servers, so the
+    zone checked is the zone the public resolves.
+  - **Authoritative answer** (agent), against one of those name servers:
+    `dig +norecurse +noall +comments +answer TXT iwamototech.ca @<name server>`. Expected:
+    `status: NOERROR`, the `aa` flag set, and no `TXT` answer. A failed lookup (`SERVFAIL`, a
+    timeout, no `aa`) is not "empty", so stop.
   - **Senders (owner).** No legitimate sender uses the apex `iwamototech.ca` as its SMTP MAIL
     FROM (envelope sender) or HELO name. SES sends from `noreply@iwamototech.ca` with MAIL FROM
     `mail.iwamototech.ca`.
-  - **SES identity.** `aws sesv2 get-email-identity --email-identity iwamototech.ca --profile admin --region us-east-1 --query '{Sending:VerifiedForSendingStatus,Dkim:DkimAttributes.Status,MailFrom:MailFromAttributes.MailFromDomainStatus,OnMxFailure:MailFromAttributes.BehaviorOnMxFailure}'`.
-    Expected: `true`, `SUCCESS`, `SUCCESS`, `USE_DEFAULT_VALUE`. If the custom MAIL FROM ever
-    fails, SES falls back to an `amazonses.com` envelope sender, never the apex, so the apex
-    record still doesn't apply. DKIM alignment keeps DMARC passing either way.
+  - **SES identity.**
+    `aws sesv2 get-email-identity --email-identity iwamototech.ca --profile admin --region us-east-1 --query '{Verified:VerifiedForSendingStatus,Dkim:DkimAttributes.Status,MailFrom:MailFromAttributes.MailFromDomainStatus,OnMxFailure:MailFromAttributes.BehaviorOnMxFailure}'`.
+    Expected: `true`, `SUCCESS`, `SUCCESS`, `USE_DEFAULT_VALUE`. Account-level sending is 0.1's
+    `Sending`. If the custom MAIL FROM ever fails, SES falls back to an `amazonses.com` envelope
+    sender, never the apex, so the apex record still doesn't apply. DKIM alignment keeps DMARC
+    passing either way.
+  - **Outcome.** No apex TXT means the **SPF path**. An existing apex TXT means the
+    **marker-only path** (see "Marker-only fallback"). Record which one, and the existing set's
+    values if there is one.
 - [ ] **0.3 Certificate validation names (Task 1, B1).** Identify the live certificate from the
       stack, not by name:
-  - `cert_arn=$(aws cloudformation describe-stack-resources --stack-name PortfolioStack --profile admin --region us-east-1 --query "StackResources[?ResourceType=='AWS::CertificateManager::Certificate'].PhysicalResourceId" --output text)`.
-    Expected: exactly one ARN.
-  - Cross-check it against the distribution:
+  - `res() { aws cloudformation describe-stack-resources --stack-name PortfolioStack --profile admin --region us-east-1 --query "StackResources[?ResourceType=='$1'].PhysicalResourceId" --output text; }`
+  - `cert_arn=$(res AWS::CertificateManager::Certificate)` and
+    `distribution_id=$(res AWS::CloudFront::Distribution)`. Expected: exactly one value each.
+  - Cross-check:
     `aws cloudfront get-distribution-config --id "$distribution_id" --profile admin --query DistributionConfig.ViewerCertificate.ACMCertificateArn --output text`.
     Expected: equal to `cert_arn`.
   - `aws acm describe-certificate --certificate-arn "$cert_arn" --region us-east-1 --profile admin --query "Certificate.DomainValidationOptions[].[DomainName,ResourceRecord.Name,ResourceRecord.Type]" --output text`.
     Match each row by domain name. Expected: `iwamototech.ca` → `_<32 hex>.iwamototech.ca.` and
     `www.iwamototech.ca` → `_<32 hex>.www.iwamototech.ca.`, both `CNAME`.
-  - Only the two tokens are recorded here. They are public DNS names, and the ARNs stay private.
+  - Only the two tokens are recorded here. They are public DNS names, and the ARNs and IDs stay
+    private.
 
 ## Part A — Code changes
 
@@ -179,6 +201,50 @@ Three PRs, in this order:
   doesn't run.
 - **PR 2**, `feat/apex-spf`: Tasks 2 and 3. **Merging it is I4 case 2's "merge change A".** Hold
   it until B1 is done and B2 says merge.
+
+### Execution and review model
+
+- **Task 1:** a fresh implementer. A separate reviewer signs off before B1 by checking the
+  **resolved** policies (toolkit rendered with the validation values) and every allowed and
+  denied Route 53 name and type case in Task 1's tests.
+- **Tasks 2 and 3:** one implementer, because their risk is how they combine in A, A′ and R.
+  Before PR 2 merges, a reviewer checks the combined synthesized diff:
+  `pnpm --filter @portfolio/infra exec tsx scripts/template-diff.ts <main>/infra/cdk.check.out/PortfolioStack.template.json <branch>/infra/cdk.check.out/PortfolioStack.template.json`.
+  Expected: exactly the paths listed in B2's inspection for A (with no `Code` path), and nothing
+  else.
+- **Docs tasks (D0, D1):** the orchestrator, inline.
+- **A′ and R:** the operator's read-only change-set inspection in B2 is the independent review
+  before each write.
+
+### Marker-only fallback (an apex TXT set exists)
+
+The SPF record is never forced onto an existing set. Even if every check missed it,
+CloudFormation's `Add` would fail because the record set already exists, and roll back; it can't
+overwrite the set. How to fall back depends on when the set is found:
+
+- **Before B1 (Task 0.2).**
+  - Task 1 omits `ApexSpfRecord`, its test keeps `example.com TXT` denied, and the mail-domain
+    Sid list stays unchanged.
+  - Task 2 isn't done, and PR 2 is Task 3 only.
+  - B1's gate expects no mail-domain policy row.
+- **After B1, before PR 2 merges (B0's recheck).**
+  - Rebuild PR 2 without Task 2's commit, and continue marker-only.
+  - The unused grant is withdrawn in step W.
+- **After A merged, before A′ executes (B2's recheck).**
+  - Don't approve A′.
+  - Merge a commit that removes Task 2's record and its tests. It supersedes A′, and its own
+    `cd-infra` run carries on as A′ under the same script.
+  - Then do step W.
+- **On the marker-only path, B2's checks change:**
+  - the effective changes are the headers-policy and function rows only;
+  - after A′, the existing apex TXT set's values equal those recorded in 0.2, instead of the SPF
+    `dig` check.
+- **D1 records E5 as deferred,** with the existing set's values. It updates #22's inventory to
+  "the existing apex TXT set; `v=spf1 -all` deferred to #22".
+- **W: withdraw the grant.** This runs after case 2's `complete` is green and `FreezeAssets=false`.
+  - A toolkit PR removes `ApexSpfRecord`, and its test denies `example.com TXT` again.
+  - Deploy it through the reviewed toolkit flow.
+  - Gate: exactly one `Modify` of the mail-domain managed policy.
 
 ### Task 1: Toolkit grants for the apex SPF record and exact certificate names (E5 grant, E6)
 
@@ -286,46 +352,76 @@ Three PRs, in this order:
     is `AVAILABLE`.
   - No H5 or operator release is in progress, and no `cd-infra` run is queued.
   - The last `complete` job was green.
-  - Immediately before merging PR 2, repeat 0.2's zone and authoritative DNS checks. If an apex
-    TXT record has appeared, drop E5 from change A (Review Focus 1).
+  - Immediately before merging PR 2, repeat 0.2's zone, delegation and authoritative checks. If
+    an apex TXT set has appeared, follow the marker-only fallback.
 - [ ] **B1: Toolkit (PR 1 merged).**
   - Follow [Update the toolkit](../../../infra/bootstrap/README.md#update-the-toolkit), with
     `--parameter-overrides CertValidationToken1=<0.3 apex> CertValidationToken2=<0.3 www>`.
   - **Gate (agent, on `review_toolkit_change_set`):** the only rows are a `Modify` of
     `CloudFormationExecutionRole` (its inline policy: `SiteAliases` and `CertificateValidation`
-    replace `DnsValidationAndAliases`) and of the mail-domain managed policy (adds **apex TXT
-    access**, `ApexSpfRecord`), plus the two new parameters. Stop on any replacement or any other
-    resource.
+    replace `DnsValidationAndAliases`) and, on the SPF path only, of the mail-domain managed
+    policy (adds **apex TXT access**, `ApexSpfRecord`), plus the two new parameters. Stop on any
+    replacement or any other resource.
   - Execute, then wait for `UPDATE_COMPLETE`.
 - [ ] **B2: The release = I4 case 2.** Run [the case 2 script](2026-12-02-publication-and-cicd.md#task-i4-reusable-release-build-and-cd-inframyml)
       exactly as written ("Merge change A" means merge PR 2), with these additions:
-  - **Plan gate (agent), applied to A, to A′ (the run that actually executes) and to R.**
+  - **Change-set inspection (operator, read-only), for A, A′ and R.** The pipeline summary has
+    only the guard result and the `re-evaluated only` labels, so the operator collects the rest
+    into a private folder. Use the execute profile, or `admin` if it lacks `GetTemplate`; both
+    are read-only here.
+    `<ref>` is the plan job's `change-set-ref` output.
+
+    ```sh
+    WORK="$HOME/portfolio-releases/ses-email" && mkdir -p "$WORK" && run=<A|A2|R>
+    export AWS_PROFILE=portfolio-execute AWS_REGION=us-east-1
+    change_set_arn="arn:aws:cloudformation:us-east-1:$(aws sts get-caller-identity --query Account --output text):changeSet/<ref>"
+    aws cloudformation describe-change-set --change-set-name "$change_set_arn" --include-property-values > "$WORK/$run-change-set.json"
+    aws cloudformation get-template --stack-name PortfolioStack --template-stage Original --query TemplateBody > "$WORK/$run-deployed.json"
+    aws cloudformation get-template --stack-name PortfolioStack --change-set-name "$change_set_arn" --template-stage Original --query TemplateBody > "$WORK/$run-proposed.json"
+    unset AWS_PROFILE
+    # Share these two outputs only (no ARNs, no account ID):
+    node -e "for (const {ResourceChange: r} of require(process.argv[1]).Changes) console.log(r.Action, r.ResourceType, r.LogicalResourceId, r.Replacement ?? '', (r.Details ?? []).map((d) => [d.Target?.Path ?? d.Target?.Name, d.Evaluation, d.ChangeSource, d.CausingEntity].join(' ')).join(' | '))" "$WORK/$run-change-set.json"
+    pnpm --filter @portfolio/infra exec tsx scripts/template-diff.ts "$WORK/$run-deployed.json" "$WORK/$run-proposed.json"
+    ```
+
+  - **Plan gate (agent), on those outputs, for A, A′ (the run that actually executes) and R.**
     Expected outputs: `has-changes=true`, `site-edge-changed=true`, `lambda-changed=true` and
     `guard=clean`. If the guard trips, stop and diagnose. Never use `allow-guarded-changes` for
-    this release. The rows are judged in two groups:
-    - **Effective changes.** These must be present exactly, with `Static` details on the named
-      property:
-      - `Add AWS::Route53::RecordSet MailApexSpf…` (A and A′ only; R has no SPF row);
-      - `Modify AWS::CloudFront::ResponseHeadersPolicy SiteHeadersPolicy…` (`Comment`);
-      - `Modify AWS::Lambda::Function ContactFunction…` (`Description`).
-    - **Dependent re-evaluations.** These are expected, but each must be justified from its
-      sanitized `Details` and the proposed template. A Lambda update re-lists the rows that use
-      its `Arn`, as the recorded `change-set-owner-email-probe.json` shows: both `Lambda::Url`s,
-      both `Lambda::Permission`s, the distribution through the `live` URL, and the four alias
-      records through the distribution's `DomainName`.
-      - Rows in the plan's `re-evaluated only` list are accepted.
-      - The **distribution** row may also cite `SiteHeadersPolicy…` as a `Dynamic`
-        `ResourceReference`. That's its `Ref` (the policy ID), which an in-place `Modify` keeps,
-        but `STABLE_VALUES` doesn't list the headers-policy type, so the guard reports the row
-        rather than proving it. It's accepted only if every detail on it is `Dynamic`,
-        `Replacement` is `False`, and its proposed `DistributionConfig` differs from the deployed
-        one only by those references.
-      - `CDKMetadata` is accepted.
-      - Any other row, or a `Static` detail on a row that isn't an effective change, means stop.
+    this release.
+    - **Template diff:** every path is listed here or stop.
+      - `+ /Resources/MailApexSpf…` (A and A′ on the SPF path). Its `after` must be type `TXT`,
+        name `iwamototech.ca.`, records `["\"v=spf1 -all\""]`, TTL `300`,
+        `DeletionPolicy: RetainExceptOnCreate` and `UpdateReplacePolicy: Retain`.
+      - `~ /Resources/SiteHeadersPolicy3220F567/Properties/ResponseHeadersPolicyConfig/Comment`.
+      - `~ /Resources/ContactFunction…/Properties/Description`.
+      - `CDKMetadata` paths.
+      - `~ /Resources/ContactFunction…/Properties/Code/…` **only if** `backend/` or
+        `packages/shared/` changed between the deployed stack's commit and the run's commit. A′
+        includes B's backend comment. Name the commit that explains it.
+      - **No path under the distribution:** its `DistributionConfig` must be identical in the two
+        templates, references included.
+    - **Rows:**
+      - `Add AWS::Route53::RecordSet MailApexSpf…` is checked by its action, its logical ID and
+        the template properties above. `Add` rows carry no details.
+      - The headers-policy and function `Modify` rows have `Static` details at the paths above.
+      - Every other row is `Modify` with `Replacement` `False` or `Conditional`, and all its
+        details are `Dynamic`.
+      - Each dynamic detail's `CausingEntity` is either an effective-change resource
+        (`SiteHeadersPolicy…`, `ContactFunction…`) or a row that is itself tied to one in the
+        same way. For example: function `Arn` → both URLs and both permissions, the `live` URL →
+        distribution, the distribution `DomainName` → the four alias records.
+      - The guard's `re-evaluated only` list must be a subset of those rows. The distribution may
+        be missing from it: the guard can't prove the headers-policy `Ref`, because
+        `STABLE_VALUES` doesn't list that type. That's accepted because its config is identical.
+      - Anything else means stop.
     - The guard itself stays unchanged. Adding the headers-policy type to `STABLE_VALUES` would
       change an infra control mid-drill (ICD-01), and the row doesn't trip the guard anyway.
+  - **Before approving A′'s execute** (after freezing), repeat 0.2's zone, delegation and
+    authoritative checks. A and A′ are separated by merge B and several approvals. If an apex
+    TXT set has appeared, follow the marker-only fallback.
   - **After A′ executes:**
-    - `dig +short TXT iwamototech.ca` shows `"v=spf1 -all"`.
+    - SPF path: the authoritative query from 0.2 answers `"v=spf1 -all"`. Marker-only path: the
+      existing set is unchanged.
     - The form submission yields one email. Its `Authentication-Results` header shows
       `dkim=pass header.d=iwamototech.ca`, `spf=pass smtp.mailfrom=mail.iwamototech.ca` and
       `dmarc=pass`. Paste only those three tokens. The apex record doesn't affect SES mail,
@@ -371,7 +467,8 @@ Three PRs, in this order:
   - This plan: the 0.1 result.
   - Commit `docs: record SES production access`.
 - [ ] **D1 (agent, one docs PR after B2):**
-  - ROADMAP: #24 left blocked on #22.
+  - ROADMAP: #24 left blocked on #22. On the marker-only path, E5 is deferred, and #22's
+    inventory names the existing apex TXT set instead of `v=spf1 -all`.
   - Publication plan: the J2 table gains the case 2 run IDs, and "I4 case 2" moves to done.
   - This plan: the remaining Task 0 results and the B evidence.
   - Commit `docs: record the apex SPF record and I4 case 2`.
@@ -407,3 +504,28 @@ none needed defending:
   - Each 14-day window starts at the first report.
   - #22's inventory lists the apex SPF record.
   - Production access is recorded at D0.
+
+## Second review response (2026-12-11)
+
+All points were accepted after checking them against the code. `pipelineOutputs` prints only the
+guard result and the labels, and `RequestCertificate` is fixed to apex and www.
+
+- **B2 asked for evidence its runbook didn't collect:** B2 now has an operator inspection step.
+  - It saves `describe-change-set --include-property-values` and the deployed and proposed
+    templates, and shares only the sanitized rows and the template diff.
+  - The gate checks the SPF `Add` by action, logical ID and template properties, and the headers
+    comment at its nested `ResponseHeadersPolicyConfig/Comment` path.
+  - It requires an identical `DistributionConfig`, and ties every dynamic detail to an approved
+    change. That includes a `Code` change, which must be explained by a backend commit.
+- **The marker-only fallback is defined end to end:** before B1 (no grant), after B1 (withdraw
+  it through the reviewed toolkit flow, step W), and after A (a removal commit supersedes A′).
+  It verifies the existing set is preserved, and D1 records E5 as deferred in #22's inventory.
+- **Recheck before A′:** the zone, delegation (Route 53 name servers equal the public NS) and
+  `aa` authoritative checks repeat before approving A′. The gate is the absence of `TXT`, and
+  `MX` or `CAA` may coexist.
+- **Preflight gaps:**
+  - 0.1 adds account-level `SendingEnabled`.
+  - 0.3 derives `distribution_id` from the stack.
+  - Review Focus 3 says a new certificate name is a toolkit template change that widens
+    `RequestCertificate` and adds an exact name while keeping the old ones.
+- **Execution:** staged review, per "Execution and review model".
