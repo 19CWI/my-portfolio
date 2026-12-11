@@ -31,7 +31,7 @@ launch content and post-launch operations.
    `noreply` address. [Plan](docs/superpowers/plans/2026-12-02-ses-domain-identity.md). SES
    production access was granted (owner, 2026-12-11). It doesn't widen sending: the Lambda role and
    the workload boundary still allow only the owner as a recipient. The production-access records,
-   retiring the owner's sandbox identity and the DNS follow-ups are in the
+   the apex SPF record and the toolkit's DNS grant are in the
    [SES and email follow-ups plan](docs/superpowers/plans/2026-12-11-ses-email-followups.md).
 
 ### P2 — Before making the repository public
@@ -146,13 +146,14 @@ launch content and post-launch operations.
     `pull_request` bypass for the owner's own PRs. Attribution also becomes accurate: the agent's
     commits and PRs stop appearing as the owner's.
 
-24. 📋 **DMARC reporting, then enforcement.** Add aggregate reports (`rua`) to the `_dmarc` record,
-    sent to a hosted report service that authorizes external destinations. Once 14 days of reports
-    show only SES with aligned DKIM, move from `p=none` to `quarantine`, and after 14 more days to
-    `reject`. With it go an apex `v=spf1 -all` record and a narrower certificate-validation DNS grant
-    in the toolkit. The first release is `cd-infra`'s verification case 2 (I4).
-    [Plan](docs/superpowers/plans/2026-12-11-ses-email-followups.md). #22 later moves these records
-    to Terraform with the same values.
+24. 📋 **DMARC reporting, then enforcement (blocked on #22).** Cloudflare's DMARC reporting
+    becomes available once Cloudflare is the zone's DNS (#22), which also moves `_dmarc` into
+    Terraform. Then add its `rua` to the record, and once 14 days of reports show only SES with
+    aligned DKIM, move from `p=none` to `quarantine`, and after 14 more days to `reject`. The SES
+    follow-ups that don't wait for #22 (an apex `v=spf1 -all` record, a narrower
+    certificate-validation DNS grant in the toolkit, the production-access records) are in the
+    [SES and email follow-ups plan](docs/superpowers/plans/2026-12-11-ses-email-followups.md),
+    whose release is `cd-infra`'s verification case 2 (I4).
 
 Phase 3 ideas below stay unranked until they're needed.
 
@@ -239,7 +240,8 @@ A finding closes after its live evidence is recorded (#3).
 
 - ✅ Custom domain `iwamototech.ca` (Route 53 zone, DNS-validated certificate, alias records)
 - ✅ SES domain identity (DKIM/SPF/DMARC) in the stack (#6), released 2026-12-03; production access granted 2026-12-11
-- 📋 DMARC aggregate reporting and enforcement (`none` → `quarantine` → `reject`), apex SPF (#24)
+- 📋 DMARC aggregate reporting and enforcement (`none` → `quarantine` → `reject`) through Cloudflare, after #22 (#24)
+- 📋 Apex `v=spf1 -all` record ([plan](docs/superpowers/plans/2026-12-11-ses-email-followups.md))
 - ✅ Per-IP and aggregate AWS WAF rate limits; public HTTP API retired
 - 📋 Bot protection upgrade if spam appears (Cloudflare Turnstile)
 - ✅ CloudFront standard logs → S3 with lifecycle; privacy-friendly analytics (Cloudflare Web Analytics) (#18), released 2026-12-04
