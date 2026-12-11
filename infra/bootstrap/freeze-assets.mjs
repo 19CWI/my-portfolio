@@ -161,9 +161,19 @@ export async function main(
       'Stacks[0].{StackStatus:StackStatus,Parameters:Parameters}',
     ]);
 
+  // Once the change set exists, every exit that doesn't execute it deletes it. After the execute
+  // call it is left alone: it may have started even if the call failed.
   let arn;
-  const deleteChangeSet = () =>
-    call(['cloudformation', 'delete-change-set', '--change-set-name', arn]);
+  let executeCalled = false;
+  const removeChangeSet = () => {
+    if (!arn || executeCalled) return;
+    try {
+      call(['cloudformation', 'delete-change-set', '--change-set-name', arn]);
+      log('Change set deleted.');
+    } catch (error) {
+      log('STOP: could not delete the change set: ' + redact(error.message));
+    }
+  };
   try {
     // 1. Preflight.
     const before = stack();
@@ -242,17 +252,12 @@ export async function main(
     const gate = freezeGate(changeSet, stack().Parameters, want);
     for (const line of gate.lines) log(line);
     log(gate.ok ? 'GATE: ok' : 'GATE: UNEXPECTED');
-    if (!gate.ok) {
-      deleteChangeSet();
-      throw new Stop('unexpected change set (deleted, not executed)');
-    }
+    if (!gate.ok) throw new Stop('unexpected change set (not executed)');
 
     // 5. Confirmation, then execution.
     const answer = await prompt(`Type 'execute' to set FreezeAssets=${want}: `);
-    if (String(answer ?? '').trim() !== 'execute') {
-      deleteChangeSet();
-      throw new Stop('not confirmed (change set deleted)');
-    }
+    if (String(answer ?? '').trim() !== 'execute') throw new Stop('not confirmed');
+    executeCalled = true;
     call(['cloudformation', 'execute-change-set', '--change-set-name', arn]);
     call(['cloudformation', 'wait', 'stack-update-complete', '--stack-name', STACK]);
     const after = stack();
@@ -261,8 +266,10 @@ export async function main(
       ? 0
       : 1;
   } catch (error) {
+    // The original error is reported first; the cleanup's own failure only adds a line.
+    if (error instanceof Stop) log('STOP: ' + error.message);
+    removeChangeSet();
     if (!(error instanceof Stop)) throw error;
-    log('STOP: ' + error.message);
     return 1;
   }
 }

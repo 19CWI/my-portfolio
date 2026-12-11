@@ -207,15 +207,21 @@ async function run(argv, stub, answer = 'execute') {
   const lines = [];
   const prompts = [];
   try {
-    const code = await main(argv, {
-      aws: stub.aws,
-      log: (line) => lines.push(line),
-      prompt: async (question) => {
-        prompts.push(question);
-        return answer;
-      },
-      workDir,
-    });
+    let code;
+    let error;
+    try {
+      code = await main(argv, {
+        aws: stub.aws,
+        log: (line) => lines.push(line),
+        prompt: async (question) => {
+          prompts.push(question);
+          return typeof answer === 'function' ? answer() : answer;
+        },
+        workDir,
+      });
+    } catch (thrown) {
+      error = thrown;
+    }
     const written = (() => {
       try {
         return readFileSync(join(workDir, 'toolkit-freeze-live.json'), 'utf8');
@@ -223,7 +229,7 @@ async function run(argv, stub, answer = 'execute') {
         return undefined;
       }
     })();
-    return { code, lines, prompts, written, output: lines.join('\n') };
+    return { code, error, lines, prompts, written, output: lines.join('\n') };
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
@@ -353,7 +359,10 @@ test('an unexpected change set is deleted and never executed', async () => {
   const result = await run(['true'], stub);
   assert.equal(result.code, 1);
   assert.match(result.output, /GATE: UNEXPECTED/);
-  assert.match(result.output, /STOP: unexpected change set \(deleted, not executed\)/);
+  assert.match(
+    result.output,
+    /STOP: unexpected change set \(not executed\)\nChange set deleted\.$/,
+  );
   assert.ok(commands(stub.calls).includes('delete-change-set'));
   assert.ok(!commands(stub.calls).includes('execute-change-set'));
   assert.deepEqual(result.prompts, []);
@@ -365,9 +374,96 @@ test('anything but "execute" at the prompt deletes the change set', async () => 
     const stub = stubAws();
     const result = await run(['true'], stub, answer);
     assert.equal(result.code, 1, answer);
-    assert.match(result.output, /STOP: not confirmed \(change set deleted\)/);
+    assert.match(result.output, /STOP: not confirmed\nChange set deleted\.$/);
     const deleted = stub.calls.find((args) => args[1] === 'delete-change-set');
     assert.equal(deleted[deleted.indexOf('--change-set-name') + 1], ARN);
     assert.ok(!commands(stub.calls).includes('execute-change-set'), answer);
   }
+});
+
+/** The stub, with one command made to fail the way the AWS CLI does. */
+function withFailing(stub, command) {
+  const aws = stub.aws;
+  stub.aws = (args) => {
+    if (args[1] !== command) return aws(args);
+    stub.calls.push(args);
+    const error = new Error(`Command failed: aws ${args.join(' ')}`);
+    error.stdout = '';
+    error.stderr = `An error occurred (Throttling) on ${ARN}`;
+    throw error;
+  };
+  return stub;
+}
+
+const assertDeletedNotExecuted = (stub) => {
+  const deleted = stub.calls.find((args) => args[1] === 'delete-change-set');
+  assert.ok(deleted, 'delete-change-set must be called');
+  assert.equal(deleted[deleted.indexOf('--change-set-name') + 1], ARN);
+  assert.ok(!commands(stub.calls).includes('execute-change-set'));
+};
+
+test('a failing describe-change-set deletes the change set', async () => {
+  const stub = withFailing(stubAws(), 'describe-change-set');
+  const result = await run(['true'], stub);
+  assert.equal(result.code, 1);
+  assert.match(result.output, /STOP: aws describe-change-set failed: .*Throttling/);
+  assert.match(result.output, /Change set deleted\.$/);
+  assertDeletedNotExecuted(stub);
+  assert.deepEqual(result.prompts, []);
+  assertMasked(result.output);
+});
+
+test('a failing re-read of the stack parameters deletes the change set', async () => {
+  // The first describe-stacks is the preflight; the second is the gate's re-read.
+  const stub = stubAws();
+  const aws = stub.aws;
+  let reads = 0;
+  stub.aws = (args) => {
+    if (args[1] === 'describe-stacks' && ++reads === 2) {
+      const error = new Error('Command failed');
+      error.stderr = `An error occurred (Throttling) for ${ACCOUNT}`;
+      throw error;
+    }
+    return aws(args);
+  };
+  const result = await run(['true'], stub);
+  assert.equal(result.code, 1);
+  assert.match(result.output, /STOP: aws describe-stacks failed/);
+  assertDeletedNotExecuted(stub);
+  assertMasked(result.output);
+});
+
+test('a rejected prompt deletes the change set and keeps the error', async () => {
+  const stub = stubAws();
+  const result = await run(['true'], stub, () => Promise.reject(new Error('stdin closed')));
+  assert.equal(result.error?.message, 'stdin closed');
+  assertDeletedNotExecuted(stub);
+  assert.match(result.output, /Change set deleted\.$/);
+  assertMasked(result.output);
+});
+
+test('a failed delete is reported without masking the original stop', async () => {
+  const stub = withFailing(withFailing(stubAws(), 'describe-change-set'), 'delete-change-set');
+  const result = await run(['true'], stub);
+  assert.equal(result.code, 1);
+  assert.match(result.output, /STOP: aws describe-change-set failed/);
+  assert.match(
+    result.output,
+    /STOP: could not delete the change set: aws delete-change-set failed/,
+  );
+  assert.ok(!commands(stub.calls).includes('execute-change-set'));
+  assertMasked(result.output);
+
+  const rejected = withFailing(stubAws(), 'delete-change-set');
+  const thrown = await run(['true'], rejected, () => Promise.reject(new Error('stdin closed')));
+  assert.equal(thrown.error?.message, 'stdin closed');
+  assert.match(thrown.output, /STOP: could not delete the change set/);
+  assertMasked(thrown.output);
+});
+
+test('a failed execute call never deletes the change set', async () => {
+  const stub = withFailing(stubAws(), 'execute-change-set');
+  const result = await run(['true'], stub);
+  assert.equal(result.code, 1);
+  assert.ok(!commands(stub.calls).includes('delete-change-set'));
 });
