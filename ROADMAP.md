@@ -115,8 +115,8 @@ launch content and post-launch operations.
     when proxied. To settle in its plan:
     - **DNS:** the free plan proxies only with Cloudflare as the nameserver, so Route 53 stops being
       authoritative. The records the stack owns today (site aliases, certificate validation, the
-      SES DKIM/MAIL FROM/DMARC records from #6) move to Terraform, and the stack's copies are
-      retired without deleting the live SES identity.
+      SES DKIM/MAIL FROM/DMARC records from #6, and the apex `v=spf1 -all` record) move to
+      Terraform, and the stack's copies are retired without deleting the live SES identity.
     - **Origin:** CloudFront stays the origin with its certificate and custom domain. Only Cloudflare
       should reach it (for example a secret origin header checked by AWS WAF), and TLS is Full (strict).
     - **Client IPs:** CloudFront would see Cloudflare's addresses, so the per-IP AWS WAF rate limit
