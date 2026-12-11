@@ -126,7 +126,7 @@ export class ContactService extends Construct {
     });
 
     this.fn = new Function(this, 'Function', {
-      description: 'Contact form handler (NestJS); I4 case 2',
+      description: 'Contact form handler (NestJS)',
       runtime: Runtime.NODEJS_26_X,
       architecture: Architecture.ARM_64,
       handler: 'main.handler',

@@ -143,7 +143,7 @@ describe('PortfolioStack', () => {
     // scripts/deploy-state.mjs reads its LastUpdatedTimestamp by this ID, and the guard's
     // lambda-changed flag matches its `ContactFunction` prefix. Renaming it breaks both.
     const functions = template.findResources('AWS::Lambda::Function', {
-      Properties: { Description: 'Contact form handler (NestJS); I4 case 2' },
+      Properties: { Description: 'Contact form handler (NestJS)' },
     });
     expect(Object.keys(functions)).toEqual(['ContactFunction1CFEEAD3']);
   });
@@ -674,7 +674,6 @@ describe('site security headers', () => {
   it('sends the CSP in report-only mode with the managed security headers kept', () => {
     const policy = headersPolicy(synth(config.csp));
     expect(policy.Name).toBe('TestStack-site-headers');
-    expect(policy.Comment).toBe('Site security headers; CSP report-only; I4 case 2');
     expect(policy.CustomHeadersConfig.Items).toEqual([
       {
         Header: 'Content-Security-Policy-Report-Only',

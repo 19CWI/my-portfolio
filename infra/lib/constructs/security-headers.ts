@@ -32,7 +32,7 @@ export class SecurityHeaders extends Construct {
     const enforce = props.mode === 'enforce';
     this.policy = new ResponseHeadersPolicy(this, 'Policy', {
       responseHeadersPolicyName: Stack.of(this).stackName + '-site-headers',
-      comment: `Site security headers; CSP ${props.mode}; I4 case 2`,
+      comment: `Site security headers; CSP ${props.mode}`,
       securityHeadersBehavior: {
         ...(enforce && {
           contentSecurityPolicy: {
