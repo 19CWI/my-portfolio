@@ -176,8 +176,19 @@ RetainExceptOnCreate` and `UpdateReplacePolicy: Retain`. A rolled-back release t
     sender, never the apex, so the apex record still doesn't apply. DKIM alignment keeps DMARC
     passing either way.
   - **Outcome.** No apex TXT means the **SPF path**. An existing apex TXT means the
-    **marker-only path** (see "Marker-only fallback"). Record which one, and the existing set's
-    values if there is one.
+    **marker-only path** (see "Marker-only fallback"). Record which one.
+  - **TXT snapshot** (used whenever an apex TXT set is found: here, in B0, or in the late path).
+    The type-only zone query above can't capture values, so save the full set in the private
+    folder:
+
+    ```sh
+    WORK="$HOME/portfolio-releases/ses-email" && mkdir -p "$WORK"
+    aws route53 list-resource-record-sets --hosted-zone-id "$HOSTED_ZONE_ID" --profile admin --output json \
+      --query "ResourceRecordSets[?Name=='iwamototech.ca.' && Type=='TXT']" > "$WORK/apex-txt-snapshot.json"
+    ```
+
+    A later **snapshot match** saves the same query to `apex-txt-now.json` and compares the two
+    files with `cmp`. Values aren't shared, only `match` or `differ`.
 - [ ] **0.3 Certificate validation names (Task 1, B1).** Identify the live certificate from the
       stack, not by name:
   - `res() { aws cloudformation describe-stack-resources --stack-name PortfolioStack --profile admin --region us-east-1 --query "StackResources[?ResourceType=='$1'].PhysicalResourceId" --output text; }`
@@ -234,8 +245,8 @@ overwrite the set. How to fall back depends on when the set is found:
   alone would stall. `cd-infra` doesn't cancel in-progress runs, so the replacement run queues
   behind A′. A′'s freshness check runs only after an approval, and the replacement's plan can't
   stage assets while publication is frozen. So, in this order:
-  1. **Capture the TXT set now:** run 0.2's zone query for its values and the authoritative
-     `dig`. 0.2's own snapshot was empty, so this capture is what step 6 compares against.
+  1. **Capture the TXT set now:** take the TXT snapshot (0.2). Task 0.2 found no set, so this is
+     the first snapshot, and steps 5 and 6 compare against it.
   2. **Don't approve A′.** Cancel its run (`gh run cancel <A′ run ID>`), and wait until
      `gh run view <A′ run ID>` reports `cancelled` with `execute` not run.
   3. Delete A′'s unexecuted change set (admin, `aws cloudformation delete-change-set`), as the
@@ -244,12 +255,13 @@ overwrite the set. How to fall back depends on when the set is found:
      `UPDATE_COMPLETE`.
   5. **Merge the correction:** a commit that removes Task 2's record and its tests. Its
      `cd-infra` run becomes A′ under the same script. Inspect it with the marker-only gate,
-     freeze, recheck, then approve.
-  6. After it executes, the apex TXT set equals the step 1 capture. Then do step W.
+     freeze, run the marker-only recheck (B2), then approve.
+  6. After it executes, a snapshot match against step 1 reports `match`. Then do step W.
 - **On the marker-only path, B2's checks change:**
   - the effective changes are the headers-policy and function rows only;
-  - after A′, the existing apex TXT set's values equal those recorded when it was found (in 0.2,
-    in B0, or in the late path's step 1), instead of the SPF check.
+  - the recheck before approving A′ is a snapshot match, not the absence gate;
+  - after A′, a snapshot match reports `match` against the snapshot taken when the set was found
+    (in 0.2, in B0, or in the late path's step 1), instead of the SPF check.
 - **D1 records E5 as deferred,** with the existing set's values. It updates #22's inventory to
   "the existing apex TXT set; `v=spf1 -all` deferred to #22".
 - **W: withdraw the grant.** This runs after case 2's `complete` is green and `FreezeAssets=false`.
@@ -363,8 +375,9 @@ overwrite the set. How to fall back depends on when the set is found:
     is `AVAILABLE`.
   - No H5 or operator release is in progress, and no `cd-infra` run is queued.
   - The last `complete` job was green.
-  - Immediately before merging PR 2, repeat 0.2's zone, delegation and authoritative checks. If
-    an apex TXT set has appeared, follow the marker-only fallback.
+  - Immediately before merging PR 2, repeat 0.2's zone, delegation and authoritative checks. On
+    the SPF path, if an apex TXT set has appeared, take the TXT snapshot and follow the
+    marker-only fallback. On the marker-only path, run a snapshot match instead.
 - [ ] **B1: Toolkit (PR 1 merged).**
   - Follow [Update the toolkit](../../../infra/bootstrap/README.md#update-the-toolkit), with
     `--parameter-overrides CertValidationToken1=<0.3 apex> CertValidationToken2=<0.3 www>`.
@@ -383,7 +396,9 @@ overwrite the set. How to fall back depends on when the set is found:
 
     ```sh
     read -r -p 'Run label (A, A2 or R): ' run
-    read -r -p "The plan job's change-set-ref (<name>/<uuid>): " ref
+    # From the selected run's plan job log, line "Prepared change set: …:changeSet/<name>/<uuid>"
+    # (Actions masks the account ID): paste only the <name>/<uuid> suffix.
+    read -r -p 'Change-set reference (<name>/<uuid>): ' ref
     WORK="$HOME/portfolio-releases/ses-email" && mkdir -p "$WORK"
     export AWS_PROFILE=portfolio-execute AWS_REGION=us-east-1
     change_set_arn="arn:aws:cloudformation:us-east-1:$(aws sts get-caller-identity --query Account --output text):changeSet/$ref"
@@ -400,6 +415,7 @@ overwrite the set. How to fall back depends on when the set is found:
     cat > "$WORK/summary.cjs" <<'JS'
     const fs = require('fs');
     const [changeSet, deployed, proposed] = process.argv.slice(2).map((f) => JSON.parse(fs.readFileSync(f, 'utf8')));
+    console.log('change set', changeSet.StackName, changeSet.Status, changeSet.ExecutionStatus);
     for (const { ResourceChange: r } of changeSet.Changes) console.log('row', r.Action, r.ResourceType, r.LogicalResourceId, r.Replacement ?? '', (r.Details ?? []).map((d) => [d.Target?.Path ?? d.Target?.Name, d.Evaluation, d.ChangeSource, d.CausingEntity].join(' ')).join(' | '));
     const d = deployed.Resources, p = proposed.Resources;
     const id = (re) => Object.keys(p).find((k) => re.test(k));
@@ -407,7 +423,8 @@ overwrite the set. How to fall back depends on when the set is found:
     if (spf) { const { Type, Name, ResourceRecords, TTL } = p[spf].Properties; console.log('spf', JSON.stringify({ Type, Name, ResourceRecords, TTL, DeletionPolicy: p[spf].DeletionPolicy, UpdateReplacePolicy: p[spf].UpdateReplacePolicy, deployedBefore: Boolean(d[spf]) })); } else console.log('spf none');
     console.log('comment', JSON.stringify(p[headers].Properties.ResponseHeadersPolicyConfig.Comment));
     console.log('description', JSON.stringify(p[fn].Properties.Description));
-    console.log('distribution properties', JSON.stringify(d[dist].Properties) === JSON.stringify(p[dist].Properties) ? 'identical' : 'DIFFER');
+    const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
+    console.log('distribution properties', JSON.stringify(canon(d[dist].Properties)) === JSON.stringify(canon(p[dist].Properties)) ? 'identical' : 'DIFFER');
     JS
     # Share these two outputs only: diff paths, rows and the checked values (no ARNs, no account ID).
     grep -E '^[-+~] ' "$WORK/$run-diff.txt"
@@ -416,7 +433,9 @@ overwrite the set. How to fall back depends on when the set is found:
 
   - **Plan gate (agent), on those outputs, for A, A′ (the run that actually executes) and R.**
     Expected outputs: `has-changes=true`, `site-edge-changed=true`, `lambda-changed=true` and
-    `guard=clean`. If the guard trips, stop and diagnose. Never use `allow-guarded-changes` for
+    `guard=clean`. The summary's first line must be
+    `change set PortfolioStack CREATE_COMPLETE AVAILABLE`, or stop before reviewing anything
+    else. If the guard trips, stop and diagnose. Never use `allow-guarded-changes` for
     this release.
     - **Template diff:** every path is listed here or stop.
       - `+ /Resources/MailApexSpf…` (A and A′ on the SPF path). The `spf` summary line must show
@@ -453,12 +472,16 @@ overwrite the set. How to fall back depends on when the set is found:
       - Anything else means stop.
     - The guard itself stays unchanged. Adding the headers-policy type to `STABLE_VALUES` would
       change an infra control mid-drill (ICD-01), and the row doesn't trip the guard anyway.
-  - **Before approving A′'s execute** (after freezing), repeat 0.2's zone, delegation and
-    authoritative checks. A and A′ are separated by merge B and several approvals. If an apex
-    TXT set has appeared, follow the marker-only fallback.
+  - **Before approving A′'s execute** (after freezing), recheck the zone, because A and A′ are
+    separated by merge B and several approvals. The check depends on the path:
+    - **SPF path:** repeat 0.2's zone, delegation and authoritative checks. If an apex TXT set has
+      appeared, take the TXT snapshot and follow the late fallback.
+    - **Marker-only path:** repeat the delegation check, then run a snapshot match. On `differ`,
+      stop: the existing set changed outside this release, and the owner decides before anything
+      executes.
   - **After A′ executes:**
-    - SPF path: the authoritative query from 0.2 answers `"v=spf1 -all"`. Marker-only path: the
-      existing set is unchanged.
+    - SPF path: the authoritative query from 0.2 answers `"v=spf1 -all"`. Marker-only path: a
+      snapshot match reports `match`.
     - The form submission yields one email. Its `Authentication-Results` header shows
       `dkim=pass header.d=iwamototech.ca`, `spf=pass smtp.mailfrom=mail.iwamototech.ca` and
       `dmarc=pass`. Paste only those three tokens. The apex record doesn't affect SES mail,
@@ -585,3 +608,17 @@ were accepted after checking them against the code:
   - `run` and `ref` are prompted.
 - **The `CDKMetadata` row exception is restored,** limited to diffs under
   `/Resources/CDKMetadata/`.
+
+## Fourth review response (2026-12-11)
+
+The reviewer cleared Tasks 1–3 under the staged review model. All three runbook corrections were
+accepted:
+
+- **Marker-only recheck:** a TXT snapshot saves the full apex TXT set when it's first found (0.2,
+  B0 or the late path). On the marker-only path, the recheck before A′ and the post-A′ check are
+  snapshot matches (`cmp`, sharing only `match`/`differ`), not the SPF absence gate.
+- **Structural distribution comparison:** `summary.cjs` compares canonicalized JSON, with
+  object keys sorted and array order kept, so equivalent key order doesn't report `DIFFER`.
+- **Change-set reference:** take the `<name>/<uuid>` suffix from the plan job's
+  `Prepared change set:` log line (`prepare-release.mjs`). The summary's first line must show
+  `PortfolioStack`, `CREATE_COMPLETE` and `AVAILABLE` before review continues.
