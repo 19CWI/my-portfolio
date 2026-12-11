@@ -720,7 +720,7 @@ const resolveMailName = (value) =>
     (_, name) => mailValues[name],
   );
 
-test('mail DNS changes are limited to DKIM, MAIL FROM and DMARC names and types', () => {
+test('Route 53 changes are limited to the site, certificate-validation and mail names and types', () => {
   const recordStatements = [
     ...statements('CloudFormationExecutionRole'),
     ...alarmStatements,

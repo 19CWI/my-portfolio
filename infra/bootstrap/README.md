@@ -55,7 +55,10 @@ filter and SES event destination. A second managed policy covers the imported SE
 (read and update only, never create or delete) and its DKIM, MAIL FROM and DMARC records, allowed by
 record name and type only, plus `route53:ListHostedZones`, which the record read handler needs to
 import them. The three DKIM names are pinned by the `DkimToken1`–`DkimToken3` parameters, so the
-role can't publish another DKIM selector for the domain. A rule rejects the `unused` defaults once
+role can't publish another DKIM selector for the domain. The policy also grants apex TXT access
+(`ApexSpfRecord`): TXT changes at the apex name with any value, since Route 53 conditions can't scope a
+record's value. The stack's `v=spf1 -all` record, which the stack creates rather than imports, is its
+only writer. A rule rejects the `unused` defaults once
 `DomainName` is set. Take the values from `cdk.json` with
 `node.exe infra/bootstrap/dkim-token-overrides.mjs`, which prints the `--parameter-overrides`
 arguments; later toolkit updates keep them. If the SES identity is ever recreated, its DKIM tokens
