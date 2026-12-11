@@ -590,6 +590,14 @@ under `infra/` (not `infra/bootstrap/`) and on a manual dispatch.
    a later commit touched the infra, frontend or backend inputs ("Superseded by …: re-plan from
    main"), verifies the frozen release and its parameters, then executes exactly that change set.
    Without the freeze it executes nothing.
+
+   Before freezing, review the change set with
+   `node scripts/review-change-set.mjs <name>/<uuid>` (the end of the plan job's
+   `Prepared change set: …` line; execute profile). It saves the plain change set and both
+   templates under `~/portfolio-releases/change-sets/`, and prints the template diff paths, every
+   row and detail, the replayed guard and the chain flags, with no values, ARNs or account ID.
+   Share only that output.
+
 4. **Chained deploys.** `backend` and `frontend` call [backend CD](#backend-cd) and
    [frontend CD](#frontend-cd) when the change set touched the function or the site edge, or when
    the live state still lacks this commit's component. Each waits for its own `prod` approval.
