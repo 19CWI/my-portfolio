@@ -450,7 +450,7 @@ On the SPF path, the record stays in the stack:
 
 ## Part B — Rollout (operator runs; agent gates)
 
-- [ ] **B0: Gate.**
+- [x] **B0: Gate.**
   - Task 0 is recorded. `FreezeAssets=false`, `PortfolioStack` is `*_COMPLETE`, and no change set
     is `AVAILABLE`.
   - No H5 or operator release is in progress, and no `cd-infra` run is queued.
@@ -458,7 +458,11 @@ On the SPF path, the record stays in the stack:
   - Immediately before merging PR 2, repeat 0.2's zone, delegation and authoritative checks. On
     the SPF path, if an apex TXT set has appeared, take the TXT snapshot and follow the
     marker-only fallback. On the marker-only path, run a snapshot match instead.
-- [ ] **B1: Toolkit (PR 1 merged).**
+  - **Result (2026-12-11):** clean on the SPF path. `FreezeAssets=false`, both stacks
+    `UPDATE_COMPLETE` with no change set `AVAILABLE`, no run in flight, and the last `cd-infra`
+    run green. The apex still had `A`, `AAAA`, `NS` and `SOA` only. The name servers matched, and
+    an authoritative query returned no TXT.
+- [x] **B1: Toolkit (PR 1 merged).**
   - Follow [Update the toolkit](../../../infra/bootstrap/README.md#update-the-toolkit), with
     `--parameter-overrides CertValidationToken1=<0.3 apex> CertValidationToken2=<0.3 www>`.
   - **Gate (agent, on `review_toolkit_change_set`):** the only rows are a `Modify` of
@@ -467,6 +471,14 @@ On the SPF path, the record stays in the stack:
     policy (adds **apex TXT access**, `ApexSpfRecord`), plus the two new parameters. Stop on any
     replacement or any other resource.
   - Execute, then wait for `UPDATE_COMPLETE`.
+  - **Result (2026-12-11):** the gate held.
+    - The live and proposed templates differed only by the two new parameters, the
+      `CertValidationTokens` rule, the role (adds `SiteAliases` and `CertificateValidation`, drops `DnsValidationAndAliases`) and the mail-domain policy (`+ApexSpfRecord`).
+    - The change set changed only the two token parameters; the other 28 were unchanged and
+      `FreezeAssets=false`.
+    - It had two `Modify` rows, both `Replacement=False`, with every detail `Never`.
+    - After execution: `UPDATE_COMPLETE`, the tokens deployed, and the deployed statement IDs
+      match.
 - [ ] **B2: The release = I4 case 2.** Run [the case 2 script](2026-12-02-publication-and-cicd.md#task-i4-reusable-release-build-and-cd-inframyml)
       exactly as written ("Merge change A" means merge PR 2), with these additions:
   - **Change-set inspection (operator, read-only), for A, A′ and R.** The pipeline summary has
@@ -583,6 +595,58 @@ On the SPF path, the record stays in the stack:
     "Superseded by `<C>`". The rest of the revert sub-case's expectations are unchanged.
   - **Record** every run ID the script asks for, plus F-01's chained claims
     (`workflow_ref` = `cd-infra.yml@refs/heads/main`).
+
+#### B2 evidence so far (2026-12-11, interim)
+
+| Step                      | Run                                                        | Result                                                                                                                                                                                                                                                               |
+| ------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A: merge #64 (`163c86b`)  | Infra CD #2 `48873120257`                                  | Plan as expected (see below). Execute approved without a freeze after B: "Superseded by `7eb6343…`", and the stack is unchanged (`LastUpdatedTime` still 2026-12-10).                                                                                                |
+| B: merge #65 (`7eb6343`)  | Backend CD #7 `48875434219`, Frontend CD #10 `48875434360` | Both **queued behind A's waiting `execute`** in `prod-write`. After A refused, backend promoted version 4 (previous 3), and frontend deployed.                                                                                                                       |
+| A′: dispatch at `7eb6343` | Infra CD #3 `48877156731`                                  | Without the freeze: "The asset freeze is not in effect". Frozen and re-run: `UPDATE_COMPLETE` and the SPF record created. The backend promoted version 5, whose `live` description ended in `; I4 case 2`. The frontend deployed and `complete` was green. Reopened. |
+| R: merge #66 (`824534f`)  | Infra CD #4 `48882215864`                                  | Frozen, then executed: `UPDATE_COMPLETE`. C merged about 40 s after `execute` finished. **Deviations** (below).                                                                                                                                                      |
+| C: merge #67 (`270b8b5`)  | Frontend CD #11 `48883393987`                              | Deployed C.                                                                                                                                                                                                                                                          |
+| R′: dispatch at `270b8b5` | Infra CD #5 `48884388943`                                  | `has-changes=false`. Execute, backend and frontend skipped, and `complete` green.                                                                                                                                                                                    |
+
+- **Change sets** were inspected for A, A′ and R with the property-values diff and summary, and
+  with the change set as the guard reads it. Run each check from the repo root.
+  - **A:** the SPF `Add` (`TXT`, `"v=spf1 -all"`, TTL `300`, `RetainExceptOnCreate`/`Retain`,
+    zone `match`), the two marker paths, and 9 dynamic re-evaluations:
+    - 4 alias records, from the distribution's `DomainName`;
+    - 2 permissions and 2 URLs, from the function's `Arn`;
+    - the distribution, from the live URL's `FunctionUrl`.
+      The guard was `clean`, both chain flags `true`, and the distribution properties identical.
+  - **A′:** the same, plus the function's `Code/S3Key` and `Metadata/aws:asset:path`. B's backend
+    comment explains both, which the gate allows.
+  - **R:** the two marker paths and the same 9 re-evaluations. No SPF row (`deployedBefore` is `true`).
+- **The property-values view omits no-op re-evaluations.** `describe-change-set` with `--include-property-values` returned 3 rows for A, while the plain call that the guard reads
+  returned 12. The 9 missing rows are exactly the dynamic re-evaluations whose values resolve
+  unchanged. The B2 inspection therefore also needs the plain call, every row with its details,
+  and a local replay of the guard and chain flags.
+- **Git Bash and `MSYS_NO_PATHCONV`.** With path conversion off, `$HOME` paths reach Node as
+  `/c/...` and resolve to `C:\c\...`. The inspection now converts the work folder with
+  `cygpath -m` first.
+- **A′ DNS check:** two authoritative name servers answered `"v=spf1 -all"`. The A′ contact email
+  had `SPF: PASS` (SES IP), `DKIM: 'PASS'` with domain `iwamototech.ca`, and `DMARC: 'PASS'`.
+- **Deviations in R:**
+  - **R's chained frontend was rejected at its approval gate,** and **R's chained backend was
+    approved**. It's the opposite of the script: the review dialog lists both waiting
+    deployments. The backend's freshness check passed correctly (C is frontend-only). It
+    promoted the reused version 4 (previous 5), which is the pre-marker configuration.
+  - So two checks weren't exercised here:
+    - **the chained frontend refusing with "Superseded by `<C>`"**, which moves to sub-case D;
+    - **"Pending: backend" and its recovery by a re-plan**, which is recorded as not exercised.
+      The owner accepted this on 2026-12-11, and the re-plan path did recover a pending
+      frontend in R′.
+  - **R's `complete` reported "Pending: frontend: the recorded frontend commit is not on main",
+    not "Pending: backend".**
+    - Cause: in a push-triggered run, `actions/checkout` fetches every branch, then force-moves
+      `refs/remotes/origin/main` to the run's own commit (`270b8b5...824534f (forced update)`).
+    - `deploy-state.mjs` compares records against `origin/main`. A run that a later commit has
+      overtaken therefore sees that commit as off `main`.
+    - It fails closed (a red run and a re-plan, which R′ did), but the reason is wrong. The
+      plan's expectation that "the frontend isn't pending" can't hold in a push run.
+    - **Follow-up:** `deploy-state.mjs` fetches `main` explicitly before comparing, with a test
+      for an overtaken push run.
 - [ ] **W: withdraw the apex TXT grant** ([step W](#step-w-withdraw-the-apex-txt-grant-every-path))
       once the rollout settles, on every path, including a rollout stopped after B1.
 
