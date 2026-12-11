@@ -207,9 +207,12 @@ RetainExceptOnCreate` and `UpdateReplacePolicy: Retain`. A rolled-back release t
 
 Three PRs, in this order:
 
-- **PR 0**, this worktree's branch: the plan and the roadmap. Docs only, so no pipeline runs.
+- **PR 0**, this worktree's branch: the plan and the roadmap. Docs only, so no pipeline runs. It
+  merges only with D0 folded in (Task 0.1's production-access evidence recorded and the root
+  README's "While SES is in the sandbox…" sentence updated), so ROADMAP and README never disagree.
 - **PR 1**, `feat/toolkit-mail-dns`: Task 1. It touches `infra/bootstrap/` only, so `cd-infra`
-  doesn't run.
+  doesn't run. It merges only after Task 0.2's result is recorded. On the marker-only path, drop
+  `ApexSpfRecord` and its test cases from PR 1 before it merges (rather than only before B1).
 - **PR 2**, `feat/apex-spf`: Tasks 2 and 3. **Merging it is I4 case 2's "merge change A".** Hold
   it until B1 is done and B2 says merge.
 
