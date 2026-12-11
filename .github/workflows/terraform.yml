@@ -1,8 +1,8 @@
 # Cloudflare Terraform (K5): plan on main with the read-only state role, then, behind the
 # cloudflare environment's approval, re-plan with the lock and apply only a plan whose digest equals
 # the reviewed one. Plans and plan JSON never leave the runner, and the step summary lists only
-# addresses and actions. While terraform/ holds the import block, the guard accepts exactly that
-# import (K6).
+# addresses and actions. K6 imported the site; a later import adds its block and, in both summaries,
+# `--import-only <address>` until the import is applied.
 name: Terraform
 
 on:
@@ -68,7 +68,6 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           TF_VAR_cloudflare_account_id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          TF_VAR_analytics_site_tag: ${{ secrets.CF_ANALYTICS_SITE_TAG }}
         run: terraform -chdir=terraform plan -lock=false -input=false -no-color -out=tfplan
       # Redirected, never echoed; the summary prints only addresses, actions and the digest.
       - name: Summarize and guard the plan
@@ -76,7 +75,7 @@ jobs:
         run: |
           set -euo pipefail
           terraform -chdir=terraform show -json tfplan > "$RUNNER_TEMP/plan.json"
-          flags=(--import-only cloudflare_web_analytics_site.portfolio)
+          flags=()
           if [ "$ALLOW_DESTROY" = true ]; then flags+=(--allow-destroy); fi
           node scripts/terraform-plan.mjs summarize "$RUNNER_TEMP/plan.json" "${flags[@]}"
           rm "$RUNNER_TEMP/plan.json"
@@ -123,14 +122,13 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           TF_VAR_cloudflare_account_id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          TF_VAR_analytics_site_tag: ${{ secrets.CF_ANALYTICS_SITE_TAG }}
         run: terraform -chdir=terraform plan -lock-timeout=60s -input=false -no-color -out=tfplan
       - name: Summarize, guard and compare the re-plan
         id: summary
         run: |
           set -euo pipefail
           terraform -chdir=terraform show -json tfplan > "$RUNNER_TEMP/plan.json"
-          flags=(--import-only cloudflare_web_analytics_site.portfolio)
+          flags=()
           if [ "$ALLOW_DESTROY" = true ]; then flags+=(--allow-destroy); fi
           node scripts/terraform-plan.mjs summarize "$RUNNER_TEMP/plan.json" "${flags[@]}"
           rm "$RUNNER_TEMP/plan.json"

@@ -591,20 +591,21 @@ credential-free `fmt`, `validate` and `tflint`.
    objects, unknown markers, import ID and move source, with sensitive values left out. Its guard
    fails the job on a resource type outside the allowed list, on any move, and on a write that
    involves a sensitive value, since the digest can't bind one. It also fails on any action other
-   than create, update, delete or replace, such as a `forget` that drops a resource from state. It also fails on a delete or
-   replacement unless the run was dispatched with
-   `gh workflow run terraform.yml --ref main -f allow-destroy=true`. While
-   `terraform/` holds an `import` block, the plan may only import that one resource. With
-   nothing to change, `apply` is skipped and no approval is asked for.
+   than create, update, delete or replace, such as a `forget` that drops a resource from state.
+   A delete or replacement fails too, unless the run was dispatched with
+   `gh workflow run terraform.yml --ref main -f allow-destroy=true`. To adopt an existing
+   object, add its `import` block and `--import-only <address>` to both summaries in one commit,
+   so the plan may only import it. Remove both once the import is applied. With nothing to
+   change, `apply` is skipped and no approval is asked for.
 2. **Approve** `cloudflare` after reading the plan summary. `apply` refuses if a later commit
    touched `terraform/` or its controls ("Superseded by …: re-plan from main"). It re-plans with
    the lock and `gh-tf-apply`, and applies only if the re-plan's digest equals the reviewed one.
    Otherwise it applies nothing: re-run the workflow to plan again. It checks for a later commit
    again just before applying.
 
-Both environments hold the secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`,
-`CF_ANALYTICS_SITE_TAG` and `PORTFOLIO_AWS_ACCOUNT`. The identifiers are secrets, not variables, so
-logs mask them where Terraform prints them, such as an import ID. No plan file or plan JSON leaves
+Both environments hold the secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and
+`PORTFOLIO_AWS_ACCOUNT`. The account ID is a secret, not a variable, so logs mask it where
+Terraform prints it, such as a resource ID. No plan file or plan JSON leaves
 the runner, and `TF_LOG` is never set.
 
 ### Toolkit changes and troubleshooting
