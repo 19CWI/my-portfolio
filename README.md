@@ -946,9 +946,11 @@ account can run `aws sns unsubscribe --subscription-arn <subscription-arn> --pro
 Direct unsubscribe changes the stack-managed subscription outside CloudFormation. To change the
 recipient, update the private `OwnerEmail` value in the toolkit and application release together,
 then confirm the replacement subscription using the signed procedure above. This also changes
-where the contact handler sends notifications. While SES is in the sandbox, verify the replacement
-owner as an SES recipient before changing the address. [SNS unsubscribe](https://docs.aws.amazon.com/cli/latest/reference/sns/unsubscribe.html)
-[SES sandbox requirements](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html)
+where the contact handler sends notifications. SES has production access (2026-12-11), so the
+replacement needn't be a verified SES recipient. What keeps notifications owner-only is the
+`ses:Recipients` condition on the sending role and its permissions boundary, which follows
+`OwnerEmail`. [SNS unsubscribe](https://docs.aws.amazon.com/cli/latest/reference/sns/unsubscribe.html)
+[SES production access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html)
 
 ### Security reviews
 

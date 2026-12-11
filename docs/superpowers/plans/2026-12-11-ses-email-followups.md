@@ -148,13 +148,15 @@ RetainExceptOnCreate` and `UpdateReplacePolicy: Retain`. A rolled-back release t
 
 ## Task 0 (operator read-only; agent records): facts
 
-- [ ] **0.1 Production access.**
+- [x] **0.1 Production access.**
       `aws sesv2 get-account --profile admin --region us-east-1 --query '{Production:ProductionAccessEnabled,Sending:SendingEnabled,Enforcement:EnforcementStatus,Quota:SendQuota,Suppression:SuppressionAttributes}'`.
       Expected: `Production: true`, `Sending: true` (account-level sending) and
       `Enforcement: HEALTHY`. Record the quota and the suppressed reasons (`BOUNCE` and
       `COMPLAINT` expected). Once this is recorded, D0 records production access right away,
       independent of the I4 drill.
-- [ ] **0.2 Apex TXT and senders (decides E5 before B1; the zone check repeats in B0 and B2).**
+  - **Result (2026-12-11):** `Production: true`, `Sending: true`, `Enforcement: HEALTHY`. Quota
+    50,000 per 24 hours at 14 per second. Suppressed reasons `BOUNCE` and `COMPLAINT`.
+- [x] **0.2 Apex TXT and senders (decides E5 before B1; the zone check repeats in B0 and B2).**
       **The gate is the absence of an apex `TXT` set.** Apex `MX`, `CAA` or other types can
       coexist with SPF and don't block it.
   - **Zone.**
@@ -191,9 +193,26 @@ RetainExceptOnCreate` and `UpdateReplacePolicy: Retain`. A rolled-back release t
 
     A later **snapshot match** saves the same query to `apex-txt-now.json` and compares the two
     files with `cmp`. Values aren't shared, only `match` or `differ`.
-- [ ] **0.3 Certificate validation names (Task 1, B1).** Identify the live certificate from the
+
+  - **Result (2026-12-11): the SPF path.**
+    - `HOSTED_ZONE_ID` is the only public `iwamototech.ca` zone.
+    - Apex types: `A`, `AAAA`, `NS` and `SOA`, with no `TXT` and no `MX`.
+    - The four Route 53 name servers match the public delegation.
+    - An authoritative query (`nslookup -type=TXT`, sent directly to `ns-394.awsdns-49.com`)
+      answers with the zone's SOA and no TXT: NOERROR, no data.
+    - SES identity: `true`, `SUCCESS`, `SUCCESS`, `USE_DEFAULT_VALUE`.
+    - Every record in the zone is accounted for: the site's A/AAAA records, the two ACM validation
+      CNAMEs, SES's three DKIM CNAMEs (matching `infra/cdk.json`), the MAIL FROM MX and TXT, and
+      `_dmarc`.
+    - The domain is SES's only identity.
+    - A delivered notification shows `mailed-by: mail.iwamototech.ca` and
+      `signed-by: iwamototech.ca`.
+    - The owner confirmed that nothing else sends as `@iwamototech.ca`.
+    - No snapshot was needed.
+- [x] **0.3 Certificate validation names (Task 1, B1).** Identify the live certificate from the
       stack, not by name:
-  - `res() { aws cloudformation describe-stack-resources --stack-name PortfolioStack --profile admin --region us-east-1 --query "StackResources[?ResourceType=='$1'].PhysicalResourceId" --output text; }`
+  - `res() { aws cloudformation list-stack-resources --stack-name PortfolioStack --profile admin --region us-east-1 --query "StackResourceSummaries[?ResourceType=='$1'].PhysicalResourceId" --output text; }`
+    (`list-stack-resources` paginates; `describe-stack-resources` stops at 100 resources.)
   - `cert_arn=$(res AWS::CertificateManager::Certificate)` and
     `distribution_id=$(res AWS::CloudFront::Distribution)`. Expected: exactly one value each.
   - Cross-check:
@@ -204,6 +223,13 @@ RetainExceptOnCreate` and `UpdateReplacePolicy: Retain`. A rolled-back release t
     `www.iwamototech.ca` → `_<32 hex>.www.iwamototech.ca.`, both `CNAME`.
   - Only the two tokens are recorded here. They are public DNS names, and the ARNs and IDs stay
     private.
+  - **Result (2026-12-11):**
+    - The stack has one certificate (`ISSUED`) and one distribution, and the distribution serves
+      that certificate.
+    - `CertValidationToken1` = `31cd495dbdb9dfe3219851973df7d8e3` (apex).
+    - `CertValidationToken2` = `0bbc42b2cad07dd7d5738766b9aa6c5a` (`www`).
+    - Both are `CNAME` with validation status `SUCCESS`, and both resolve on the zone's name
+      servers.
 
 ## Part A — Code changes
 
@@ -580,7 +606,7 @@ On the SPF path, the record stays in the stack:
 
 ## Part D — Records (E1)
 
-- [ ] **D0 (agent, as soon as 0.1 is recorded; in PR 0 if it hasn't merged yet).** This is
+- [x] **D0 (agent, as soon as 0.1 is recorded; in PR 0 if it hasn't merged yet).** This is
       independent of the I4 drill:
   - SES plan: tick D1, E1 (the owner identity is kept by decision) and E2, with pointers here.
   - README: the Alarms paragraph's "While SES is in the sandbox…" sentence changes to say
