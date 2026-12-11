@@ -140,7 +140,9 @@ RetainExceptOnCreate` and `UpdateReplacePolicy: Retain`. A rolled-back release t
    in Task 2: the template carries `RetainExceptOnCreate` on `MailApexSpf…` only.
 6. **The apex TXT grant allows any TXT value at the apex,** not just SPF. Route 53 conditions can
    scope a change by name, type and action, but not by record value. The toolkit review in B1
-   calls it apex TXT access, and the stack is its only writer.
+   calls it apex TXT access, and the stack is its only writer. It exists only for the release:
+   step W withdraws it on both paths once case 2 is complete, and B2 checks that the record's
+   hosted zone is the one Task 0.2 inspected.
 
 ---
 
@@ -265,12 +267,23 @@ overwrite the set. How to fall back depends on when the set is found:
   - the recheck before approving A′ is a snapshot match, not the absence gate;
   - after A′, a snapshot match reports `match` against the snapshot taken when the set was found
     (in 0.2, in B0, or in the late path's step 1), instead of the SPF check.
-- **D1 records E5 as deferred,** with the existing set's values. It updates #22's inventory to
-  "the existing apex TXT set; `v=spf1 -all` deferred to #22".
-- **W: withdraw the grant.** This runs after case 2's `complete` is green and `FreezeAssets=false`.
-  - A toolkit PR removes `ApexSpfRecord`, and its test denies `example.com TXT` again.
-  - Deploy it through the reviewed toolkit flow.
-  - Gate: exactly one `Modify` of the mail-domain managed policy.
+- **D1 records E5 as deferred,** with the fact that an apex TXT set exists and the snapshot
+  match results. The set's values stay in the private snapshot and never go into the repo. It
+  updates #22's inventory to "the existing apex TXT set; `v=spf1 -all` deferred to #22".
+
+### Step W: withdraw the apex TXT grant (both paths)
+
+The grant is needed only while the release can create the record or roll it back. W runs on
+**both** paths, after case 2's `complete` is green and `FreezeAssets=false`:
+
+- A toolkit PR removes `ApexSpfRecord`, and its test denies `example.com TXT` again.
+- Deploy it through the reviewed toolkit flow.
+- Gate: exactly one `Modify` of the mail-domain managed policy.
+- On the SPF path, the record stays in the stack. Later stack updates that leave it unchanged make
+  no Route 53 call for it. A future change to the record fails with an access denial and rolls
+  back. Restoring the grant for such a change is a reviewed toolkit PR. #22's move to Terraform
+  removes the record from the template, and `RetainExceptOnCreate` keeps the live record without
+  a Route 53 call.
 
 ### Task 1: Toolkit grants for the apex SPF record and exact certificate names (E5 grant, E6)
 
@@ -423,7 +436,7 @@ overwrite the set. How to fall back depends on when the set is found:
     const d = deployed.Resources, p = proposed.Resources;
     const id = (re) => Object.keys(p).find((k) => re.test(k));
     const spf = id(/^MailApexSpf/), headers = id(/^SiteHeadersPolicy/), fn = id(/^ContactFunction[0-9A-F]{8}$/), dist = id(/^SiteDistribution[0-9A-F]{8}$/);
-    if (spf) { const { Type, Name, ResourceRecords, TTL } = p[spf].Properties; console.log('spf', JSON.stringify({ Type, Name, ResourceRecords, TTL, DeletionPolicy: p[spf].DeletionPolicy, UpdateReplacePolicy: p[spf].UpdateReplacePolicy, deployedBefore: Boolean(d[spf]) })); } else console.log('spf none');
+    if (spf) { const { Type, Name, ResourceRecords, TTL } = p[spf].Properties; console.log('spf', JSON.stringify({ Type, Name, ResourceRecords, TTL, DeletionPolicy: p[spf].DeletionPolicy, UpdateReplacePolicy: p[spf].UpdateReplacePolicy, deployedBefore: Boolean(d[spf]), zone: p[spf].Properties.HostedZoneId === process.env.HOSTED_ZONE_ID ? 'match' : 'DIFFER' })); } else console.log('spf none');
     console.log('comment', JSON.stringify(p[headers].Properties.ResponseHeadersPolicyConfig.Comment));
     console.log('description', JSON.stringify(p[fn].Properties.Description));
     const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
@@ -431,6 +444,7 @@ overwrite the set. How to fall back depends on when the set is found:
     JS
     # Share these two outputs only: diff paths, rows and the checked values (no ARNs, no account ID).
     grep -E '^[-+~] ' "$WORK/$run-diff.txt"
+    # HOSTED_ZONE_ID is the zone Task 0.2 inspected; the summary prints only match or DIFFER.
     node "$WORK/summary.cjs" "$WORK/$run-change-set.json" "$WORK/$run-deployed.json" "$WORK/$run-proposed.json"
     ```
 
@@ -443,7 +457,7 @@ overwrite the set. How to fall back depends on when the set is found:
     - **Template diff:** every path is listed here or stop.
       - `+ /Resources/MailApexSpf…` (A and A′ on the SPF path). The `spf` summary line must show
         type `TXT`, name `iwamototech.ca.`, records `["\"v=spf1 -all\""]`, TTL `300`,
-        `RetainExceptOnCreate`, `Retain` and `deployedBefore: false`.
+        `RetainExceptOnCreate`, `Retain`, `deployedBefore: false` and `zone: match`.
       - `~ /Resources/SiteHeadersPolicy3220F567/Properties/ResponseHeadersPolicyConfig/Comment`.
       - `~ /Resources/ContactFunction…/Properties/Description`.
       - `CDKMetadata` paths.
@@ -501,6 +515,8 @@ overwrite the set. How to fall back depends on when the set is found:
     "Superseded by `<C>`". The rest of the revert sub-case's expectations are unchanged.
   - **Record** every run ID the script asks for, plus F-01's chained claims
     (`workflow_ref` = `cd-infra.yml@refs/heads/main`).
+- [ ] **W: withdraw the apex TXT grant** ([step W](#step-w-withdraw-the-apex-txt-grant-both-paths)),
+      on both paths, once case 2 is complete.
 
 ## Part C — Deferred to #24, after #22
 
@@ -625,3 +641,26 @@ accepted:
 - **Change-set reference:** take the `<name>/<uuid>` suffix from the plan job's
   `Prepared change set:` log line (`prepare-release.mjs`). The summary's first line must show
   `PortfolioStack`, `CREATE_COMPLETE` and `AVAILABLE` before review continues.
+
+## Fifth review response (2026-12-11): differential security review
+
+The [differential review](../../security-audits/PORTFOLIO_SES_EMAIL_FOLLOWUPS_DIFFERENTIAL_REVIEW_2026-12-11_AFA053A.md)
+of the implemented branch (`afa053a`) found two medium and two low findings. All four were
+fixed:
+
+- **SES-01 (merging the branch whole skips the staged rollout):** the worktree branch is never
+  merged as is. It is split into the three PR branches from `origin/main`: PR 0 docs only, PR 1
+  `infra/bootstrap/**` only, PR 2 the stack changes. Each PR's diff against `main` is checked
+  before it opens. The merge gates in Part A are unchanged.
+- **SES-02 (the apex TXT grant outlives the release):** step W now runs on both paths, so the
+  execution role holds apex TXT access only between B1 and case 2's completion. B2's `spf` summary
+  also compares the record's `HostedZoneId` with the zone Task 0.2 inspected, printing only
+  `match` or `DIFFER`. No release-guard change: once W has run, the role can't write the record
+  at all.
+- **SES-03 (token discovery before the certificate exists):** the toolkit README gives the
+  bootstrap administrator a discovery request (`request-certificate`, then `describe-certificate`,
+  then delete). ACM's validation records are specific to the domain and the account, so the
+  stack's own request later uses the same names. A new name uses the same steps, run by the
+  administrator because the execution role's `RequestCertificate` covers only the current names.
+- **SES-04 (TXT values in the repo):** D1 records only that a set exists and the snapshot match
+  results. The values stay in the private snapshot.
