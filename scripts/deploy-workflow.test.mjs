@@ -1325,7 +1325,6 @@ test('terraform runs on main pushes and dispatch, one run at a time, with read-o
   assert.doesNotMatch(source, /TF_LOG|upload-artifact|pull_request|inherit|continue-on-error/);
   assert.doesNotMatch(source, /vars\./, 'identifiers are secrets, so logs mask them');
   assert.deepEqual([...new Set(source.match(/secrets\.\w+/g))].toSorted(), [
-    'secrets.CF_ANALYTICS_SITE_TAG',
     'secrets.CLOUDFLARE_ACCOUNT_ID',
     'secrets.CLOUDFLARE_API_TOKEN',
     'secrets.PORTFOLIO_AWS_ACCOUNT',
@@ -1371,10 +1370,8 @@ test('terraform runs on main pushes and dispatch, one run at a time, with read-o
           step,
           /^ {10}TF_VAR_cloudflare_account_id: \$\{\{ secrets\.CLOUDFLARE_ACCOUNT_ID \}\}\r?$/m,
         );
-        assert.match(
-          step,
-          /^ {10}TF_VAR_analytics_site_tag: \$\{\{ secrets\.CF_ANALYTICS_SITE_TAG \}\}\r?$/m,
-        );
+        // K6 Step 6: the site tag only formed the import ID, so it left with the import block.
+        assert.doesNotMatch(step, /TF_VAR_analytics_site_tag/);
       }
     }
     const jobEnv = job.match(/^ {4}env:\r?\n((?: {6}.*\r?\n)+)/m)?.[1] ?? '';

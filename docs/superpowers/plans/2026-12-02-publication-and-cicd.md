@@ -3645,22 +3645,22 @@ the spec above in four ways:
 Precondition: G2 (public), B4 (subject template and the `cloudflare`/`cloudflare-plan`
 environments), F3 with `TerraformState=true`, and F4 proved.
 
-- [ ] **Step 1:** Create the Cloudflare API token (Account Settings Read, this account only, with
+- [x] **Step 1:** Create the Cloudflare API token (Account Settings Read, this account only, with
       an expiry). Then `gh secret set CLOUDFLARE_API_TOKEN -R 19CWI/my-portfolio --env cloudflare-plan`
       and the same with `--env cloudflare` (each prompts). Set `CLOUDFLARE_ACCOUNT_ID`,
       `CF_ANALYTICS_SITE_TAG` and `PORTFOLIO_AWS_ACCOUNT` the same way, as **secrets** in both
       environments (K5 deviation). Never paste values. Confirm that the toolkit has
       `TerraformState=true`: `gh-tf-plan` and `gh-tf-apply` exist and trust
       `environment:cloudflare-plan` and `environment:cloudflare` with `terraform.yml`.
-- [ ] **Step 2: Confirm the token scope against the real API (Decision 9).** In a local shell with
+- [x] **Step 2: Confirm the token scope against the real API (Decision 9).** In a local shell with
       the token in an environment variable (never echoed), read the site:
       `curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $CF_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/rum/site_info/$CF_SITE_TAG"`.
       Expected: `200`. On `403`, **stop**: the owner decides the token scope before anything else.
       Then unset the variables.
-- [ ] **Step 3 (agent reads back):** `gh api repos/19CWI/my-portfolio/environments/cloudflare --jq '.protection_rules[].type'`
+- [x] **Step 3 (agent reads back):** `gh api repos/19CWI/my-portfolio/environments/cloudflare --jq '.protection_rules[].type'`
       should list `required_reviewers` and `branch_policy`. `gh secret list -R 19CWI/my-portfolio --env cloudflare`
       should show the name only.
-- [ ] **Step 3a: Seed the empty state** (review, empty-state gate). With the admin profile, create
+- [x] **Step 3a: Seed the empty state** (review, empty-state gate). With the admin profile, create
       a zero-byte state object **only if none exists** (TFCD-04), then confirm its size:
       `aws s3api put-object --bucket <state bucket> --key cloudflare/terraform.tfstate --if-none-match "*" --profile admin`
       and
@@ -3671,12 +3671,12 @@ environments), F3 with `TerraformState=true`, and F4 proved.
       `TerraformStateBucketName`; mask the account ID in anything you paste. Step 4's read-only
       plan must then report exactly the one import. If it fails with `Unable to access object`,
       **stop**: the role, not the state, needs a decision.
-- [ ] **Step 4:** Merge K1–K5. `terraform.yml` runs on the push. Expected `plan`: `changes=1`,
+- [x] **Step 4:** Merge K1–K5. `terraform.yml` runs on the push. Expected `plan`: `changes=1`,
       the one import of `cloudflare_web_analytics_site.portfolio` with `actions ['no-op']`, and
       `guard=clean`. The import-only guard trips on any `update` or `create` (fix the config to
       match the site; an update would also fail for lack of write permission), so the job fails
       before `apply` can run.
-- [ ] **Step 5:** Type `APPROVE G5`, then approve `cloudflare`. Expected:
+- [x] **Step 5:** Type `APPROVE G5`, then approve `cloudflare`. Expected:
       `Apply complete! Resources: 1 imported, 0 added, 0 changed, 0 destroyed.` Then
       `aws s3api list-objects-v2 --bucket <state bucket> --prefix cloudflare/ --profile admin --query 'Contents[].Key'`
       shows the state key, and
@@ -3684,6 +3684,31 @@ environments), F3 with `TerraformState=true`, and F4 proved.
       returns 404. That checks for a **current** lock object. `list-object-versions` would also list
       historical lock versions and delete markers, which the versioned bucket keeps after a normal
       unlock (re-review, medium).
+      **Done (2026-12-10), Steps 1–5:**
+
+- **Steps 1–3.** The token is Account Settings Read for this account only, with an expiry. Both
+  environments hold all four secrets. On the first try only `cloudflare-plan` had them; the
+  Step 3 read-back caught the empty `cloudflare`, and the secrets were set again in both from
+  stdin. The scope check printed `200`. `cloudflare` lists `required_reviewers` and
+  `branch_policy`. `TerraformStateBucketName` exists. `gh-tf-plan` trusts exactly
+  `environment:cloudflare-plan`, and `gh-tf-apply` exactly `environment:cloudflare`, each with
+  `terraform.yml@refs/heads/main`.
+- **Step 3a.** The create-only seed succeeded: SSE-S3, the empty MD5 ETag `d41d8cd9…`, and
+  `ContentLength` `0`.
+- **Step 4, first run (48693234796, #57's merge `d55ddb8`).** The guard tripped as designed:
+  `Plan: 1 to import, 0 to add, 1 to change`, the change being `+ host = "iwamototech.ca"`.
+  Cloudflare's read returns no `host` for a gray-clouded site, so the imported value is `null`.
+  `auto_install = false` matched. `apply` never ran. #58 (`79ce34f`) added
+  `lifecycle { ignore_changes = [host] }` (exactly `host`, tested), so a host change is #22's
+  decision.
+- **Step 4, second run (48695579292, `79ce34f`).** `Plan: 1 to import, 0 to add, 0 to change, 0
+to destroy.` The summary had one `import` row, `changes=1 guard=clean`, digest
+  `2bf996cb…`. The masked log scan found no account ID; every identifier printed as `***`.
+- **Step 5.** `APPROVE G5`, then the `cloudflare` approval. Both freshness checks passed. The
+  re-plan's digest equalled the plan's, and the output was `Apply complete! Resources: 1
+imported, 0 added, 0 changed, 0 destroyed.` The state object is 1831 bytes, and the current
+  `.tflock` returns 404.
+
 - [ ] **Step 6 (agent), the post-import no-op** (re-review, medium). After a successful import, the
       import-only guard is correctly unsatisfiable: the resource is already in state, so the plan
       has no import row, and `--import-only` would trip on the missing import. So first a
@@ -3692,7 +3717,10 @@ environments), F3 with `TerraformState=true`, and F4 proved.
       Expected: `changes=0` (the imported resource is an ordinary no-op row, which
       `summarizePlan` excludes), `guard=clean`, and `apply` skipped. The beacon on `/about` is
       unchanged:
-      `curl -s https://iwamototech.ca/about | grep -c cloudflareinsights` prints 1.
+      `curl -s https://iwamototech.ca/about | grep -c cloudflareinsights` prints 1. The PR also
+      drops `analytics_site_tag`, its `TF_VAR_` lines and the `CF_ANALYTICS_SITE_TAG` secret,
+      which only formed the import ID (tflint rejects an unused variable). After the merge, delete
+      that secret from both environments.
 
 **Known failure modes:** `AccessDenied` on `.tflock` from `plan` means `-lock=false` is missing.
 `Error acquiring the state lock` on apply means another run holds it; concurrency should prevent

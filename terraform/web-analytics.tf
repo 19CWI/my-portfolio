@@ -12,9 +12,3 @@ resource "cloudflare_web_analytics_site" "portfolio" {
     ignore_changes = [host]
   }
 }
-
-# Adopt the existing site instead of creating a second one.
-import {
-  to = cloudflare_web_analytics_site.portfolio
-  id = "${var.cloudflare_account_id}/${var.analytics_site_tag}"
-}

@@ -76,12 +76,9 @@ describe('terraform/', () => {
     assert.equal(site.match(/ignore_changes/g).length, 1);
     assert.doesNotMatch(tf, /zone_tag/);
     assert.doesNotMatch(tf, /resource "(cloudflare_dns_record|cloudflare_zone|[\w]+_setting)"/);
-    const importBlock = block(tf, /^import \{/m);
-    assert.match(importBlock, /^\s*to\s*= cloudflare_web_analytics_site\.portfolio$/m);
-    assert.match(
-      importBlock,
-      /^\s*id\s*= "\$\{var\.cloudflare_account_id\}\/\$\{var\.analytics_site_tag\}"$/m,
-    );
+    // K6 Step 6: the site is in state, so the import block (and the site tag it needed) is gone.
+    assert.doesNotMatch(tf, /^import\s*\{/m);
+    assert.doesNotMatch(tf, /analytics_site_tag/);
   });
 
   it('commits no account identifier or token', () => {
@@ -89,7 +86,7 @@ describe('terraform/', () => {
     assert.doesNotMatch(tf, /(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])/i);
     assert.doesNotMatch(tf, /api_token/);
     const variables = read('terraform/variables.tf');
-    for (const name of ['cloudflare_account_id', 'analytics_site_tag']) {
+    for (const name of ['cloudflare_account_id']) {
       const variable = block(variables, new RegExp(`variable "${name}" \\{`));
       assert.match(variable, /^\s*type\s*= string$/m, name);
       assert.match(variable, /\^\[0-9a-f\]\{32\}\$/, name);
