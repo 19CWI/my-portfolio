@@ -268,6 +268,12 @@ const scopedResourceIds = [
 export const DKIM_TOKEN_PARAMETERS = ['DkimToken1', 'DkimToken2', 'DkimToken3'];
 const dkimTokenParameters = DKIM_TOKEN_PARAMETERS;
 const dkimToken = stringParameter('[a-z0-9]{32}|unused', 'unused');
+// The two ACM validation CNAME tokens (the label before the first dot, without the leading
+// underscore) of the site certificate's apex and www names. They pin the certificate validation
+// record names the execution role may change; 'unused' is the inert default.
+export const CERT_VALIDATION_TOKEN_PARAMETERS = ['CertValidationToken1', 'CertValidationToken2'];
+const certValidationTokenParameters = CERT_VALIDATION_TOKEN_PARAMETERS;
+const certValidationToken = stringParameter('[a-f0-9]{32}|unused', 'unused');
 const operator = stringParameter('arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+');
 const email = { ...stringParameter('[^@\\s*?]+@[^@\\s*?]+'), NoEcho: true };
 const filePublisherPrincipal = { AWS: { 'Fn::GetAtt': ['PrepareRole', 'Arn'] } };
@@ -313,6 +319,7 @@ export const toolkit = {
     HostedZoneId: stringParameter('[A-Z0-9]+', 'UNUSED'),
     DomainName: stringParameter('[a-z0-9][a-z0-9.-]+', 'unused.invalid'),
     ...Object.fromEntries(dkimTokenParameters.map((name) => [name, dkimToken])),
+    ...Object.fromEntries(certValidationTokenParameters.map((name) => [name, certValidationToken])),
     FreezeAssets: { Type: 'String', AllowedValues: ['true', 'false'], Default: 'false' },
     // GitHub deployment (F1): the repo's immutable OIDC sub_claim_prefix, read from
     // `gh api repos/<owner>/<repo>/actions/oidc/customization/sub`, never typed by hand.
@@ -357,6 +364,13 @@ export const toolkit = {
       Assertions: dkimTokenParameters.map((name) => ({
         Assert: { 'Fn::Not': [{ 'Fn::Equals': [ref(name), 'unused'] }] },
         AssertDescription: `${name} must be a DKIM token of the domain identity, as in cdk.json portfolio.domain.dkimTokens.`,
+      })),
+    },
+    CertValidationTokens: {
+      RuleCondition: { 'Fn::Not': [{ 'Fn::Equals': [ref('DomainName'), 'unused.invalid'] }] },
+      Assertions: certValidationTokenParameters.map((name) => ({
+        Assert: { 'Fn::Not': [{ 'Fn::Equals': [ref(name), 'unused'] }] },
+        AssertDescription: `${name} must be an ACM validation record token of the site certificate.`,
       })),
     },
     GitHubDeployInputs: {

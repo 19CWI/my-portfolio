@@ -313,7 +313,7 @@
       }
     },
     {
-      "Sid": "DnsValidationAndAliases",
+      "Sid": "SiteAliases",
       "Effect": "Allow",
       "Action": ["route53:ChangeResourceRecordSets"],
       "Resource": {
@@ -327,17 +327,34 @@
             },
             {
               "Fn::Sub": "www.${DomainName}"
-            },
-            {
-              "Fn::Sub": "_*.${DomainName}"
-            },
-            {
-              "Fn::Sub": "_*.www.${DomainName}"
             }
           ]
         },
         "ForAllValues:StringEquals": {
-          "route53:ChangeResourceRecordSetsRecordTypes": ["CNAME", "A", "AAAA"]
+          "route53:ChangeResourceRecordSetsRecordTypes": ["A", "AAAA"]
+        }
+      }
+    },
+    {
+      "Sid": "CertificateValidation",
+      "Effect": "Allow",
+      "Action": ["route53:ChangeResourceRecordSets"],
+      "Resource": {
+        "Fn::Sub": "arn:${AWS::Partition}:route53:::hostedzone/${HostedZoneId}"
+      },
+      "Condition": {
+        "ForAllValues:StringLike": {
+          "route53:ChangeResourceRecordSetsNormalizedRecordNames": [
+            {
+              "Fn::Sub": "_${CertValidationToken1}.${DomainName}"
+            },
+            {
+              "Fn::Sub": "_${CertValidationToken2}.www.${DomainName}"
+            }
+          ]
+        },
+        "ForAllValues:StringEquals": {
+          "route53:ChangeResourceRecordSetsRecordTypes": ["CNAME"]
         }
       }
     },

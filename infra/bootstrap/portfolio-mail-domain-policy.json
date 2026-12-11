@@ -66,6 +66,18 @@
       }
     },
     {
+      "Sid": "ApexSpfRecord",
+      "Effect": "Allow",
+      "Action": ["route53:ChangeResourceRecordSets"],
+      "Resource": { "Fn::Sub": "arn:${AWS::Partition}:route53:::hostedzone/${HostedZoneId}" },
+      "Condition": {
+        "ForAllValues:StringLike": {
+          "route53:ChangeResourceRecordSetsNormalizedRecordNames": [{ "Fn::Sub": "${DomainName}" }]
+        },
+        "ForAllValues:StringEquals": { "route53:ChangeResourceRecordSetsRecordTypes": ["TXT"] }
+      }
+    },
+    {
       "Sid": "FindHostedZonesForRecordImport",
       "Effect": "Allow",
       "Action": ["route53:ListHostedZones"],
