@@ -143,7 +143,7 @@ describe('PortfolioStack', () => {
     // scripts/deploy-state.mjs reads its LastUpdatedTimestamp by this ID, and the guard's
     // lambda-changed flag matches its `ContactFunction` prefix. Renaming it breaks both.
     const functions = template.findResources('AWS::Lambda::Function', {
-      Properties: { Description: 'Contact form handler (NestJS)' },
+      Properties: { Description: 'Contact form handler (NestJS); I4 case 2' },
     });
     expect(Object.keys(functions)).toEqual(['ContactFunction1CFEEAD3']);
   });
@@ -674,6 +674,7 @@ describe('site security headers', () => {
   it('sends the CSP in report-only mode with the managed security headers kept', () => {
     const policy = headersPolicy(synth(config.csp));
     expect(policy.Name).toBe('TestStack-site-headers');
+    expect(policy.Comment).toBe('Site security headers; CSP report-only; I4 case 2');
     expect(policy.CustomHeadersConfig.Items).toEqual([
       {
         Header: 'Content-Security-Policy-Report-Only',
@@ -1001,6 +1002,7 @@ describe('PortfolioStack with a custom domain', () => {
     ).toEqual(['MailIdentity4EC7C521']);
     const records = Object.keys(template.findResources('AWS::Route53::RecordSet'));
     expect(records.filter((id) => !id.startsWith('Alias')).toSorted()).toEqual([
+      'MailApexSpfE1FFFF12',
       'MailDkimRecord1523D1070',
       'MailDkimRecord26232ECD4',
       'MailDkimRecord31D29CABA',
@@ -1008,7 +1010,7 @@ describe('PortfolioStack with a custom domain', () => {
       'MailMailFromMxE9ADAB79',
       'MailMailFromSpf7A8C1C2A',
     ]);
-    expect(records).toHaveLength(4 + 6);
+    expect(records).toHaveLength(4 + 7);
     template.hasResourceProperties('AWS::Route53::RecordSet', {
       Name: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1._domainkey.example.com.',
       Type: 'CNAME',

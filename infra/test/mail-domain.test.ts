@@ -53,18 +53,26 @@ describe('MailDomain', () => {
       DeletionPolicy: 'Retain',
       UpdateReplacePolicy: 'Retain',
     });
-    for (const resource of Object.values(template.findResources('AWS::Route53::RecordSet'))) {
+    const records = template.findResources('AWS::Route53::RecordSet');
+    for (const [id, resource] of Object.entries(records)) {
+      if (id.startsWith('MailApexSpf')) continue;
       expect(resource).toMatchObject({ DeletionPolicy: 'Retain', UpdateReplacePolicy: 'Retain' });
     }
+    const apex = Object.entries(records).filter(([id]) => id.startsWith('MailApexSpf'));
+    expect(apex).toHaveLength(1);
+    expect(apex[0][1]).toMatchObject({
+      DeletionPolicy: 'RetainExceptOnCreate',
+      UpdateReplacePolicy: 'Retain',
+    });
   });
 
   it('declares every resource with literal properties only', () => {
-    // The import template (plan Part B, B3) copies these seven resources into the live template.
+    // The import template (plan Part B, B3) copies these eight resources into the live template.
     const resources = [
       ...Object.values(template.findResources('AWS::SES::EmailIdentity')),
       ...Object.values(template.findResources('AWS::Route53::RecordSet')),
     ];
-    expect(resources).toHaveLength(7);
+    expect(resources).toHaveLength(8);
     for (const resource of resources) {
       const properties = JSON.stringify(resource.Properties);
       expect(properties).not.toContain('"Ref"');
@@ -92,6 +100,13 @@ describe('MailDomain', () => {
     );
   });
 
+  it('publishes the no-sender SPF record at the apex', () => {
+    template.hasResourceProperties(
+      'AWS::Route53::RecordSet',
+      record('example.com.', 'TXT', ['"v=spf1 -all"']),
+    );
+  });
+
   it('publishes the live DMARC policy unchanged', () => {
     template.hasResourceProperties(
       'AWS::Route53::RecordSet',
@@ -99,8 +114,8 @@ describe('MailDomain', () => {
     );
   });
 
-  it('creates exactly six records', () => {
-    template.resourceCountIs('AWS::Route53::RecordSet', 6);
+  it('creates exactly seven records', () => {
+    template.resourceCountIs('AWS::Route53::RecordSet', 7);
   });
 
   it.each([
@@ -125,6 +140,6 @@ describe('MailDomain for a new identity', () => {
         ResourceRecords: [{ 'Fn::GetAtt': [identityId, `DkimDNSTokenValue${n}`] }],
       });
     }
-    template.resourceCountIs('AWS::Route53::RecordSet', 6);
+    template.resourceCountIs('AWS::Route53::RecordSet', 7);
   });
 });

@@ -994,7 +994,10 @@ with its three CNAMEs, the custom MAIL FROM domain `mail.<domain>` with its MX a
 record (`p=none`, no reporting), all with TTL 300. The production identity and its six records were
 created in the SES console and imported into the stack
 ([plan](docs/superpowers/plans/2026-12-02-ses-domain-identity.md)), so their values mirror the live ones and
-they keep `DeletionPolicy: Retain`. Importing the DKIM CNAMEs needs their names as literals, so
+they keep `DeletionPolicy: Retain`. The stack also creates a seventh record, the apex no-sender SPF
+record `v=spf1 -all`, which uses `DeletionPolicy: RetainExceptOnCreate` (with
+`UpdateReplacePolicy: Retain`) so a rolled-back release removes the record it just created instead of
+orphaning it. Importing the DKIM CNAMEs needs their names as literals, so
 `domain.dkimTokens` in `cdk.json` lists the identity's three Easy DKIM tokens (public DNS data); leave it
 out for a new identity, and the CNAMEs follow the identity's attributes. The toolkit's
 `DkimToken1`–`DkimToken3` parameters hold the same tokens and are the only DKIM names the stack may
