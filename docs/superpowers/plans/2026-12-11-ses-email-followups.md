@@ -230,15 +230,26 @@ overwrite the set. How to fall back depends on when the set is found:
 - **After B1, before PR 2 merges (B0's recheck).**
   - Rebuild PR 2 without Task 2's commit, and continue marker-only.
   - The unused grant is withdrawn in step W.
-- **After A merged, before A′ executes (B2's recheck).**
-  - Don't approve A′.
-  - Merge a commit that removes Task 2's record and its tests. It supersedes A′, and its own
-    `cd-infra` run carries on as A′ under the same script.
-  - Then do step W.
+- **After A merged, before A′ executes (B2's recheck, publication frozen).** A corrective merge
+  alone would stall. `cd-infra` doesn't cancel in-progress runs, so the replacement run queues
+  behind A′. A′'s freshness check runs only after an approval, and the replacement's plan can't
+  stage assets while publication is frozen. So, in this order:
+  1. **Capture the TXT set now:** run 0.2's zone query for its values and the authoritative
+     `dig`. 0.2's own snapshot was empty, so this capture is what step 6 compares against.
+  2. **Don't approve A′.** Cancel its run (`gh run cancel <A′ run ID>`), and wait until
+     `gh run view <A′ run ID>` reports `cancelled` with `execute` not run.
+  3. Delete A′'s unexecuted change set (admin, `aws cloudformation delete-change-set`), as the
+     SES rollout's B0 did, so no stale change set stays `AVAILABLE`.
+  4. **Reopen publication** (`FreezeAssets=false`, toolkit review flow), and wait for
+     `UPDATE_COMPLETE`.
+  5. **Merge the correction:** a commit that removes Task 2's record and its tests. Its
+     `cd-infra` run becomes A′ under the same script. Inspect it with the marker-only gate,
+     freeze, recheck, then approve.
+  6. After it executes, the apex TXT set equals the step 1 capture. Then do step W.
 - **On the marker-only path, B2's checks change:**
   - the effective changes are the headers-policy and function rows only;
-  - after A′, the existing apex TXT set's values equal those recorded in 0.2, instead of the SPF
-    `dig` check.
+  - after A′, the existing apex TXT set's values equal those recorded when it was found (in 0.2,
+    in B0, or in the late path's step 1), instead of the SPF check.
 - **D1 records E5 as deferred,** with the existing set's values. It updates #22's inventory to
   "the existing apex TXT set; `v=spf1 -all` deferred to #22".
 - **W: withdraw the grant.** This runs after case 2's `complete` is green and `FreezeAssets=false`.
@@ -369,19 +380,38 @@ overwrite the set. How to fall back depends on when the set is found:
     only the guard result and the `re-evaluated only` labels, so the operator collects the rest
     into a private folder. Use the execute profile, or `admin` if it lacks `GetTemplate`; both
     are read-only here.
-    `<ref>` is the plan job's `change-set-ref` output.
 
     ```sh
-    WORK="$HOME/portfolio-releases/ses-email" && mkdir -p "$WORK" && run=<A|A2|R>
+    read -r -p 'Run label (A, A2 or R): ' run
+    read -r -p "The plan job's change-set-ref (<name>/<uuid>): " ref
+    WORK="$HOME/portfolio-releases/ses-email" && mkdir -p "$WORK"
     export AWS_PROFILE=portfolio-execute AWS_REGION=us-east-1
-    change_set_arn="arn:aws:cloudformation:us-east-1:$(aws sts get-caller-identity --query Account --output text):changeSet/<ref>"
-    aws cloudformation describe-change-set --change-set-name "$change_set_arn" --include-property-values > "$WORK/$run-change-set.json"
-    aws cloudformation get-template --stack-name PortfolioStack --template-stage Original --query TemplateBody > "$WORK/$run-deployed.json"
-    aws cloudformation get-template --stack-name PortfolioStack --change-set-name "$change_set_arn" --template-stage Original --query TemplateBody > "$WORK/$run-proposed.json"
+    change_set_arn="arn:aws:cloudformation:us-east-1:$(aws sts get-caller-identity --query Account --output text):changeSet/$ref"
+    aws cloudformation describe-change-set --change-set-name "$change_set_arn" --include-property-values --output json > "$WORK/$run-change-set.json"
+    aws cloudformation get-template --stack-name PortfolioStack --template-stage Original --output json > "$WORK/$run-deployed-raw.json"
+    aws cloudformation get-template --stack-name PortfolioStack --change-set-name "$change_set_arn" --template-stage Original --output json > "$WORK/$run-proposed-raw.json"
     unset AWS_PROFILE
-    # Share these two outputs only (no ARNs, no account ID):
-    node -e "for (const {ResourceChange: r} of require(process.argv[1]).Changes) console.log(r.Action, r.ResourceType, r.LogicalResourceId, r.Replacement ?? '', (r.Details ?? []).map((d) => [d.Target?.Path ?? d.Target?.Name, d.Evaluation, d.ChangeSource, d.CausingEntity].join(' ')).join(' | '))" "$WORK/$run-change-set.json"
-    pnpm --filter @portfolio/infra exec tsx scripts/template-diff.ts "$WORK/$run-deployed.json" "$WORK/$run-proposed.json"
+    # Decode TemplateBody as verify-release-assets.mjs does: a JSON string or an object.
+    for stage in deployed proposed; do
+      node -e "const fs = require('fs'); const { TemplateBody: t } = JSON.parse(fs.readFileSync(process.argv[1], 'utf8')); fs.writeFileSync(process.argv[2], JSON.stringify(typeof t === 'string' ? JSON.parse(t) : t))" "$WORK/$run-$stage-raw.json" "$WORK/$run-$stage.json"
+    done
+    # The raw diff prints full values: it stays local.
+    pnpm --filter @portfolio/infra exec tsx scripts/template-diff.ts "$WORK/$run-deployed.json" "$WORK/$run-proposed.json" > "$WORK/$run-diff.txt"
+    cat > "$WORK/summary.cjs" <<'JS'
+    const fs = require('fs');
+    const [changeSet, deployed, proposed] = process.argv.slice(2).map((f) => JSON.parse(fs.readFileSync(f, 'utf8')));
+    for (const { ResourceChange: r } of changeSet.Changes) console.log('row', r.Action, r.ResourceType, r.LogicalResourceId, r.Replacement ?? '', (r.Details ?? []).map((d) => [d.Target?.Path ?? d.Target?.Name, d.Evaluation, d.ChangeSource, d.CausingEntity].join(' ')).join(' | '));
+    const d = deployed.Resources, p = proposed.Resources;
+    const id = (re) => Object.keys(p).find((k) => re.test(k));
+    const spf = id(/^MailApexSpf/), headers = id(/^SiteHeadersPolicy/), fn = id(/^ContactFunction[0-9A-F]{8}$/), dist = id(/^SiteDistribution[0-9A-F]{8}$/);
+    if (spf) { const { Type, Name, ResourceRecords, TTL } = p[spf].Properties; console.log('spf', JSON.stringify({ Type, Name, ResourceRecords, TTL, DeletionPolicy: p[spf].DeletionPolicy, UpdateReplacePolicy: p[spf].UpdateReplacePolicy, deployedBefore: Boolean(d[spf]) })); } else console.log('spf none');
+    console.log('comment', JSON.stringify(p[headers].Properties.ResponseHeadersPolicyConfig.Comment));
+    console.log('description', JSON.stringify(p[fn].Properties.Description));
+    console.log('distribution properties', JSON.stringify(d[dist].Properties) === JSON.stringify(p[dist].Properties) ? 'identical' : 'DIFFER');
+    JS
+    # Share these two outputs only: diff paths, rows and the checked values (no ARNs, no account ID).
+    grep -E '^[-+~] ' "$WORK/$run-diff.txt"
+    node "$WORK/summary.cjs" "$WORK/$run-change-set.json" "$WORK/$run-deployed.json" "$WORK/$run-proposed.json"
     ```
 
   - **Plan gate (agent), on those outputs, for A, A′ (the run that actually executes) and R.**
@@ -389,22 +419,29 @@ overwrite the set. How to fall back depends on when the set is found:
     `guard=clean`. If the guard trips, stop and diagnose. Never use `allow-guarded-changes` for
     this release.
     - **Template diff:** every path is listed here or stop.
-      - `+ /Resources/MailApexSpf…` (A and A′ on the SPF path). Its `after` must be type `TXT`,
-        name `iwamototech.ca.`, records `["\"v=spf1 -all\""]`, TTL `300`,
-        `DeletionPolicy: RetainExceptOnCreate` and `UpdateReplacePolicy: Retain`.
+      - `+ /Resources/MailApexSpf…` (A and A′ on the SPF path). The `spf` summary line must show
+        type `TXT`, name `iwamototech.ca.`, records `["\"v=spf1 -all\""]`, TTL `300`,
+        `RetainExceptOnCreate`, `Retain` and `deployedBefore: false`.
       - `~ /Resources/SiteHeadersPolicy3220F567/Properties/ResponseHeadersPolicyConfig/Comment`.
       - `~ /Resources/ContactFunction…/Properties/Description`.
       - `CDKMetadata` paths.
       - `~ /Resources/ContactFunction…/Properties/Code/…` **only if** `backend/` or
         `packages/shared/` changed between the deployed stack's commit and the run's commit. A′
         includes B's backend comment. Name the commit that explains it.
-      - **No path under the distribution:** its `DistributionConfig` must be identical in the two
-        templates, references included.
+      - **No path under the distribution:** the summary line
+        `distribution properties identical`, references included.
+      - The `comment` and `description` summary lines show the marker text in A and A′, and the
+        original text in R.
     - **Rows:**
       - `Add AWS::Route53::RecordSet MailApexSpf…` is checked by its action, its logical ID and
         the template properties above. `Add` rows carry no details.
       - The headers-policy and function `Modify` rows have `Static` details at the paths above.
-      - Every other row is `Modify` with `Replacement` `False` or `Conditional`, and all its
+        CloudFormation may add a `Dynamic` `DirectModification` detail with no causing entity
+        beside a static one, as the probe fixture shows. That's accepted on these two rows only.
+      - `Modify AWS::CDK::Metadata CDKMetadata`, with `Replacement` possibly `Conditional`, is
+        accepted when every diff path under it is `/Resources/CDKMetadata/…`, meaning only CDK
+        metadata changed. The SES rollout recorded such an independent row.
+      - Every other row is a `Modify` with `Replacement` `False` or `Conditional`, and all its
         details are `Dynamic`.
       - Each dynamic detail's `CausingEntity` is either an effective-change resource
         (`SiteHeadersPolicy…`, `ContactFunction…`) or a row that is itself tied to one in the
@@ -529,3 +566,22 @@ guard result and the labels, and `RequestCertificate` is fixed to apex and www.
   - Review Focus 3 says a new certificate name is a toolkit template change that widens
     `RequestCertificate` and adds an exact name while keeping the old ones.
 - **Execution:** staged review, per "Execution and review model".
+
+## Third review response (2026-12-11)
+
+The reviewer confirmed `describe-change-set --include-property-values` and
+`get-template --change-set-name`. The release verifier already uses the latter. All three points
+were accepted after checking them against the code:
+
+- **The late fallback could stall behind a frozen A′.** It's now ordered: capture the TXT set,
+  cancel the unapproved A′ and wait for `cancelled`, delete its change set, reopen publication,
+  then merge the correction and inspect the replacement run. The preservation check compares
+  against the capture made when the set was found.
+- **The inspection decodes and shares safely.**
+  - It pins `--output json` and decodes `TemplateBody` as a string or an object, as
+    `verify-release-assets.mjs` does.
+  - The raw `template-diff.ts` output, which prints full values, stays in the private folder.
+  - Only the diff paths and a summary of rows and checked values are shared.
+  - `run` and `ref` are prompted.
+- **The `CDKMetadata` row exception is restored,** limited to diffs under
+  `/Resources/CDKMetadata/`.
