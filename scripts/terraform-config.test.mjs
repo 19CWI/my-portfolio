@@ -70,6 +70,10 @@ describe('terraform/', () => {
     assert.match(site, /^\s*auto_install\s*= false$/m);
     assert.match(site, /^\s*account_id\s*= var\.cloudflare_account_id$/m);
     assert.match(site, /^\s*host\s*= "iwamototech\.ca"$/m);
+    // K6: the read API returns no host, so an import plans `null -> host` as an update. Ignoring
+    // exactly host keeps auto_install (and every other argument) under review.
+    assert.match(site, /^\s*lifecycle \{\r?\n\s*ignore_changes = \[host\]\r?\n\s*\}$/m);
+    assert.equal(site.match(/ignore_changes/g).length, 1);
     assert.doesNotMatch(tf, /zone_tag/);
     assert.doesNotMatch(tf, /resource "(cloudflare_dns_record|cloudflare_zone|[\w]+_setting)"/);
     const importBlock = block(tf, /^import \{/m);
