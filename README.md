@@ -578,6 +578,35 @@ under `infra/` (not `infra/bootstrap/`) and on a manual dispatch.
 `execute`, both deploys and `complete` share the `prod-write` queue, so only one production
 write runs at a time.
 
+### Cloudflare Terraform
+
+[`terraform`](.github/workflows/terraform.yml) manages the Cloudflare objects in
+[`terraform/`](terraform/). State is in the toolkit's state bucket. It runs on a push to `main`
+under `terraform/` or its controls, and on a manual dispatch. Pull requests get only CI's
+credential-free `fmt`, `validate` and `tflint`.
+
+1. **`plan`** (`cloudflare-plan`, no reviewer) plans with the read-only `gh-tf-plan` role and no
+   state lock. [`terraform-plan.mjs`](scripts/terraform-plan.mjs) writes the address and action of
+   each change to the run summary, never a value. It digests each change's prior and planned
+   objects, unknown markers, import ID and move source, with sensitive values left out. Its guard
+   fails the job on a resource type outside the allowed list, on any move, and on a write that
+   involves a sensitive value, since the digest can't bind one. It also fails on any action other
+   than create, update, delete or replace, such as a `forget` that drops a resource from state. It also fails on a delete or
+   replacement unless the run was dispatched with
+   `gh workflow run terraform.yml --ref main -f allow-destroy=true`. While
+   `terraform/` holds an `import` block, the plan may only import that one resource. With
+   nothing to change, `apply` is skipped and no approval is asked for.
+2. **Approve** `cloudflare` after reading the plan summary. `apply` refuses if a later commit
+   touched `terraform/` or its controls ("Superseded by …: re-plan from main"). It re-plans with
+   the lock and `gh-tf-apply`, and applies only if the re-plan's digest equals the reviewed one.
+   Otherwise it applies nothing: re-run the workflow to plan again. It checks for a later commit
+   again just before applying.
+
+Both environments hold the secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`,
+`CF_ANALYTICS_SITE_TAG` and `PORTFOLIO_AWS_ACCOUNT`. The identifiers are secrets, not variables, so
+logs mask them where Terraform prints them, such as an import ID. No plan file or plan JSON leaves
+the runner, and `TF_LOG` is never set.
+
 ### Toolkit changes and troubleshooting
 
 Changes to [infra/bootstrap/](infra/bootstrap/) take effect only after an IAM administrator

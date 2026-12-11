@@ -16,24 +16,34 @@ const IMPORT_ID = 'SENTINEL-account/SENTINEL-site-tag';
 
 // Shaped like `terraform show -json <planfile>` (developer.hashicorp.com/terraform/internals/json-format):
 // resource_changes[] carries address, mode, type and name, and `change` holds actions, before,
-// after, after_unknown, after_sensitive and, only while importing, importing: { id }.
-function row(address, actions, { after: afterValue, importing, sensitive } = {}) {
+// after, after_unknown, before_sensitive, after_sensitive and, only while importing,
+// importing: { id }. A moved resource also has previous_address beside address.
+function row(
+  address,
+  actions,
+  { after: afterValue, importing, sensitive, before, beforeSensitive, unknown, movedFrom } = {},
+) {
   const [resourceType, name] = address.split('.');
   const change = {
     actions,
-    before: actions.includes('create') && !actions.includes('delete') ? null : { host: VALUE },
+    before:
+      before ??
+      (actions.includes('create') && !actions.includes('delete') ? null : { host: VALUE }),
     after:
       afterValue ??
       (actions.length === 1 && actions[0] === 'delete'
         ? null
         : { account_id: 'acct', host: VALUE, auto_install: false, site_token: SECRET }),
-    after_unknown: {},
-    before_sensitive: {},
-    after_sensitive: sensitive ?? { site_token: true },
+    after_unknown: unknown ?? {},
+    before_sensitive: beforeSensitive ?? {},
+    // A pure delete has no after, so nothing in it is sensitive.
+    after_sensitive:
+      sensitive ?? (actions.length === 1 && actions[0] === 'delete' ? false : { site_token: true }),
   };
   if (importing) change.importing = { id: IMPORT_ID };
   return {
     address,
+    ...(movedFrom ? { previous_address: movedFrom } : {}),
     mode: actions[0] === 'read' ? 'data' : 'managed',
     type: resourceType,
     name,
@@ -120,9 +130,37 @@ describe('summarizePlan', () => {
         type: 'cloudflare_web_analytics_site',
         actions: ['no-op'],
         importing: true,
+        movedFrom: null,
+        // The fixture marks site_token; the guard passes it because an import is a no-op.
+        sensitive: true,
       },
     ]);
     assert.match(digest, /^[0-9a-f]{64}$/);
+  });
+
+  // TFCD-02: a moved resource is actionable even as a no-op, so the guard sees it.
+  it('keeps a move as an actionable row', () => {
+    const old = 'cloudflare_web_analytics_site.old';
+    const { changes } = summarizePlan(plan(row(SITE, ['no-op'], { movedFrom: old })));
+    assert.equal(changes.length, 1);
+    assert.equal(changes[0].movedFrom, old);
+  });
+
+  // TFCD-02: a delete's target is its before; an unknown after is only in after_unknown.
+  it('changes the digest when the prior object, an unknown marker or a move changes', () => {
+    const digest = (options, actions = ['update']) =>
+      summarizePlan(plan(row(SITE, actions, { after: { host: 'a.example' }, ...options }))).digest;
+    assert.notEqual(
+      summarizePlan(plan(row(SITE, ['delete'], { before: { id: 'one' } }))).digest,
+      summarizePlan(plan(row(SITE, ['delete'], { before: { id: 'two' } }))).digest,
+    );
+    assert.notEqual(digest({}), digest({ unknown: { host: true } }));
+    assert.notEqual(digest({}), digest({ movedFrom: 'cloudflare_web_analytics_site.old' }));
+    // A sensitive before value stays out of the digest, as an after value does.
+    assert.equal(
+      digest({ before: { token: SECRET }, beforeSensitive: { token: true } }),
+      digest({ before: { token: 'other' }, beforeSensitive: { token: true } }),
+    );
   });
 
   it('drops ordinary no-op and read rows', () => {
@@ -211,7 +249,7 @@ describe('guardPlan', () => {
 
   it('trips on a delete or replace unless destroy is allowed', () => {
     for (const actions of [['delete'], ['delete', 'create'], ['create', 'delete']]) {
-      const summary = summarizePlan(plan(row(SITE, actions)));
+      const summary = summarizePlan(plan(row(SITE, actions, { sensitive: {} })));
       assert.equal(guard(summary).tripped, true, actions.join());
       assert.equal(guard(summary, { allowDestroy: true }).tripped, false, actions.join());
     }
@@ -230,6 +268,65 @@ describe('guardPlan', () => {
     const dns = 'cloudflare_dns_record.www';
     const summary = summarizePlan(plan(row(dns, ['no-op'], { importing: true })));
     assert.equal(guard(summary, { importOnly: [dns] }).tripped, true);
+  });
+
+  // TFCD-02: moves aren't reviewed by address and action, so none passes, whatever the options.
+  it('trips on any move, with or without allowDestroy or import-only', () => {
+    const old = 'cloudflare_web_analytics_site.old';
+    for (const actions of [['no-op'], ['update']]) {
+      const summary = summarizePlan(plan(row(SITE, actions, { movedFrom: old, sensitive: {} })));
+      for (const options of [{}, { allowDestroy: true }, { importOnly: [SITE] }]) {
+        const result = guard(summary, options);
+        assert.equal(result.tripped, true, `${actions} ${JSON.stringify(options)}`);
+        assert.ok(result.reasons.some((reason) => reason.includes('moved from ' + old)));
+      }
+    }
+  });
+
+  // TFCD-02: the public digest can't bind a sensitive value, so a write that has one fails closed
+  // (#22 decides how to bind it). An import writes only state, so it passes.
+  it('trips on a write with a sensitive value, and passes the import', () => {
+    const cases = [
+      [row(SITE, ['update']), true],
+      [row(SITE, ['create']), true],
+      [row(SITE, ['update'], { sensitive: {} }), false],
+      [row(SITE, ['update'], { sensitive: { rules: [{}, { key: true }] } }), true],
+      [row(SITE, ['delete'], { beforeSensitive: { site_token: true } }), true],
+      [row(SITE, ['delete']), false],
+    ];
+    for (const [value, tripped] of cases) {
+      const result = guard(summarizePlan(plan(value)), { allowDestroy: true });
+      assert.equal(result.tripped, tripped, JSON.stringify(value.change.actions));
+      if (tripped) assert.ok(result.reasons.some((reason) => reason.includes('sensitive')));
+    }
+    assert.equal(guard(summarizePlan(importPlan()), { importOnly: [SITE] }).tripped, false);
+  });
+
+  // TFCD-05: only known action sequences pass. A forget detaches the site from state without a
+  // delete, so it trips with every option, as does any action Terraform adds later.
+  it('trips on a forget or an unknown action, whatever the options', () => {
+    for (const actions of [['forget'], ['create', 'forget'], ['delete', 'forget'], ['teleport']]) {
+      const summary = summarizePlan(plan(row(SITE, actions, { sensitive: {} })));
+      assert.equal(summary.changes.length, 1, actions.join());
+      for (const options of [{}, { allowDestroy: true }, { importOnly: [SITE] }]) {
+        const result = guard(summary, options);
+        assert.equal(result.tripped, true, `${actions} ${JSON.stringify(options)}`);
+        assert.ok(
+          result.reasons.some((reason) => reason.includes('not an allowed action')),
+          actions.join(),
+        );
+      }
+    }
+    for (const actions of [
+      ['create'],
+      ['update'],
+      ['delete'],
+      ['delete', 'create'],
+      ['create', 'delete'],
+    ]) {
+      const summary = summarizePlan(plan(row(SITE, actions, { sensitive: {} })));
+      assert.equal(guard(summary, { allowDestroy: true }).tripped, false, actions.join());
+    }
   });
 
   it('allows exactly the Web Analytics site for Part K', () => {

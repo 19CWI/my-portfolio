@@ -3408,7 +3408,7 @@ or Route 53 change.
   (Decision 9). The Web Analytics update endpoint needs Account Settings Write, an account-wide
   grant, so a write token is #22's decision. AWS access is through K3's two toolkit roles.
 - **Identifiers (Decision 8).** The Cloudflare account ID and the Web Analytics site tag are
-  environment variables `CLOUDFLARE_ACCOUNT_ID` and `CF_ANALYTICS_SITE_TAG` in both environments,
+  environment secrets `CLOUDFLARE_ACCOUNT_ID` and `CF_ANALYTICS_SITE_TAG` in both environments (secrets, not variables, since K5, so logs mask them),
   passed as `TF_VAR_cloudflare_account_id` and `TF_VAR_analytics_site_tag`. They're never
   committed. The state bucket name is passed with `-backend-config` from the existing
   `PORTFOLIO_AWS_ACCOUNT` repository secret (Decision 17).
@@ -3442,7 +3442,7 @@ or Route 53 change.
   `directory: "/terraform"`, weekly, with the same cooldown
 - Test: `scripts/terraform-config.test.mjs`
 
-- [ ] **Step 1: Write failing tests:**
+- [x] **Step 1: Write failing tests:**
   - `it('pins Terraform and the Cloudflare provider in one place')`: `.terraform-version` is exact
     `1.17.Z`. `required_version` is `~> 1.17.0`. The provider source is `cloudflare/cloudflare`
     with `~> 5.`. The lock file has a `cloudflare/cloudflare` entry whose `version` satisfies the
@@ -3454,14 +3454,14 @@ or Route 53 change.
   - `it('commits no account identifier or token')`: no 32-hex string and no `api_token` in
     `terraform/**/*.tf`.
   - If `dependabot.yml` exists: it has the `terraform` entry for `/terraform`.
-- [ ] **Step 2:** `pnpm test:tools` should fail on the new tests only.
-- [ ] **Step 3:** Write the files. Generate the lock file locally with the pinned CLI:
+- [x] **Step 2:** `pnpm test:tools` should fail on the new tests only.
+- [x] **Step 3:** Write the files. Generate the lock file locally with the pinned CLI:
       `terraform -chdir=terraform init -backend=false`, then
       `terraform -chdir=terraform providers lock -platform=linux_amd64 -platform=windows_amd64`.
-- [ ] **Step 4:** `terraform -chdir=terraform fmt -check -recursive`,
+- [x] **Step 4:** `terraform -chdir=terraform fmt -check -recursive`,
       `terraform -chdir=terraform validate` and `tflint --chdir=terraform` should be silent.
       `pnpm test:tools` should pass.
-- [ ] **Step 5:** Run the full gate, then commit
+- [x] **Step 5:** Run the full gate, then commit
       `feat(terraform): add the Cloudflare component with remote locked state`.
 
 ### Task K2 (with C1/C2): the credential-free `terraform` CI component
@@ -3505,7 +3505,7 @@ or Route 53 change.
     `s3:GetObject`/`s3:PutObject`/`s3:DeleteObject` on `cloudflare/terraform.tfstate.tflock`.
 - New conditional output `TerraformStateBucketName`.
 
-- [ ] **Step 1: Failing tests** in `infra/bootstrap/policy.test.mjs`:
+- [x] **Step 1: Failing tests** in `infra/bootstrap/policy.test.mjs`:
   - The two Terraform roles join F1's trust table, with `StringEquals` only.
   - `the Terraform plan role reads only the state object`: no `s3:PutObject` and nothing on
     `.tflock`.
@@ -3515,8 +3515,8 @@ or Route 53 change.
   - `Terraform resources exist only under TerraformStateEnabled`.
   - `TerraformState requires the GitHub subject prefix` (rule evaluation).
   - The F1 size assertion covers these resources.
-- [ ] **Steps 2–4:** Fail, implement with `allow`, `role`, `sub` and `federatedTrust`, pass.
-- [ ] **Step 5:** These land in the F1 commit. F3 adds `TerraformState=true` to its overrides
+- [x] **Steps 2–4:** Fail, implement with `allow`, `role`, `sub` and `federatedTrust`, pass.
+- [x] **Step 5:** These land in the F1 commit. F3 adds `TerraformState=true` to its overrides
       (**GATE G4**), and F3 Step 4 also pastes both Terraform roles' trust documents.
 
 ### Task K4 (agent): plan digest and guard
@@ -3556,11 +3556,11 @@ pnpm) and `scripts/terraform-plan.test.mjs`
     `--allow-destroy`, including an unlisted-type delete.
   - The digest is equal for reordered keys and differs when an `after` value changes.
   - A sensitive value never appears in the CLI's stdout or step summary (spy on both).
-- [ ] **Steps 2–4:** Fail, implement, pass. Commit `feat(terraform): summarize and guard plans without printing values`.
+- [x] **Steps 2–4:** Fail, implement, pass. Commit `feat(terraform): summarize and guard plans without printing values`.
 
 ### Task K5 (agent): `terraform.yml`
 
-- [ ] **Step 1: Failing tests** in `deploy-workflow.test.mjs`, joining G3's table-driven CD test:
+- [x] **Step 1: Failing tests** in `deploy-workflow.test.mjs`, joining G3's table-driven CD test:
   - Triggers: `push` on `[main]` with paths `terraform/**`, and `workflow_dispatch` with input
     `allow-destroy` (boolean, default false). No `pull_request*`.
   - `plan`: `environment: cloudflare-plan`, job-level `id-token: write`, role
@@ -3586,8 +3586,59 @@ pnpm) and `scripts/terraform-plan.test.mjs`
     `cancel-in-progress: false`, top-level `permissions: contents: read`, and every action
     SHA-pinned.
   - C2's `CI stays read-only` still forbids `secrets.` in `ci.yml`.
-- [ ] **Steps 2–4:** Fail, write the workflow, pass, then `actionlint`.
-- [ ] **Step 5:** Run the full gate and commit `feat(cd): plan and apply Cloudflare Terraform through reviewed environments`.
+- [x] **Steps 2–4:** Fail, write the workflow, pass, then `actionlint`.
+- [x] **Step 5:** Run the full gate and commit `feat(cd): plan and apply Cloudflare Terraform through reviewed environments`.
+
+**Done (2026-12-10).** K1–K4 landed in 3694c18, 49b21da and the F1 toolkit commit. K5 differs from
+the spec above in four ways:
+
+- **Identifiers are environment secrets, not variables** (Decision 8 amended). The import ID is
+  `<account_id>/<site_tag>`, and Terraform prints addresses and IDs in plan and error output.
+  Secrets make GitHub mask them in the public logs. Variables are printed as they are.
+  `PORTFOLIO_AWS_ACCOUNT` is also an environment secret in both environments, since the
+  repository has no repository-level secrets.
+- **`apply` refuses a superseded plan.** `cd-freshness.mjs --refuse <sha> terraform` runs first,
+  over `terraform/` and the workflow's controls (`terraform.yml`, `terraform-plan.mjs`,
+  `cd-freshness.mjs`). The digest check alone can't catch a re-run of an older run's `apply`
+  after a newer one applied: the old config re-plans to the same changes it showed before, so the
+  digests match and the newer change would be reverted.
+- **The push paths include those controls**, as for the other CD workflows, so a control fix
+  re-plans under the new control. `cd-freshness.test.mjs` checks that they match.
+- **Own tests, not a `CD_WORKFLOWS` row.** The table-driven test assumes a credential-free build
+  job and deploy jobs, and `terraform.yml` has neither. Its four tests cover the spec above.
+  `terraform apply` also gets `-no-color`.
+
+**Review (2026-12-10, `PORTFOLIO_TERRAFORM_CD_DIFFERENTIAL_REVIEW_2026-12-10_4A91A2B`):**
+
+- **TFCD-01 (medium), fixed.** `apply` checks freshness again just before `terraform apply`, so a
+  commit that lands during the re-plan refuses it. Some window always remains between the check
+  and the write. A commit landing in it starts its own run, which the `terraform` concurrency
+  group holds pending until this one ends. A still newer run can replace a pending one, so the
+  newest pending run is the one that plans next. It still needs its own plan review and
+  `cloudflare` approval before it applies.
+- **TFCD-02 (medium), fixed.** The digest also binds each row's `before` (redacted with
+  `before_sensitive`), `after_unknown` and `previous_address`. A moved resource is actionable
+  even as a no-op, and the guard trips on any move. A write (any action but `no-op`) whose
+  `before_sensitive` or `after_sensitive` marks a path trips with no override. A sensitive value
+  can't be bound by a digest printed to public logs, so #22 decides how to bind one (for example,
+  a keyed digest) before such a write is allowed. The import is a no-op, so it still passes.
+- **TFCD-03 (low), fixed.** `.nvmrc` is a Terraform control path and push path, and `apply`
+  sets up the pinned Node before its first freshness check.
+- **Empty-state gate, closed by seeding.** Terraform 1.17.3's S3 client treats only `NotFound`
+  (HEAD) or `NoSuchKey` (GET) as no state. Any other error, including the 403 that S3 can return
+  for a missing key when `s3:ListBucket` doesn't apply to the request, fails the plan. A
+  zero-byte object reads as no state. So K6 Step 3a seeds an empty state object, which keeps the
+  plan role read-only and its `s3:prefix` condition unchanged.
+
+**Follow-up review (2026-12-10, `PORTFOLIO_TERRAFORM_CD_FOLLOW_UP_2026-12-10_4E448AA`):**
+
+- **TFCD-04 (medium), fixed.** The seed upload is create-only (`--if-none-match "*"`), so it can't
+  replace existing state. A precondition failure means an object is already there: inspect it and
+  keep it.
+- **TFCD-05 (low), fixed.** The guard allows only the action sequences `no-op`, `create`,
+  `update`, `delete` and both replace orders. Anything else trips with no override, including
+  `forget` (which detaches a resource from state without a delete) and any action Terraform adds
+  later.
 
 ### Task K6 (operator, **GATE G5**): token, scope check and the import-only first apply
 
@@ -3596,9 +3647,11 @@ environments), F3 with `TerraformState=true`, and F4 proved.
 
 - [ ] **Step 1:** Create the Cloudflare API token (Account Settings Read, this account only, with
       an expiry). Then `gh secret set CLOUDFLARE_API_TOKEN -R 19CWI/my-portfolio --env cloudflare-plan`
-      and the same with `--env cloudflare` (each prompts). Set `CLOUDFLARE_ACCOUNT_ID` and
-      `CF_ANALYTICS_SITE_TAG` per environment with `gh variable set … --env <env>`. Never paste
-      values.
+      and the same with `--env cloudflare` (each prompts). Set `CLOUDFLARE_ACCOUNT_ID`,
+      `CF_ANALYTICS_SITE_TAG` and `PORTFOLIO_AWS_ACCOUNT` the same way, as **secrets** in both
+      environments (K5 deviation). Never paste values. Confirm that the toolkit has
+      `TerraformState=true`: `gh-tf-plan` and `gh-tf-apply` exist and trust
+      `environment:cloudflare-plan` and `environment:cloudflare` with `terraform.yml`.
 - [ ] **Step 2: Confirm the token scope against the real API (Decision 9).** In a local shell with
       the token in an environment variable (never echoed), read the site:
       `curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $CF_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/rum/site_info/$CF_SITE_TAG"`.
@@ -3607,6 +3660,17 @@ environments), F3 with `TerraformState=true`, and F4 proved.
 - [ ] **Step 3 (agent reads back):** `gh api repos/19CWI/my-portfolio/environments/cloudflare --jq '.protection_rules[].type'`
       should list `required_reviewers` and `branch_policy`. `gh secret list -R 19CWI/my-portfolio --env cloudflare`
       should show the name only.
+- [ ] **Step 3a: Seed the empty state** (review, empty-state gate). With the admin profile, create
+      a zero-byte state object **only if none exists** (TFCD-04), then confirm its size:
+      `aws s3api put-object --bucket <state bucket> --key cloudflare/terraform.tfstate --if-none-match "*" --profile admin`
+      and
+      `aws s3api head-object --bucket <state bucket> --key cloudflare/terraform.tfstate --profile admin --query ContentLength`
+      should print `0`. On `PreconditionFailed` (412), an object is already there: never
+      overwrite it. Run the `head-object` check. A `0` is an earlier seed, so reuse it. Anything
+      else is existing state: **stop** and keep it. The bucket name is the toolkit output
+      `TerraformStateBucketName`; mask the account ID in anything you paste. Step 4's read-only
+      plan must then report exactly the one import. If it fails with `Unable to access object`,
+      **stop**: the role, not the state, needs a decision.
 - [ ] **Step 4:** Merge K1–K5. `terraform.yml` runs on the push. Expected `plan`: `changes=1`,
       the one import of `cloudflare_web_analytics_site.portfolio` with `actions ['no-op']`, and
       `guard=clean`. The import-only guard trips on any `update` or `create` (fix the config to

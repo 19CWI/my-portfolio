@@ -227,6 +227,40 @@ describe('cd-freshness', () => {
     );
   });
 
+  // K5: an approved Terraform apply refuses once a later Terraform commit (or a fix to its controls)
+  // is on main, so a re-run never re-applies an older configuration over a newer one.
+  it('refuses a Terraform apply superseded by a later Terraform commit', (t) => {
+    // TFCD-03: both summaries run on the pinned Node.
+    assert.deepEqual(CONTROL_PATHS.terraform, [
+      '.github/workflows/terraform.yml',
+      'scripts/terraform-plan.mjs',
+      'scripts/cd-freshness.mjs',
+      '.nvmrc',
+    ]);
+    assert.deepEqual(COMPONENT_PATHS.terraform, ['terraform/', ...CONTROL_PATHS.terraform]);
+    assert.deepEqual(CHAINED_PATHS.terraform, COMPONENT_PATHS.terraform);
+    for (const component of ['frontend', 'backend', 'infra']) {
+      assert.ok(!COMPONENT_PATHS[component].includes('terraform/'), component);
+    }
+    for (const path of ['terraform/web-analytics.tf', ...CONTROL_PATHS.terraform]) {
+      const { base, commit, runner, root } = repos(t);
+      assert.equal(cli(runner, ['--refuse', base, 'terraform'], root).status, 0, path);
+      commit('infra/lib/b.ts');
+      commit('frontend/src/b.ts');
+      assert.equal(cli(runner, ['--refuse', base, 'terraform'], root).status, 0, path);
+      const sha = commit(path);
+      const refused = cli(runner, ['--refuse', base, 'terraform'], root);
+      assert.equal(refused.status, 1, path);
+      assert.match(
+        refused.stderr,
+        new RegExp(
+          `Superseded by \`${sha}\`: re-plan from main \\(\`gh workflow run terraform\\.yml --ref main\`\\)`,
+        ),
+        path,
+      );
+    }
+  });
+
   it('is superseded only by a later commit under the component’s paths', (t) => {
     const { base, commit, git } = repos(t);
     assert.equal(supersededBy({ sha: base, component: 'frontend', git }), null);
@@ -514,7 +548,7 @@ describe('cd-freshness', () => {
       ['abc', 'frontend'],
       [base, 'infra'],
       [base, 'terraform'],
-      ['--refuse', base, 'terraform'],
+      ['--refuse', base, 'cloudflare'],
       [base],
     ]) {
       assert.equal(cli(runner, args, root).status, 2, args.join(' '));
@@ -526,14 +560,18 @@ describe('cd-freshness', () => {
   // triggers, a workflow without one (or a missing file) has nothing to compare.
   it('the CD push paths match the freshness paths', (t) => {
     let compared = 0;
-    for (const component of ['frontend', 'backend']) {
-      const file = new URL(`../.github/workflows/cd-${component}.yml`, import.meta.url);
+    for (const [component, workflow] of [
+      ['frontend', 'cd-frontend.yml'],
+      ['backend', 'cd-backend.yml'],
+      ['terraform', 'terraform.yml'],
+    ]) {
+      const file = new URL(`../.github/workflows/${workflow}`, import.meta.url);
       if (!existsSync(file)) continue;
       const source = readFileSync(file, 'utf8');
       const push = /^ {2}push:\r?\n((?: {4}.*\r?\n)+)/m.exec(source)?.[1];
       if (!push) continue;
       const paths = /^ {4}paths:\r?\n((?: {6}- .*\r?\n)+)/m.exec(push)?.[1];
-      assert.ok(paths, `cd-${component}.yml: a push trigger needs paths`);
+      assert.ok(paths, `${workflow}: a push trigger needs paths`);
       const listed = [...paths.matchAll(/^ {6}- ['"]?([^'"\r\n]+)['"]?\r?$/gm)].map((match) =>
         match[1].replace(/\*\*$/, ''),
       );

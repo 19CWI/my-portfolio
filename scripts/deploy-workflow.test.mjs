@@ -505,8 +505,8 @@ test('pnpm check ends with the CSP coverage check over the check-only synth', ()
 });
 
 // Part G onward: each CD workflow builds without AWS, then deploys from main through an environment.
-// The rows join as their workflows land: cd-frontend (G3), cd-backend (H3); cd-infra and terraform
-// add their own rows (a plan job in prod-plan) when they exist.
+// The rows are cd-frontend (G3) and cd-backend (H3). cd-infra (I3) and terraform (K5) plan before
+// they apply, so they have their own tests below.
 const CD_WORKFLOWS = [
   { file: 'cd-frontend', component: 'frontend', called: true, preflight: true },
   { file: 'cd-backend', component: 'backend', called: true, preflight: false },
@@ -1292,4 +1292,214 @@ test('cd-infra is complete only when the execute ran when needed and nothing is 
     ],
     'complete order',
   );
+});
+
+// K5: terraform.yml has no build job and no deploy jobs, so it has its own tests rather than a
+// CD_WORKFLOWS row.
+const TERRAFORM_INIT =
+  /^ {8}run: terraform -chdir=terraform init -input=false -lockfile=readonly -backend-config="bucket=\$STATE_BUCKET"\r?$/m;
+const STATE_BUCKET =
+  /^ {6}STATE_BUCKET: portfolio-portfolio-tfstate-\$\{\{ secrets\.PORTFOLIO_AWS_ACCOUNT \}\}-us-east-1\r?$/m;
+const IMPORT_ONLY = '--import-only cloudflare_web_analytics_site.portfolio';
+/** A summary step's guard flag lines. */
+const summaryFlags = (step) => step.match(/^ {10}(?:flags=|if ).*$/gm);
+const SUMMARIZE =
+  'node scripts/terraform-plan.mjs summarize "$RUNNER_TEMP/plan.json" "${flags[@]}"';
+
+test('terraform runs on main pushes and dispatch, one run at a time, with read-only defaults', () => {
+  const source = workflow('terraform');
+  const triggers = source.match(/^on:\r?\n([\s\S]*?)^permissions:/m)[1];
+  assert.deepEqual(
+    [...triggers.matchAll(/^ {2}([\w-]+):/gm)].map((match) => match[1]),
+    ['push', 'workflow_dispatch'],
+  );
+  assert.match(triggers, /^ {4}branches: \[main\]\r?$/m);
+  assert.ok(booleanInput(triggers, 'allow-destroy'));
+  assert.match(source, /^permissions:\r?\n {2}contents: read\r?\n(?! )/m);
+  assert.match(
+    source,
+    /^concurrency:\r?\n {2}group: terraform\r?\n {2}cancel-in-progress: false\r?$/m,
+  );
+  assert.deepEqual(jobIds(source), ['plan', 'apply']);
+  // Plans and plan JSON stay on the runner; logs are public.
+  assert.doesNotMatch(source, /TF_LOG|upload-artifact|pull_request|inherit|continue-on-error/);
+  assert.doesNotMatch(source, /vars\./, 'identifiers are secrets, so logs mask them');
+  assert.deepEqual([...new Set(source.match(/secrets\.\w+/g))].toSorted(), [
+    'secrets.CF_ANALYTICS_SITE_TAG',
+    'secrets.CLOUDFLARE_ACCOUNT_ID',
+    'secrets.CLOUDFLARE_API_TOKEN',
+    'secrets.PORTFOLIO_AWS_ACCOUNT',
+  ]);
+  assert.equal(
+    source.match(/configure-aws-credentials@/g).length,
+    source.match(/^ {10}mask-aws-account-id: true\r?$/gm).length,
+  );
+  const checkouts = source.match(/uses: actions\/checkout@[^\n]*\n(?: {8}with:\n(?: {10}.*\n)+)?/g);
+  assert.equal(checkouts.length, 2);
+  for (const checkout of checkouts) assert.match(checkout, /^ {10}persist-credentials: false$/m);
+
+  for (const id of ['plan', 'apply']) {
+    const job = jobBlock(source, id);
+    const at = (what) => `${id}: ${what}`;
+    assert.match(
+      job,
+      /^ {4}permissions:\r?\n {6}id-token: write\r?\n {6}contents: read\r?$/m,
+      at('id-token'),
+    );
+    assert.match(job, STATE_BUCKET, at('state bucket'));
+    assert.match(job, TERRAFORM_INIT, at('init'));
+    assert.match(job, /^ {10}terraform_wrapper: false\r?$/m, at('no wrapper'));
+    assert.match(job, /^ {10}node-version-file: \.nvmrc\r?$/m, at('node'));
+    assert.doesNotMatch(job, /pnpm/, at('no pnpm install'));
+    // Inputs, outputs and secrets reach commands only through env.
+    for (const step of jobSteps(job)) {
+      if (step.includes('run:')) {
+        assert.doesNotMatch(step.slice(step.indexOf('run:')), /\$\{\{/, at(step.split('\n')[0]));
+      }
+      // The token reaches only the steps that call Cloudflare.
+      if (step.includes('CLOUDFLARE_API_TOKEN')) {
+        assert.match(step, /run: terraform -chdir=terraform (plan|apply) /, at('token step'));
+      }
+      if (/run: terraform -chdir=terraform (plan|apply) /.test(step)) {
+        assert.match(
+          step,
+          /^ {10}CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_API_TOKEN \}\}\r?$/m,
+        );
+      }
+      if (/run: terraform -chdir=terraform plan /.test(step)) {
+        assert.match(
+          step,
+          /^ {10}TF_VAR_cloudflare_account_id: \$\{\{ secrets\.CLOUDFLARE_ACCOUNT_ID \}\}\r?$/m,
+        );
+        assert.match(
+          step,
+          /^ {10}TF_VAR_analytics_site_tag: \$\{\{ secrets\.CF_ANALYTICS_SITE_TAG \}\}\r?$/m,
+        );
+      }
+    }
+    const jobEnv = job.match(/^ {4}env:\r?\n((?: {6}.*\r?\n)+)/m)?.[1] ?? '';
+    assert.doesNotMatch(jobEnv, /CLOUDFLARE|TF_VAR_/, at('no job-level token or identifiers'));
+    assert.match(job, /^ {6}ALLOW_DESTROY: \$\{\{ inputs\.allow-destroy \}\}\r?$/m, at('input'));
+  }
+});
+
+test('terraform plans read-only in cloudflare-plan and fails on a tripped guard', () => {
+  const plan = jobBlock(workflow('terraform'), 'plan');
+  assert.match(plan, /^ {4}environment: cloudflare-plan\r?$/m);
+  assert.match(plan, roleLine('gh-tf-plan'));
+  assert.match(plan, /^ {6}digest: \$\{\{ steps\.summary\.outputs\.digest \}\}\r?$/m);
+  assert.match(plan, /^ {6}changes: \$\{\{ steps\.summary\.outputs\.changes \}\}\r?$/m);
+  assert.match(
+    plan,
+    /run: terraform -chdir=terraform plan -lock=false -input=false -no-color -out=tfplan\r?$/m,
+  );
+  const summary = workflowStep(plan, 'Summarize and guard the plan');
+  assert.ok(summary, 'summary step');
+  assert.match(summary, /^ {8}id: summary\r?$/m);
+  inOrder(
+    summary,
+    [
+      'set -euo pipefail',
+      'terraform -chdir=terraform show -json tfplan > "$RUNNER_TEMP/plan.json"\n',
+      SUMMARIZE,
+      'rm "$RUNNER_TEMP/plan.json"',
+    ],
+    'plan summary',
+  );
+  // The guard's exit status fails the step: no `if:`, no continue-on-error, no tee.
+  assert.doesNotMatch(summary, /^ {8}if:|tee|cat /m);
+  inOrder(
+    plan,
+    [
+      '- id: version',
+      'setup-terraform@',
+      'setup-node@',
+      'configure-aws-credentials@',
+      '- name: Initialize',
+      '- name: Plan',
+      '- name: Summarize',
+    ],
+    'plan order',
+  );
+});
+
+test('terraform applies only the reviewed plan, re-planned with the lock in cloudflare', () => {
+  const apply = jobBlock(workflow('terraform'), 'apply');
+  assert.match(apply, /^ {4}needs: plan\r?$/m);
+  assert.match(apply, /^ {4}if: needs\.plan\.outputs\.changes != '0'\r?$/m);
+  assert.match(apply, /^ {4}environment: cloudflare\r?$/m);
+  assert.match(apply, roleLine('gh-tf-apply'));
+  assert.match(apply, /^ {6}PLANNED_DIGEST: \$\{\{ needs\.plan\.outputs\.digest \}\}\r?$/m);
+  assert.match(apply, /^ {10}fetch-depth: 0\r?$/m);
+  // TFCD-01: once after checkout, and again just before the state write.
+  for (const name of [
+    'Check that no newer commit supersedes this plan',
+    'Check again that no newer commit supersedes this plan',
+  ]) {
+    assert.match(
+      workflowStep(apply, name) ?? '',
+      /run: node scripts\/cd-freshness\.mjs --refuse "\$GITHUB_SHA" terraform\r?$/m,
+      name,
+    );
+  }
+  assert.match(
+    apply,
+    /run: terraform -chdir=terraform plan -lock-timeout=60s -input=false -no-color -out=tfplan\r?$/m,
+  );
+  const summary = workflowStep(apply, 'Summarize, guard and compare the re-plan');
+  assert.ok(summary, 're-plan summary step');
+  assert.match(summary, /^ {8}id: summary\r?$/m);
+  // The re-plan uses the plan job's flags.
+  assert.deepEqual(
+    summaryFlags(summary),
+    summaryFlags(
+      workflowStep(jobBlock(workflow('terraform'), 'plan'), 'Summarize and guard the plan'),
+    ),
+  );
+  const require = workflowStep(apply, 'Require the reviewed plan');
+  assert.match(require, /^ {10}DIGEST: \$\{\{ steps\.summary\.outputs\.digest \}\}\r?$/m);
+  assert.match(require, /\[ -z "\$PLANNED_DIGEST" \] \|\| \[ "\$DIGEST" != "\$PLANNED_DIGEST" \]/);
+  assert.match(require, /exit 1/);
+  const applyStep = workflowStep(apply, 'Apply');
+  assert.match(
+    applyStep,
+    /run: terraform -chdir=terraform apply -input=false -no-color tfplan\r?$/m,
+  );
+  assert.doesNotMatch(applyStep, /TF_VAR_|-auto-approve|-lock=false/);
+  inOrder(
+    apply,
+    [
+      'actions/checkout@',
+      // TFCD-03: the checks run on the pinned Node.
+      'setup-node@',
+      '- name: Check that no newer commit supersedes this plan',
+      'configure-aws-credentials@',
+      '- name: Initialize',
+      '- name: Re-plan with the lock',
+      '- name: Summarize, guard and compare the re-plan',
+      '- name: Require the reviewed plan',
+      '- name: Check again that no newer commit supersedes this plan',
+      '- name: Apply',
+    ],
+    'apply order',
+  );
+});
+
+// K6 Step 6 removes the import block and the flag together: after the import, the import-only
+// guard can't be satisfied.
+test('the guard expects the import exactly while terraform/ has an import block', () => {
+  const directory = new URL('../terraform/', import.meta.url);
+  const hasImport = readdirSync(directory)
+    .filter((name) => name.endsWith('.tf'))
+    .some((name) => /^import\s*\{/m.test(readFileSync(new URL(name, directory), 'utf8')));
+  const source = workflow('terraform');
+  const count = source.split(IMPORT_ONLY).length - 1;
+  assert.equal(count, hasImport ? 2 : 0, hasImport ? 'both summaries expect it' : 'none do');
+  assert.equal(source.match(/--allow-destroy/g).length, 2);
+  for (const line of source.match(/^ {10}if .*--allow-destroy.*$/gm)) {
+    assert.match(
+      line,
+      /^ {10}if \[ "\$ALLOW_DESTROY" = true \]; then flags\+=\(--allow-destroy\); fi\r?$/,
+    );
+  }
 });
