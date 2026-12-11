@@ -24,13 +24,15 @@ launch content and post-launch operations.
 4. ✅ **Media.** Headshot, résumé PDF and share card published from `assets/` through
    `assets/publish.json`. Released 2026-12-03 (79e9da6).
 5. 📋 **Manual screen-reader pass and in-browser contrast measurement.**
-6. ✅ **SES domain identity (DKIM/SPF/DMARC) in the stack; production access deferred.** The
+6. ✅ **SES domain identity (DKIM/SPF/DMARC) in the stack; production access granted.** The
    console-made domain identity was imported into `PortfolioStack` (DKIM tokens and verification
    unchanged), and its three DKIM CNAMEs, MAIL FROM MX and SPF TXT and DMARC TXT were recreated in the
    stack with identical values. Released 2026-12-03 (5bcaf6c); the sender was already the domain's
-   `noreply` address. [Plan](docs/superpowers/plans/2026-12-02-ses-domain-identity.md). Production
-   access waits for the Phase 3 visitor acknowledgement: owner-only notifications work from the
-   sandbox.
+   `noreply` address. [Plan](docs/superpowers/plans/2026-12-02-ses-domain-identity.md). SES
+   production access was granted (owner, 2026-12-11). It doesn't widen sending: the Lambda role and
+   the workload boundary still allow only the owner as a recipient. The production-access records,
+   the apex SPF record and the toolkit's DNS grant are in the
+   [SES and email follow-ups plan](docs/superpowers/plans/2026-12-11-ses-email-followups.md).
 
 ### P2 — Before making the repository public
 
@@ -113,8 +115,8 @@ launch content and post-launch operations.
     when proxied. To settle in its plan:
     - **DNS:** the free plan proxies only with Cloudflare as the nameserver, so Route 53 stops being
       authoritative. The records the stack owns today (site aliases, certificate validation, the
-      SES DKIM/MAIL FROM/DMARC records from #6) move to Terraform, and the stack's copies are
-      retired without deleting the live SES identity.
+      SES DKIM/MAIL FROM/DMARC records from #6, and the apex `v=spf1 -all` record) move to
+      Terraform, and the stack's copies are retired without deleting the live SES identity.
     - **Origin:** CloudFront stays the origin with its certificate and custom domain. Only Cloudflare
       should reach it (for example a secret origin header checked by AWS WAF), and TLS is Full (strict).
     - **Client IPs:** CloudFront would see Cloudflare's addresses, so the per-IP AWS WAF rate limit
@@ -143,6 +145,15 @@ launch content and post-launch operations.
     in `main`, so the owner approves the agent's PRs as a normal review, and keep the admin
     `pull_request` bypass for the owner's own PRs. Attribution also becomes accurate: the agent's
     commits and PRs stop appearing as the owner's.
+
+24. 📋 **DMARC reporting, then enforcement (blocked on #22).** Cloudflare's DMARC reporting
+    becomes available once Cloudflare is the zone's DNS (#22), which also moves `_dmarc` into
+    Terraform. Then add its `rua` to the record, and once 14 days of reports show only SES with
+    aligned DKIM, move from `p=none` to `quarantine`, and after 14 more days to `reject`. The SES
+    follow-ups that don't wait for #22 (an apex `v=spf1 -all` record, a narrower
+    certificate-validation DNS grant in the toolkit, the production-access records) are in the
+    [SES and email follow-ups plan](docs/superpowers/plans/2026-12-11-ses-email-followups.md),
+    whose release is `cd-infra`'s verification case 2 (I4).
 
 Phase 3 ideas below stay unranked until they're needed.
 
@@ -228,7 +239,9 @@ A finding closes after its live evidence is recorded (#3).
 ## Phase 2 — Production readiness 📋
 
 - ✅ Custom domain `iwamototech.ca` (Route 53 zone, DNS-validated certificate, alias records)
-- ✅ SES domain identity (DKIM/SPF/DMARC) in the stack (#6), released 2026-12-03; production access deferred
+- ✅ SES domain identity (DKIM/SPF/DMARC) in the stack (#6), released 2026-12-03; production access granted 2026-12-11
+- 📋 DMARC aggregate reporting and enforcement (`none` → `quarantine` → `reject`) through Cloudflare, after #22 (#24)
+- 📋 Apex `v=spf1 -all` record ([plan](docs/superpowers/plans/2026-12-11-ses-email-followups.md))
 - ✅ Per-IP and aggregate AWS WAF rate limits; public HTTP API retired
 - 📋 Bot protection upgrade if spam appears (Cloudflare Turnstile)
 - ✅ CloudFront standard logs → S3 with lifecycle; privacy-friendly analytics (Cloudflare Web Analytics) (#18), released 2026-12-04
@@ -250,7 +263,8 @@ A finding closes after its live evidence is recorded (#3).
 ## Phase 3 — Extras 💭
 
 - 💭 Visitor acknowledgement email, redesigned with recipient verification, fixed content and abuse
-  limits (replaces the removed auto-reply; needs SES production access)
+  limits (replaces the removed auto-reply). SES production access is in place; the IAM recipient
+  condition that keeps mail owner-only (M-01) changes only with its own reviewed design
 - 💭 Private messages viewer: CLI script (`pnpm messages:list`) or authenticated admin endpoint
 - 💭 More Lambda services as needed (visitor counter, résumé download counter, newsletter)
 - 💭 Separate `dev` stage/environment with its own distribution (the `validation` release target covers part of this)
