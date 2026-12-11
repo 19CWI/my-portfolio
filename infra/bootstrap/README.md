@@ -269,7 +269,10 @@ The current roles are under [GitHub deployment roles](#github-deployment-roles).
 - Record the prepared change-set ARN and verified artifact digest. Finish all preparation and
   have the toolkit administrator fetch the current toolkit template with `fetch_toolkit_template`
   and set `FreezeAssets=true` as the sole parameter override, using the compact file and the
-  [toolkit review steps](#update-the-toolkit). Wait for the toolkit update, then run
+  [toolkit review steps](#update-the-toolkit). For this parameter-only freeze,
+  `node infra/bootstrap/freeze-assets.mjs true` runs those steps: it reuses the live template,
+  stops unless the change set is `FreezeAssets` plus one in-place `Modify` of
+  `StagingBucketPolicy`, and executes only after you type `execute`. Wait for the toolkit update, then run
   `pnpm release:verify <release-directory> <commit> <run-id> <assembly-sha256> <change-set-arn>`
   in a read-only administrator session. [It](../../scripts/verify-release-assets.mjs) exits nonzero
   unless the bucket policy holds the unconditional deny for all principals on the resolved release
@@ -281,7 +284,7 @@ The current roles are under [GitHub deployment roles](#github-deployment-roles).
   or replacement explicitly. Apply only the reviewed ARN. Wait for the application stack and run
   the smoke checks before the toolkit administrator reopens publication. Fetch the currently
   deployed toolkit template, then repeat the toolkit review steps with `FreezeAssets=false` as
-  the sole parameter override.
+  the sole parameter override (`node infra/bootstrap/freeze-assets.mjs false`).
 - Handle `UPDATE_ROLLBACK_FAILED` with the separate AWS recovery operator. Review the failed
   rollback operation, repair the scoped permission if necessary, and continue the rollback.
   Restore the intended execution role after any use of a recovery execution role.
