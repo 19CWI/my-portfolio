@@ -164,6 +164,24 @@ certificate name needs its validation record read first. Then a reviewed toolkit
 widens `RequestCertificate` and adds an exact validation name and token, keeping the old ones,
 which are removed only after cutover.
 
+When no certificate exists yet, in a first custom-domain deployment or a recovery without the
+validation records, the bootstrap administrator reads the tokens from a discovery request. The
+administrator does this, not the execution role, because the role's `RequestCertificate` covers
+only the current names. A new certificate name uses the same steps:
+
+```sh
+arn=$(aws acm request-certificate --domain-name <domain> --subject-alternative-names www.<domain> \
+  --validation-method DNS --region us-east-1 --profile admin --query CertificateArn --output text)
+aws acm describe-certificate --certificate-arn "$arn" --region us-east-1 --profile admin \
+  --query 'Certificate.DomainValidationOptions[].[DomainName,ResourceRecord.Name]' --output text
+```
+
+ACM may take a few seconds to fill in the record names. ACM creates these records for the domain
+and the account
+([ACM DNS validation](https://docs.aws.amazon.com/acm/latest/userguide/dns-validation.html)), so the
+certificate the stack requests later uses the same names. Deploy the toolkit with those tokens,
+then delete the discovery certificate (`aws acm delete-certificate`).
+
 ## GitHub deployment roles
 
 With `GitHubSubjectPrefix` set, the toolkit creates one role per pipeline (the H-01 relaxation).
