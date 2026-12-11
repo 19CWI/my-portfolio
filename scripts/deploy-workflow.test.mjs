@@ -1431,10 +1431,17 @@ test('terraform applies only the reviewed plan, re-planned with the lock in clou
   assert.match(apply, roleLine('gh-tf-apply'));
   assert.match(apply, /^ {6}PLANNED_DIGEST: \$\{\{ needs\.plan\.outputs\.digest \}\}\r?$/m);
   assert.match(apply, /^ {10}fetch-depth: 0\r?$/m);
-  assert.match(
-    workflowStep(apply, 'Check that no newer commit supersedes this plan'),
-    /run: node scripts\/cd-freshness\.mjs --refuse "\$GITHUB_SHA" terraform\r?$/m,
-  );
+  // TFCD-01: once after checkout, and again just before the state write.
+  for (const name of [
+    'Check that no newer commit supersedes this plan',
+    'Check again that no newer commit supersedes this plan',
+  ]) {
+    assert.match(
+      workflowStep(apply, name) ?? '',
+      /run: node scripts\/cd-freshness\.mjs --refuse "\$GITHUB_SHA" terraform\r?$/m,
+      name,
+    );
+  }
   assert.match(
     apply,
     /run: terraform -chdir=terraform plan -lock-timeout=60s -input=false -no-color -out=tfplan\r?$/m,
@@ -1462,12 +1469,16 @@ test('terraform applies only the reviewed plan, re-planned with the lock in clou
   inOrder(
     apply,
     [
+      'actions/checkout@',
+      // TFCD-03: the checks run on the pinned Node.
+      'setup-node@',
       '- name: Check that no newer commit supersedes this plan',
       'configure-aws-credentials@',
       '- name: Initialize',
       '- name: Re-plan with the lock',
       '- name: Summarize, guard and compare the re-plan',
       '- name: Require the reviewed plan',
+      '- name: Check again that no newer commit supersedes this plan',
       '- name: Apply',
     ],
     'apply order',

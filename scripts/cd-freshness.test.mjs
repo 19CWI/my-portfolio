@@ -230,10 +230,12 @@ describe('cd-freshness', () => {
   // K5: an approved Terraform apply refuses once a later Terraform commit (or a fix to its controls)
   // is on main, so a re-run never re-applies an older configuration over a newer one.
   it('refuses a Terraform apply superseded by a later Terraform commit', (t) => {
+    // TFCD-03: both summaries run on the pinned Node.
     assert.deepEqual(CONTROL_PATHS.terraform, [
       '.github/workflows/terraform.yml',
       'scripts/terraform-plan.mjs',
       'scripts/cd-freshness.mjs',
+      '.nvmrc',
     ]);
     assert.deepEqual(COMPONENT_PATHS.terraform, ['terraform/', ...CONTROL_PATHS.terraform]);
     assert.deepEqual(CHAINED_PATHS.terraform, COMPONENT_PATHS.terraform);

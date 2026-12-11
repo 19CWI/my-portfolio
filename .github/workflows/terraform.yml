@@ -14,6 +14,7 @@ on:
       - '.github/workflows/terraform.yml'
       - 'scripts/terraform-plan.mjs'
       - 'scripts/cd-freshness.mjs'
+      - '.nvmrc'
   workflow_dispatch:
     inputs:
       allow-destroy:
@@ -98,6 +99,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # The freshness checks run on the pinned Node (TFCD-03).
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
       # After approval: a later Terraform commit makes this reviewed plan stale.
       - name: Check that no newer commit supersedes this plan
         run: node scripts/cd-freshness.mjs --refuse "$GITHUB_SHA" terraform
@@ -107,9 +112,6 @@ jobs:
         with:
           terraform_version: ${{ steps.version.outputs.version }}
           terraform_wrapper: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .nvmrc
       - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: arn:aws:iam::${{ secrets.PORTFOLIO_AWS_ACCOUNT }}:role/portfolio-portfolio-gh-tf-apply
@@ -140,6 +142,9 @@ jobs:
             echo "::error::The re-plan differs from the reviewed plan; nothing was applied. Re-run the workflow to plan again."
             exit 1
           fi
+      # TFCD-01: a commit can land during the re-plan, so check again just before the state write.
+      - name: Check again that no newer commit supersedes this plan
+        run: node scripts/cd-freshness.mjs --refuse "$GITHUB_SHA" terraform
       - name: Apply
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

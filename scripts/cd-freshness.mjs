@@ -71,11 +71,13 @@ export const CONTROL_PATHS = {
     'scripts/build-digest.mjs',
     'scripts/cd-freshness.mjs',
   ],
-  // K5: the Terraform workflow's controls. Independent of the CDK stack and its builds.
+  // K5: the Terraform workflow's controls, with the Node pin both summaries run on (TFCD-03).
+  // Independent of the CDK stack and its builds.
   terraform: [
     '.github/workflows/terraform.yml',
     'scripts/terraform-plan.mjs',
     'scripts/cd-freshness.mjs',
+    '.nvmrc',
   ],
 };
 

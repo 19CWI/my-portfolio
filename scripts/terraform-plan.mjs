@@ -27,6 +27,14 @@ function redact(value, sensitive) {
   return value;
 }
 
+/** Whether a `*_sensitive` marker marks any path. */
+function marksSensitive(sensitive) {
+  if (sensitive === true) return true;
+  if (Array.isArray(sensitive)) return sensitive.some(marksSensitive);
+  if (isPlainObject(sensitive)) return Object.values(sensitive).some(marksSensitive);
+  return false;
+}
+
 /** JSON with object keys sorted at every depth, so key order never changes the digest. */
 function canonical(value) {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
@@ -45,43 +53,55 @@ function canonical(value) {
 
 /**
  * The plan's actionable rows and their digest. A row is actionable unless it's an ordinary no-op
- * or a data-source read; a no-op that imports counts.
+ * or a data-source read; a no-op that imports or moves counts. The digest binds each row's
+ * address, actions, import ID, move source, prior and planned objects and unknown markers
+ * (TFCD-02), with sensitive values replaced, so it never depends on a secret.
  */
 export function summarizePlan(plan) {
   const rows = (plan.resource_changes ?? [])
-    .filter(({ change }) => {
+    .filter(({ change, previous_address: movedFrom }) => {
       const { actions } = change;
       if (actions.length === 1 && actions[0] === 'read') return false;
-      return !isNoOp(actions) || Boolean(change.importing);
+      return !isNoOp(actions) || Boolean(change.importing) || Boolean(movedFrom);
     })
     .toSorted((a, b) => (a.address < b.address ? -1 : a.address > b.address ? 1 : 0));
 
-  const digested = rows.map(({ address, change }) => ({
+  const digested = rows.map(({ address, change, previous_address: movedFrom }) => ({
     address,
     actions: change.actions,
     importing: change.importing?.id ?? null,
+    movedFrom: movedFrom ?? null,
+    before: redact(change.before ?? null, change.before_sensitive),
     after: redact(change.after ?? null, change.after_sensitive),
+    afterUnknown: change.after_unknown ?? null,
   }));
   return {
-    changes: rows.map(({ address, type, change }) => ({
+    changes: rows.map(({ address, type, change, previous_address: movedFrom }) => ({
       address,
       type,
       actions: [...change.actions],
       importing: Boolean(change.importing),
+      movedFrom: movedFrom ?? null,
+      sensitive: marksSensitive(change.before_sensitive) || marksSensitive(change.after_sensitive),
     })),
     digest: createHash('sha256').update(canonical(digested)).digest('hex'),
   };
 }
 
 /**
- * Independent checks: an unlisted type always trips; a delete (or replace) trips unless
- * allowDestroy; with importOnly, every row must be a no-op import and the imported addresses must
+ * Independent checks: an unlisted type always trips; a move always trips; a write (anything but a
+ * no-op) with a sensitive value always trips, since the digest can't bind it; a delete (or
+ * replace) trips unless allowDestroy; with importOnly, every row must be a no-op import and the imported addresses must
  * equal the list. Reasons name addresses, types and actions, never values.
  */
 export function guardPlan(summary, { allowedTypes, allowDestroy = false, importOnly } = {}) {
   const reasons = [];
-  for (const { address, type, actions } of summary.changes) {
+  for (const { address, type, actions, movedFrom, sensitive } of summary.changes) {
     if (!allowedTypes.includes(type)) reasons.push(`${address}: type ${type} is not allowed`);
+    if (movedFrom) reasons.push(`${address}: moved from ${movedFrom}; moves aren't allowed`);
+    if (sensitive && !isNoOp(actions)) {
+      reasons.push(`${address}: ${actions.join(', ')} has a sensitive value the digest can't bind`);
+    }
     if (actions.includes('delete') && !allowDestroy) {
       reasons.push(`${address}: ${actions.join(', ')} destroys without --allow-destroy`);
     }
