@@ -33,7 +33,13 @@ const ORIGIN = 'https://static.cloudflareinsights.com';
 function stubGit({ history = HISTORY } = {}) {
   const index = (ref) =>
     ref === 'origin/main' ? history.length - 1 : history.findIndex((c) => c.sha === ref);
-  return (args) => {
+  const calls = [];
+  const git = (args) => {
+    calls.push(args);
+    if (args[0] === 'fetch') {
+      assert.deepEqual(args, ['fetch', '--no-tags', 'origin', 'main']);
+      return '';
+    }
     if (args[0] === 'merge-base' && args[1] === '--is-ancestor') {
       const [a, b] = [index(args[2]), index(args[3])];
       if (a < 0 || b < 0) throw Object.assign(new Error('unknown commit'), { status: 128 });
@@ -57,6 +63,7 @@ function stubGit({ history = HISTORY } = {}) {
     }
     throw new Error('unexpected git ' + args.join(' '));
   };
+  return Object.assign(git, { calls });
 }
 
 const goodRecord = (overrides = {}) => ({
@@ -165,11 +172,35 @@ const dist = (t, files) => {
 const page = (attributes = '', canonical = 'https://iwamototech.ca/about') =>
   `<html><head><link rel="canonical" href="${canonical}"><script ${attributes}src="${ORIGIN}/beacon.min.js"></script></head></html>`;
 
-const brokenGit = () => {
+// The fetch succeeds; every history query fails.
+const brokenGit = (args) => {
+  if (args[0] === 'fetch') return '';
   throw Object.assign(new Error('fatal'), { status: 128 });
 };
 
 describe('pendingDeploys', () => {
+  it('refreshes origin/main once, before the first history comparison', async () => {
+    const git = stubGit();
+    await state({ git });
+    const fetches = git.calls.filter((args) => args[0] === 'fetch');
+    assert.equal(fetches.length, 1);
+    assert.deepEqual(fetches[0], ['fetch', '--no-tags', 'origin', 'main']);
+    assert.equal(git.calls[0][0], 'fetch');
+    assert.ok(git.calls.some((args) => args[0] === 'merge-base'));
+  });
+
+  it('fails closed when origin/main cannot be refreshed', async () => {
+    const git = (args) => {
+      if (args[0] === 'fetch') throw Object.assign(new Error('network'), { status: 128 });
+      return stubGit()(args);
+    };
+    const result = await state({ git });
+    assert.equal(result.frontend, true);
+    assert.equal(result.backend, true);
+    assert.deepEqual(result.reasons.frontend, ['could not determine the main branch']);
+    assert.deepEqual(result.reasons.backend, ['could not determine the main branch']);
+  });
+
   it('reports nothing pending when both match the run', async () => {
     const result = await state();
     assert.deepEqual(result, {
@@ -533,6 +564,17 @@ const gitIn = (cwd, ...args) =>
     { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
   ).trim();
 
+/** Gives `root` a bare "remote" holding its main, and refreshes origin/main from it. */
+function pushToRemote(t, root) {
+  const remote = mkdtempSync(join(tmpdir(), 'deploy-state-remote-'));
+  t.after(() => rmSync(remote, { recursive: true, force: true }));
+  gitIn(remote, 'init', '-q', '--bare', '-b', 'main');
+  gitIn(root, 'remote', 'add', 'origin', remote);
+  gitIn(root, 'push', '-q', 'origin', 'main');
+  gitIn(root, 'fetch', '-q', '--no-tags', 'origin', 'main');
+  return remote;
+}
+
 describe('backend history through a merge (real git, DS-02)', () => {
   it('counts a merge that brings an older topic tree into backend/', async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'deploy-state-git-'));
@@ -561,7 +603,7 @@ describe('backend history through a merge (real git, DS-02)', () => {
     gitIn(root, 'merge', '-q', '--no-commit', '--no-ff', 'topic');
     gitIn(root, 'checkout', 'topic', '--', 'backend/src/handler.ts');
     const merge = commit('merge topic, keeping its backend');
-    gitIn(root, 'update-ref', 'refs/remotes/origin/main', merge);
+    pushToRemote(t, root);
 
     // Default history simplification drops it: the merge matches its topic parent for backend/,
     // and the topic has no backend commit in the range.
@@ -593,6 +635,41 @@ describe('backend history through a merge (real git, DS-02)', () => {
     assert.deepEqual(result.reasons.backend, [
       'backend sources changed since the live version was deployed',
     ]);
+  });
+});
+
+describe('origin/main after checkout (real git)', () => {
+  // actions/checkout force-moves refs/remotes/origin/main to the run's own commit, so a commit
+  // that landed on main afterwards looked "not on main" until deploy-state refreshed it.
+  it('sees a commit that reached main after the run started', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'deploy-state-git-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    gitIn(root, 'init', '-q', '-b', 'main');
+    const commit = (name) => {
+      writeFileSync(join(root, name), name);
+      gitIn(root, 'add', '-A');
+      gitIn(root, 'commit', '-q', '-m', name);
+      return gitIn(root, 'rev-parse', 'HEAD');
+    };
+    const run = commit('run');
+    pushToRemote(t, root);
+    const newer = commit('newer');
+    gitIn(root, 'push', '-q', 'origin', 'main');
+    // The checkout step's forced update: origin/main is the run's commit, not the real main.
+    gitIn(root, 'update-ref', 'refs/remotes/origin/main', run);
+    assert.equal(gitIn(root, 'rev-parse', 'origin/main'), run);
+
+    const git = (args) => gitIn(root, ...args);
+    const result = await state({
+      git,
+      ref: run,
+      digest: OTHER_DIGEST,
+      aws: stubAws({
+        record: goodRecord({ commit: newer }),
+        alias: `commit ${newer} verified ${VERIFIED}`,
+      }).aws,
+    });
+    assert.deepEqual(result.reasons, { frontend: [], backend: [] });
   });
 });
 

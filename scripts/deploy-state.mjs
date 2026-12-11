@@ -5,7 +5,9 @@
 //   node scripts/deploy-state.mjs <ref> <expected-frontend-digest> [--require-none]
 //
 // <ref> is the run's own commit (GITHUB_SHA); <expected-frontend-digest> is treeDigest of the
-// frontend build that run packaged. It never reads the contact function's configuration (its
+// frontend build that run packaged. "main" is the remote's real main: actions/checkout force-moves
+// origin/main to the run's own commit, so each call first refreshes it (`git fetch origin main`),
+// and if that fails both components are pending. It never reads the contact function's configuration (its
 // environment holds the addresses) and never prints an AWS response body.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -249,7 +251,8 @@ async function backendReasons({ aws, git, ref, stack, functionName }) {
 }
 
 /**
- * Whether the frontend and the backend are pending for the run at `ref`. Each reason is a fixed
+ * Whether the frontend and the backend are pending for the run at `ref`. It refreshes origin/main
+ * from the remote first (once), and an unknown answer there makes both pending. Each reason is a fixed
  * sentence, never an AWS response.
  */
 export async function pendingDeploys({
@@ -286,6 +289,8 @@ export async function pendingDeploys({
       outputs[key] = value;
     }
   });
+  // checkout leaves origin/main at this run's commit, not at main; a stale answer is never a pass.
+  await known(setup, 'the main branch', () => git(['fetch', '--no-tags', 'origin', 'main']));
   if (setup.length) {
     return { frontend: true, backend: true, reasons: { frontend: setup, backend: setup } };
   }
