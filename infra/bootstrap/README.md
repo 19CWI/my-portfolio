@@ -167,10 +167,13 @@ which are removed only after cutover.
 When no certificate exists yet, in a first custom-domain deployment or a recovery without the
 validation records, the bootstrap administrator reads the tokens from a discovery request. The
 administrator does this, not the execution role, because the role's `RequestCertificate` covers
-only the current names. A new certificate name uses the same steps:
+only the current names. A new certificate name uses the same steps, listing exactly the names
+the new certificate will cover:
 
 ```sh
-arn=$(aws acm request-certificate --domain-name <domain> --subject-alternative-names www.<domain> \
+domain=iwamototech.ca # the DomainName parameter
+names=("www.$domain") # the other names on the certificate
+arn=$(aws acm request-certificate --domain-name "$domain" --subject-alternative-names "${names[@]}" \
   --validation-method DNS --region us-east-1 --profile admin --query CertificateArn --output text)
 aws acm describe-certificate --certificate-arn "$arn" --region us-east-1 --profile admin \
   --query 'Certificate.DomainValidationOptions[].[DomainName,ResourceRecord.Name]' --output text
