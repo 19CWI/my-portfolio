@@ -5,6 +5,12 @@ resource "cloudflare_web_analytics_site" "portfolio" {
   account_id   = var.cloudflare_account_id
   host         = "iwamototech.ca"
   auto_install = false
+
+  # Cloudflare's read API returns no host for a gray-clouded site, so every plan would show
+  # `null -> host` as an update. A host change is a #22 decision, made without this ignore.
+  lifecycle {
+    ignore_changes = [host]
+  }
 }
 
 # Adopt the existing site instead of creating a second one.
