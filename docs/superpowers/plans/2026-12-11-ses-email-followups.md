@@ -141,7 +141,7 @@ RetainExceptOnCreate` and `UpdateReplacePolicy: Retain`. A rolled-back release t
 6. **The apex TXT grant allows any TXT value at the apex,** not just SPF. Route 53 conditions can
    scope a change by name, type and action, but not by record value. The toolkit review in B1
    calls it apex TXT access, and the stack is its only writer. It exists only for the release:
-   step W withdraws it on both paths once case 2 is complete, and B2 checks that the record's
+   step W withdraws it on every path once the rollout settles, and B2 checks that the record's
    hosted zone is the one Task 0.2 inspected.
 
 ---
@@ -261,7 +261,7 @@ overwrite the set. How to fall back depends on when the set is found:
   5. **Merge the correction:** a commit that removes Task 2's record and its tests. Its
      `cd-infra` run becomes A′ under the same script. Inspect it with the marker-only gate,
      freeze, run the marker-only recheck (B2), then approve.
-  6. After it executes, a snapshot match against step 1 reports `match`. Then do step W.
+  6. After it executes, a snapshot match against step 1 reports `match`. Step W follows under its own timing rule.
 - **On the marker-only path, B2's checks change:**
   - the effective changes are the headers-policy and function rows only;
   - the recheck before approving A′ is a snapshot match, not the absence gate;
@@ -271,19 +271,57 @@ overwrite the set. How to fall back depends on when the set is found:
   match results. The set's values stay in the private snapshot and never go into the repo. It
   updates #22's inventory to "the existing apex TXT set; `v=spf1 -all` deferred to #22".
 
-### Step W: withdraw the apex TXT grant (both paths)
+### Step W: withdraw the apex TXT grant (every path)
 
-The grant is needed only while the release can create the record or roll it back. W runs on
-**both** paths, after case 2's `complete` is green and `FreezeAssets=false`:
+The grant is needed only while the release can create the record or roll it back. W closes
+SES-02 on every path, including a rollout that stops after B1.
 
-- A toolkit PR removes `ApexSpfRecord`, and its test denies `example.com TXT` again.
-- Deploy it through the reviewed toolkit flow.
-- Gate: exactly one `Modify` of the mail-domain managed policy.
-- On the SPF path, the record stays in the stack. Later stack updates that leave it unchanged make
-  no Route 53 call for it. A future change to the record fails with an access denial and rolls
-  back. Restoring the grant for such a change is a reviewed toolkit PR. #22's move to Terraform
-  removes the record from the template, and `RetainExceptOnCreate` keeps the live record without
-  a Route 53 call.
+**Timing (one rule): W runs once the rollout has settled.** That means:
+
+- no `cd-infra` run of this release is waiting or running;
+- no unexecuted change set of this release is left;
+- `PortfolioStack` is out of every `*_IN_PROGRESS` status;
+- publication is reopened (`FreezeAssets=false`).
+
+There are two ways to settle:
+
+- **Case 2 completes:** its `complete` is green, on either path.
+- **The rollout stops after B1:** a guard trip, an abandoned drill, or a rollback.
+  1. Cancel each waiting run (`gh run cancel <run ID>`), and wait for `cancelled`.
+  2. Delete this release's unexecuted change sets (admin, `aws cloudformation delete-change-set`).
+  3. Wait for the stack to reach `UPDATE_COMPLETE` or `UPDATE_ROLLBACK_COMPLETE`. If it ends in
+     `UPDATE_ROLLBACK_FAILED`, **keep the grant** until the operator's recovery
+     (`continue-update-rollback`) has finished, because the rollback may still need to delete
+     the record it created.
+  4. Reopen publication through the toolkit review flow.
+
+**Outcomes:**
+
+- **The grant is present** (the SPF path, or marker-only found after B1):
+  - A toolkit PR removes `ApexSpfRecord`, and its test denies `example.com TXT` again.
+  - Deploy it through the reviewed toolkit flow.
+  - Gate: exactly one `Modify` of the mail-domain managed policy.
+- **The grant was never added** (marker-only found in Task 0.2, before B1): no toolkit write.
+  The check below confirms it's absent.
+
+**Check (operator, read-only, every outcome):**
+
+```sh
+arn=$(aws cloudformation describe-stack-resource --stack-name PortfolioToolkit --logical-resource-id MailDomainProvisioningPolicy --profile admin --region us-east-1 --query StackResourceDetail.PhysicalResourceId --output text)
+version=$(aws iam get-policy --policy-arn "$arn" --profile admin --query Policy.DefaultVersionId --output text)
+aws iam get-policy-version --policy-arn "$arn" --version-id "$version" --profile admin --query 'PolicyVersion.Document.Statement[].Sid' --output text
+```
+
+Expected: the statement IDs, with no `ApexSpfRecord`. Share only that list. D1 records W as
+done with that result.
+
+On the SPF path, the record stays in the stack:
+
+- Later stack updates that leave it unchanged make no Route 53 call for it.
+- A future change to the record fails with an access denial and rolls back. Restoring the grant
+  for such a change is a reviewed toolkit PR.
+- #22's move to Terraform removes the record from the template. `RetainExceptOnCreate` keeps the
+  live record without a Route 53 call.
 
 ### Task 1: Toolkit grants for the apex SPF record and exact certificate names (E5 grant, E6)
 
@@ -430,13 +468,16 @@ The grant is needed only while the release can create the record or roll it back
     pnpm --filter @portfolio/infra exec tsx scripts/template-diff.ts "$WORK/$run-deployed.json" "$WORK/$run-proposed.json" > "$WORK/$run-diff.txt"
     cat > "$WORK/summary.cjs" <<'JS'
     const fs = require('fs');
-    const [changeSet, deployed, proposed] = process.argv.slice(2).map((f) => JSON.parse(fs.readFileSync(f, 'utf8')));
+    const [changeSet, deployed, proposed] = process.argv.slice(2, 5).map((f) => JSON.parse(fs.readFileSync(f, 'utf8')));
+    // Task 0.2's zone, normalized as the stack does; missing on either side fails closed.
+    const zoneId = (v) => (typeof v === 'string' ? v.trim().replace(/^\/hostedzone\//, '') : '');
+    const zoneCheck = (v) => { const want = zoneId(process.argv[5]), got = zoneId(v); return !want || !got ? 'MISSING' : want === got ? 'match' : 'DIFFER'; };
     console.log('change set', changeSet.StackName, changeSet.Status, changeSet.ExecutionStatus);
     for (const { ResourceChange: r } of changeSet.Changes) console.log('row', r.Action, r.ResourceType, r.LogicalResourceId, r.Replacement ?? '', (r.Details ?? []).map((d) => [d.Target?.Path ?? d.Target?.Name, d.Evaluation, d.ChangeSource, d.CausingEntity].join(' ')).join(' | '));
     const d = deployed.Resources, p = proposed.Resources;
     const id = (re) => Object.keys(p).find((k) => re.test(k));
     const spf = id(/^MailApexSpf/), headers = id(/^SiteHeadersPolicy/), fn = id(/^ContactFunction[0-9A-F]{8}$/), dist = id(/^SiteDistribution[0-9A-F]{8}$/);
-    if (spf) { const { Type, Name, ResourceRecords, TTL } = p[spf].Properties; console.log('spf', JSON.stringify({ Type, Name, ResourceRecords, TTL, DeletionPolicy: p[spf].DeletionPolicy, UpdateReplacePolicy: p[spf].UpdateReplacePolicy, deployedBefore: Boolean(d[spf]), zone: p[spf].Properties.HostedZoneId === process.env.HOSTED_ZONE_ID ? 'match' : 'DIFFER' })); } else console.log('spf none');
+    if (spf) { const { Type, Name, ResourceRecords, TTL } = p[spf].Properties; console.log('spf', JSON.stringify({ Type, Name, ResourceRecords, TTL, DeletionPolicy: p[spf].DeletionPolicy, UpdateReplacePolicy: p[spf].UpdateReplacePolicy, deployedBefore: Boolean(d[spf]), zone: zoneCheck(p[spf].Properties.HostedZoneId) })); } else console.log('spf none');
     console.log('comment', JSON.stringify(p[headers].Properties.ResponseHeadersPolicyConfig.Comment));
     console.log('description', JSON.stringify(p[fn].Properties.Description));
     const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
@@ -444,8 +485,9 @@ The grant is needed only while the release can create the record or roll it back
     JS
     # Share these two outputs only: diff paths, rows and the checked values (no ARNs, no account ID).
     grep -E '^[-+~] ' "$WORK/$run-diff.txt"
-    # HOSTED_ZONE_ID is the zone Task 0.2 inspected; the summary prints only match or DIFFER.
-    node "$WORK/summary.cjs" "$WORK/$run-change-set.json" "$WORK/$run-deployed.json" "$WORK/$run-proposed.json"
+    # The fourth argument is the zone ID Task 0.2 inspected; the summary prints only match, DIFFER or MISSING.
+    # MSYS_NO_PATHCONV stops Git Bash on Windows from rewriting a /hostedzone/… value as a path.
+    MSYS_NO_PATHCONV=1 node "$WORK/summary.cjs" "$WORK/$run-change-set.json" "$WORK/$run-deployed.json" "$WORK/$run-proposed.json" "$HOSTED_ZONE_ID"
     ```
 
   - **Plan gate (agent), on those outputs, for A, A′ (the run that actually executes) and R.**
@@ -515,8 +557,8 @@ The grant is needed only while the release can create the record or roll it back
     "Superseded by `<C>`". The rest of the revert sub-case's expectations are unchanged.
   - **Record** every run ID the script asks for, plus F-01's chained claims
     (`workflow_ref` = `cd-infra.yml@refs/heads/main`).
-- [ ] **W: withdraw the apex TXT grant** ([step W](#step-w-withdraw-the-apex-txt-grant-both-paths)),
-      on both paths, once case 2 is complete.
+- [ ] **W: withdraw the apex TXT grant** ([step W](#step-w-withdraw-the-apex-txt-grant-every-path))
+      once the rollout settles, on every path, including a rollout stopped after B1.
 
 ## Part C — Deferred to #24, after #22
 
@@ -664,3 +706,28 @@ fixed:
   administrator because the execution role's `RequestCertificate` covers only the current names.
 - **SES-04 (TXT values in the repo):** D1 records only that a set exists and the snapshot match
   results. The values stay in the private snapshot.
+
+## Sixth review response (2026-12-11): security follow-up
+
+The [follow-up review](../../security-audits/PORTFOLIO_SES_EMAIL_FOLLOWUPS_FOLLOW_UP_2026-12-11_DF0966C.md)
+of `df0966c` closed SES-01, SES-03 and SES-04 and left two SES-02 details. Both were fixed:
+
+- **Step W covers every outcome under one timing rule.** W runs once the rollout has settled.
+  The two ways to settle are case 2 completing, or a rollout stopped after B1 (cancel, delete
+  the unexecuted change sets, wait for the stack, then reopen publication). It keeps the grant
+  through an `UPDATE_ROLLBACK_FAILED` recovery. When the grant was never added, W makes no
+  toolkit write. Every outcome ends with a read-only check of the deployed policy's statement
+  IDs, so SES-02 closes on evidence that the grant is absent.
+- **B2's zone check fails closed.** The summary takes Task 0.2's zone ID as an explicit argument
+  and strips a leading `/hostedzone/` as the stack does. It prints `match` only when both IDs
+  are present and equal, otherwise `DIFFER` or `MISSING`. The ID itself is never printed. The call
+  sets `MSYS_NO_PATHCONV=1`: a dry run showed Git Bash rewriting a `/hostedzone/…` argument as a
+  Windows path, which fails closed (`DIFFER`) but would stop a valid release.
+
+Also from the follow-up:
+
+- The toolkit README's discovery example is now copyable: the names are quoted shell variables,
+  and a new certificate lists exactly its own names.
+- **Not changed:** the original audit's three trailing-space hard breaks. `.editorconfig` sets
+  `trim_trailing_whitespace = false` for Markdown, three earlier audits use the same breaks, and
+  no CI step runs `git diff --check`. Audits are kept as written.
