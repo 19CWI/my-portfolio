@@ -302,6 +302,33 @@ describe('guardPlan', () => {
     assert.equal(guard(summarizePlan(importPlan()), { importOnly: [SITE] }).tripped, false);
   });
 
+  // TFCD-05: only known action sequences pass. A forget detaches the site from state without a
+  // delete, so it trips with every option, as does any action Terraform adds later.
+  it('trips on a forget or an unknown action, whatever the options', () => {
+    for (const actions of [['forget'], ['create', 'forget'], ['delete', 'forget'], ['teleport']]) {
+      const summary = summarizePlan(plan(row(SITE, actions, { sensitive: {} })));
+      assert.equal(summary.changes.length, 1, actions.join());
+      for (const options of [{}, { allowDestroy: true }, { importOnly: [SITE] }]) {
+        const result = guard(summary, options);
+        assert.equal(result.tripped, true, `${actions} ${JSON.stringify(options)}`);
+        assert.ok(
+          result.reasons.some((reason) => reason.includes('not an allowed action')),
+          actions.join(),
+        );
+      }
+    }
+    for (const actions of [
+      ['create'],
+      ['update'],
+      ['delete'],
+      ['delete', 'create'],
+      ['create', 'delete'],
+    ]) {
+      const summary = summarizePlan(plan(row(SITE, actions, { sensitive: {} })));
+      assert.equal(guard(summary, { allowDestroy: true }).tripped, false, actions.join());
+    }
+  });
+
   it('allows exactly the Web Analytics site for Part K', () => {
     assert.deepEqual(ALLOWED_TYPES, ['cloudflare_web_analytics_site']);
   });

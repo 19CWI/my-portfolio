@@ -3582,7 +3582,9 @@ the spec above in four ways:
 - **TFCD-01 (medium), fixed.** `apply` checks freshness again just before `terraform apply`, so a
   commit that lands during the re-plan refuses it. Some window always remains between the check
   and the write. A commit landing in it starts its own run, which the `terraform` concurrency
-  group queues until this one ends, so that run plans and applies the newer config after it.
+  group holds pending until this one ends. A still newer run can replace a pending one, so the
+  newest pending run is the one that plans next. It still needs its own plan review and
+  `cloudflare` approval before it applies.
 - **TFCD-02 (medium), fixed.** The digest also binds each row's `before` (redacted with
   `before_sensitive`), `after_unknown` and `previous_address`. A moved resource is actionable
   even as a no-op, and the guard trips on any move. A write (any action but `no-op`) whose
@@ -3596,6 +3598,16 @@ the spec above in four ways:
   for a missing key when `s3:ListBucket` doesn't apply to the request, fails the plan. A
   zero-byte object reads as no state. So K6 Step 3a seeds an empty state object, which keeps the
   plan role read-only and its `s3:prefix` condition unchanged.
+
+**Follow-up review (2026-12-10, `PORTFOLIO_TERRAFORM_CD_FOLLOW_UP_2026-12-10_4E448AA`):**
+
+- **TFCD-04 (medium), fixed.** The seed upload is create-only (`--if-none-match "*"`), so it can't
+  replace existing state. A precondition failure means an object is already there: inspect it and
+  keep it.
+- **TFCD-05 (low), fixed.** The guard allows only the action sequences `no-op`, `create`,
+  `update`, `delete` and both replace orders. Anything else trips with no override, including
+  `forget` (which detaches a resource from state without a delete) and any action Terraform adds
+  later.
 
 ### Task K6 (operator, **GATE G5**): token, scope check and the import-only first apply
 
@@ -3618,13 +3630,16 @@ environments), F3 with `TerraformState=true`, and F4 proved.
       should list `required_reviewers` and `branch_policy`. `gh secret list -R 19CWI/my-portfolio --env cloudflare`
       should show the name only.
 - [ ] **Step 3a: Seed the empty state** (review, empty-state gate). With the admin profile, create
-      a zero-byte state object, then confirm its size:
-      `aws s3api put-object --bucket <state bucket> --key cloudflare/terraform.tfstate --profile admin`
+      a zero-byte state object **only if none exists** (TFCD-04), then confirm its size:
+      `aws s3api put-object --bucket <state bucket> --key cloudflare/terraform.tfstate --if-none-match "*" --profile admin`
       and
       `aws s3api head-object --bucket <state bucket> --key cloudflare/terraform.tfstate --profile admin --query ContentLength`
-      should print `0`. The bucket name is the toolkit output `TerraformStateBucketName`; mask
-      the account ID in anything you paste. If the first plan still fails with
-      `Unable to access object`, **stop**: the role, not the state, needs a decision.
+      should print `0`. On `PreconditionFailed` (412), an object is already there: never
+      overwrite it. Run the `head-object` check. A `0` is an earlier seed, so reuse it. Anything
+      else is existing state: **stop** and keep it. The bucket name is the toolkit output
+      `TerraformStateBucketName`; mask the account ID in anything you paste. Step 4's read-only
+      plan must then report exactly the one import. If it fails with `Unable to access object`,
+      **stop**: the role, not the state, needs a decision.
 - [ ] **Step 4:** Merge K1–K5. `terraform.yml` runs on the push. Expected `plan`: `changes=1`,
       the one import of `cloudflare_web_analytics_site.portfolio` with `actions ['no-op']`, and
       `guard=clean`. The import-only guard trips on any `update` or `create` (fix the config to

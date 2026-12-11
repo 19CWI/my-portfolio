@@ -590,7 +590,8 @@ credential-free `fmt`, `validate` and `tflint`.
    each change to the run summary, never a value. It digests each change's prior and planned
    objects, unknown markers, import ID and move source, with sensitive values left out. Its guard
    fails the job on a resource type outside the allowed list, on any move, and on a write that
-   involves a sensitive value, since the digest can't bind one. It also fails on a delete or
+   involves a sensitive value, since the digest can't bind one. It also fails on any action other
+   than create, update, delete or replace, such as a `forget` that drops a resource from state. It also fails on a delete or
    replacement unless the run was dispatched with
    `gh workflow run terraform.yml --ref main -f allow-destroy=true`. While
    `terraform/` holds an `import` block, the plan may only import that one resource. With

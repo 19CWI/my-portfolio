@@ -10,6 +10,16 @@ import { pathToFileURL } from 'node:url';
 export const ALLOWED_TYPES = ['cloudflare_web_analytics_site'];
 
 const isNoOp = (actions) => actions.length === 1 && actions[0] === 'no-op';
+
+/**
+ * The action sequences the guard knows (TFCD-05). Anything else, such as `forget` (which detaches
+ * a resource from state without a delete) or an action Terraform adds later, trips.
+ */
+const ALLOWED_ACTIONS = new Set(
+  [['no-op'], ['create'], ['update'], ['delete'], ['delete', 'create'], ['create', 'delete']].map(
+    (actions) => actions.join(','),
+  ),
+);
 const isPlainObject = (value) =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -89,7 +99,8 @@ export function summarizePlan(plan) {
 }
 
 /**
- * Independent checks: an unlisted type always trips; a move always trips; a write (anything but a
+ * Independent checks: an unlisted type always trips; an unlisted action sequence (a forget, say)
+ * always trips; a move always trips; a write (anything but a
  * no-op) with a sensitive value always trips, since the digest can't bind it; a delete (or
  * replace) trips unless allowDestroy; with importOnly, every row must be a no-op import and the imported addresses must
  * equal the list. Reasons name addresses, types and actions, never values.
@@ -98,6 +109,9 @@ export function guardPlan(summary, { allowedTypes, allowDestroy = false, importO
   const reasons = [];
   for (const { address, type, actions, movedFrom, sensitive } of summary.changes) {
     if (!allowedTypes.includes(type)) reasons.push(`${address}: type ${type} is not allowed`);
+    if (!ALLOWED_ACTIONS.has(actions.join(','))) {
+      reasons.push(`${address}: ${actions.join(', ')} is not an allowed action`);
+    }
     if (movedFrom) reasons.push(`${address}: moved from ${movedFrom}; moves aren't allowed`);
     if (sensitive && !isNoOp(actions)) {
       reasons.push(`${address}: ${actions.join(', ')} has a sensitive value the digest can't bind`);
