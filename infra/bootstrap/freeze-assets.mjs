@@ -20,6 +20,9 @@ import { isDeepStrictEqual } from 'node:util';
 export const STACK = 'PortfolioToolkit';
 const EXPECTED_ROW = 'Modify StagingBucketPolicy AWS::S3::BucketPolicy Replacement=False';
 const PARAMETER_KEY = /^[A-Za-z0-9]{1,255}$/;
+/** Change-set states that block a new freeze: still being created, ready, or executing. */
+const BLOCKING_STATUS = ['CREATE_PENDING', 'CREATE_IN_PROGRESS'];
+const BLOCKING_EXECUTION = ['AVAILABLE', 'EXECUTE_IN_PROGRESS'];
 const USAGE =
   'Usage: node infra/bootstrap/freeze-assets.mjs true|false [--profile admin] [--region us-east-1]';
 
@@ -69,13 +72,23 @@ export function decodeTemplate(body) {
 }
 
 /**
- * The gate: the change set is the toolkit's (same stack ID as the stack read), ready to execute,
- * on a proposed template structurally equal to the deployed one, changes exactly FreezeAssets to
- * `want` and holds exactly one row, an in-place Modify of StagingBucketPolicy. Returns the lines
- * to print and whether it passed. Only FreezeAssets' value is printed; another changed parameter
- * shows as `<changed>`, since values may be ARNs or addresses.
+ * The gate: the described change set is the one this run created (its ChangeSetId is the create
+ * response's Id), on the toolkit stack (its StackId equals the create response's, the preflight
+ * read's and the re-read's), ready to execute, on a proposed template structurally equal to the
+ * deployed one, changes exactly FreezeAssets to `want` and holds exactly one row, an in-place
+ * Modify of StagingBucketPolicy. Returns the lines to print and whether it passed. Only
+ * FreezeAssets' value is printed; another changed parameter shows as `<changed>`, since values may
+ * be ARNs or addresses.
  */
-export function freezeGate({ changeSet, stack, want, deployedTemplate, proposedTemplate }) {
+export function freezeGate({
+  changeSet,
+  stack,
+  created,
+  preflightStackId,
+  want,
+  deployedTemplate,
+  proposedTemplate,
+}) {
   const now = Object.fromEntries(
     (stack?.Parameters ?? []).map((parameter) => [
       parameter.ParameterKey,
@@ -95,11 +108,18 @@ export function freezeGate({ changeSet, stack, want, deployedTemplate, proposedT
       'Replacement=' + (change.Replacement ?? ''),
     ].join(' '),
   );
-  const sameStack = Boolean(stack?.StackId) && changeSet.StackId === stack.StackId;
+  const sameChangeSet =
+    typeof created?.Id === 'string' && created.Id !== '' && changeSet.ChangeSetId === created.Id;
+  const stackIds = [changeSet.StackId, created?.StackId, preflightStackId, stack?.StackId];
+  const sameStack =
+    typeof stackIds[0] === 'string' &&
+    stackIds[0] !== '' &&
+    stackIds.every((id) => id === stackIds[0]);
   const sameTemplate =
     deployedTemplate !== undefined && isDeepStrictEqual(deployedTemplate, proposedTemplate);
   const lines = [
     ['change set', changeSet.StackName, changeSet.Status, changeSet.ExecutionStatus].join(' '),
+    'change set id: ' + (sameChangeSet ? 'same' : 'DIFFERENT'),
     'stack id: ' + (sameStack ? 'same' : 'DIFFERENT'),
     'template: ' + (sameTemplate ? 'unchanged' : 'CHANGED'),
     'params changed: ' + (changed.join(' ') || 'none'),
@@ -107,6 +127,7 @@ export function freezeGate({ changeSet, stack, want, deployedTemplate, proposedT
   ].map(redact);
   const ok =
     changeSet.StackName === STACK &&
+    sameChangeSet &&
     sameStack &&
     sameTemplate &&
     changeSet.Status === 'CREATE_COMPLETE' &&
@@ -127,6 +148,9 @@ const freezeValue = (parameters) =>
 /** A settled, successful stack status: `*_COMPLETE` and no rollback. */
 const settled = (status) =>
   typeof status === 'string' && status.endsWith('_COMPLETE') && !status.includes('ROLLBACK');
+/** What a failed delete says about the change set, from the service's own error. */
+const outcome = (error) =>
+  /ChangeSetNotFound|does not exist/.test(error.detail ?? '') ? 'not found' : 'failed';
 
 export async function main(argv, { aws, prompt, log = console.log }) {
   const options = cliOptions(argv);
@@ -165,17 +189,16 @@ export async function main(argv, { aws, prompt, log = console.log }) {
       '--query',
       'Stacks[0].{StackId:StackId,StackStatus:StackStatus,Parameters:Parameters}',
     ]);
-  const template = (extra = []) => {
+  /** The deployed template, or with `target` (the change set's ARN) its proposed one. */
+  const template = (target = ['--stack-name', STACK]) => {
     try {
       return decodeTemplate(
         json([
           'cloudformation',
           'get-template',
-          '--stack-name',
-          STACK,
+          ...target,
           '--template-stage',
           'Original',
-          ...extra,
           '--query',
           'TemplateBody',
         ]),
@@ -185,24 +208,44 @@ export async function main(argv, { aws, prompt, log = console.log }) {
     }
   };
 
-  // From the create call on, this run owns the change set by name. Every exit that doesn't
-  // execute it deletes it. After the execute call it is left alone: it may have started even if
-  // the call failed.
+  // From the create call on, this run owns the change set: by the ARN the create call returned,
+  // or, while the create call's outcome is unknown, by the generated name on the toolkit stack.
+  // Every exit that doesn't execute it deletes it. After the execute call it is left alone: it may
+  // have started even if the call failed.
   let name;
+  let arn;
   let executeCalled = false;
-  const owned = () => ['--change-set-name', name, '--stack-name', STACK];
+  const owned = () =>
+    arn ? ['--change-set-name', arn] : ['--change-set-name', name, '--stack-name', STACK];
+  const remove = () => call(['cloudformation', 'delete-change-set', ...owned()]);
   const removeChangeSet = () => {
-    if (!name || executeCalled) return;
+    if ((!arn && !name) || executeCalled) return;
+    let failure;
     try {
-      call(['cloudformation', 'delete-change-set', ...owned()]);
+      remove();
       log('Change set deleted.');
+      return;
     } catch (error) {
-      if (/ChangeSetNotFound|does not exist/.test(error.detail ?? '')) {
-        log('No change set to delete.');
-      } else {
-        log('STOP: could not delete the change set: ' + redact(error.message));
+      failure = error;
+    }
+    // Still being created: wait once for creation to end (its own failure doesn't matter), then
+    // try one more delete. Bounded, and only ever the owned change set.
+    if (outcome(failure) === 'failed' && /InvalidChangeSetStatus/.test(failure.detail ?? '')) {
+      try {
+        call(['cloudformation', 'wait', 'change-set-create-complete', ...owned()]);
+      } catch {
+        // The retry below reports what the service says.
+      }
+      try {
+        remove();
+        log('Change set deleted.');
+        return;
+      } catch (error) {
+        failure = error;
       }
     }
+    if (outcome(failure) === 'not found') log('No change set to delete.');
+    else log('STOP: could not delete the change set: ' + redact(failure.message));
   };
   try {
     // 1. Preflight.
@@ -221,9 +264,16 @@ export async function main(argv, { aws, prompt, log = console.log }) {
       '--query',
       'Summaries',
     ]);
-    if (summaries.some((summary) => summary.ExecutionStatus === 'AVAILABLE')) {
-      throw new Stop('a toolkit change set is already AVAILABLE');
+    // Any toolkit change set still being created, ready or executing blocks this one.
+    for (const summary of Array.isArray(summaries) ? summaries : []) {
+      const condition = BLOCKING_STATUS.includes(summary?.Status)
+        ? summary.Status
+        : BLOCKING_EXECUTION.includes(summary?.ExecutionStatus)
+          ? summary.ExecutionStatus
+          : undefined;
+      if (condition) throw new Stop(`a toolkit change set is ${condition}`);
     }
+    if (!Array.isArray(summaries)) throw new Stop('aws list-change-sets returned no list');
     const keys = (before.Parameters ?? []).map((parameter) => parameter.ParameterKey);
     if (!keys.includes('FreezeAssets') || !keys.every((key) => PARAMETER_KEY.test(key))) {
       throw new Stop('unexpected toolkit parameter keys');
@@ -255,13 +305,27 @@ export async function main(argv, { aws, prompt, log = console.log }) {
           : `ParameterKey=${key},UsePreviousValue=true`,
       ),
     ];
+    let created;
     try {
-      call(create);
+      created = JSON.parse(call(create));
     } catch (error) {
       // A set that already had this name isn't this run's: never delete it.
       if (/AlreadyExists/.test(error.detail ?? '')) name = undefined;
-      throw error;
+      throw error instanceof Stop ? error : new Stop('aws create-change-set returned invalid JSON');
     }
+    // Bind to the ARN CloudFormation issued for this name; otherwise the outcome is unknown and
+    // cleanup stays by name.
+    const issued = new RegExp(
+      String.raw`^arn:aws[a-z-]*:cloudformation:[a-z0-9-]+:\d{12}:changeSet/${name}/[-0-9a-f]+$`,
+    );
+    if (
+      typeof created?.Id !== 'string' ||
+      !issued.test(created.Id) ||
+      typeof created.StackId !== 'string'
+    ) {
+      throw new Stop('aws create-change-set returned no usable change-set ID');
+    }
+    arn = created.Id;
     call(['cloudformation', 'wait', 'change-set-create-complete', ...owned()]);
 
     // 3. The gate.
@@ -269,9 +333,11 @@ export async function main(argv, { aws, prompt, log = console.log }) {
     const gate = freezeGate({
       changeSet,
       stack: stack(),
+      created,
+      preflightStackId: before.StackId,
       want,
       deployedTemplate,
-      proposedTemplate: template(['--change-set-name', name]),
+      proposedTemplate: template(owned()),
     });
     for (const line of gate.lines) log(line);
     log(gate.ok ? 'GATE: ok' : 'GATE: UNEXPECTED');

@@ -62,8 +62,9 @@ const stagingRow = (overrides = {}) => ({
   },
 });
 /** The shape `describe-change-set` returned for the live freezes. */
+const CHANGE_SET_ID = `arn:aws:cloudformation:us-east-1:${ACCOUNT}:changeSet/freeze-assets-true-20261212-010203-a1b2c3/5d0b1c2a-1111-2222-3333-444455556666`;
 const changeSet = (want, overrides = {}) => ({
-  ChangeSetId: `arn:aws:cloudformation:us-east-1:${ACCOUNT}:changeSet/freeze-assets-x/y`,
+  ChangeSetId: CHANGE_SET_ID,
   StackName: 'PortfolioToolkit',
   StackId: STACK_ID,
   Status: 'CREATE_COMPLETE',
@@ -75,6 +76,8 @@ const changeSet = (want, overrides = {}) => ({
 const gateInput = (want, overrides = {}) => ({
   changeSet: changeSet(want),
   stack: stack(want === 'true' ? 'false' : 'true'),
+  created: { Id: CHANGE_SET_ID, StackId: STACK_ID },
+  preflightStackId: STACK_ID,
   want,
   deployedTemplate: template,
   proposedTemplate: reordered,
@@ -86,12 +89,37 @@ test('the gate passes the real freeze shape and prints its lines', () => {
   assert.equal(ok, true);
   assert.deepEqual(lines, [
     'change set PortfolioToolkit CREATE_COMPLETE AVAILABLE',
+    'change set id: same',
     'stack id: same',
     'template: unchanged',
     'params changed: FreezeAssets=true',
     'row Modify StagingBucketPolicy AWS::S3::BucketPolicy Replacement=False',
   ]);
   assert.equal(freezeGate(gateInput('false')).ok, true);
+});
+
+test('the gate binds to the created change set and the preflight stack', () => {
+  const other = STACK_ID.replace('aaaa', '9999');
+  const describedOther = freezeGate(
+    gateInput('true', {
+      changeSet: changeSet('true', { ChangeSetId: CHANGE_SET_ID.replace('5d0b', '6e1c') }),
+    }),
+  );
+  assert.equal(describedOther.ok, false, 'a described ChangeSetId other than the created Id');
+  assert.ok(describedOther.lines.includes('change set id: DIFFERENT'));
+  for (const [name, overrides] of [
+    ['the create response StackId', { created: { Id: CHANGE_SET_ID, StackId: other } }],
+    ['the preflight StackId', { preflightStackId: other }],
+    ['no create response', { created: undefined }],
+  ]) {
+    const result = freezeGate(gateInput('true', overrides));
+    assert.equal(result.ok, false, name);
+  }
+  assert.ok(
+    freezeGate(gateInput('true', { preflightStackId: other })).lines.includes(
+      'stack id: DIFFERENT',
+    ),
+  );
 });
 
 test('the gate fails on any other change set', () => {
@@ -195,26 +223,35 @@ const cliError = (args, stderr) => {
   return error;
 };
 
+/** The ARN CloudFormation issues for a change set created with `name`. */
+const arnFor = (name) =>
+  `arn:aws:cloudformation:us-east-1:${ACCOUNT}:changeSet/${name}/5d0b1c2a-1111-2222-3333-444455556666`;
+
 /**
  * A stub `aws` for one freeze run: it records every call and never reaches AWS. `fail` maps a
- * command (`create-change-set`, `wait change-set-create-complete`, …) to the stderr it fails with.
+ * command (`create-change-set`, `wait change-set-create-complete`, …) to the stderr it fails with:
+ * a string fails every call, an array fails the nth call with its nth entry (none: succeeds).
  */
 function stubAws({
   status = 'UPDATE_COMPLETE',
   freeze = 'false',
   available = 0,
+  summaries = [],
   deployedBody = template,
   proposedBody = JSON.stringify(reordered),
+  createResponse,
   describeChangeSet,
   stackId = STACK_ID,
   fail = {},
 } = {}) {
   const calls = [];
-  const state = { status, freeze, reads: 0 };
+  const state = { status, freeze, reads: 0, arn: undefined, counts: {} };
   const aws = (args) => {
     calls.push(args);
     const command = args[1] === 'wait' ? `wait ${args[2]}` : args[1];
-    if (fail[command] !== undefined) throw cliError(args, fail[command]);
+    const nth = (state.counts[command] = (state.counts[command] ?? 0) + 1) - 1;
+    const failure = Array.isArray(fail[command]) ? fail[command][nth] : fail[command];
+    if (failure !== undefined) throw cliError(args, failure);
     switch (command) {
       case 'describe-stacks':
         state.reads += 1;
@@ -224,22 +261,25 @@ function stubAws({
           Parameters: currentParameters(state.freeze),
         });
       case 'list-change-sets':
-        return JSON.stringify(
-          Array.from({ length: available + 1 }, (_, index) => ({
+        return JSON.stringify([
+          ...Array.from({ length: available + 1 }, (_, index) => ({
             ChangeSetName: `c${index}`,
+            Status: 'CREATE_COMPLETE',
             ExecutionStatus: index < available ? 'AVAILABLE' : 'EXECUTE_COMPLETE',
           })),
-        );
+          ...summaries,
+        ]);
       case 'get-template':
         return JSON.stringify(args.includes('--change-set-name') ? proposedBody : deployedBody);
       case 'create-change-set':
-        return JSON.stringify({
-          Id: `arn:aws:cloudformation:us-east-1:${ACCOUNT}:changeSet/x/y`,
-          StackId: STACK_ID,
-        });
+        state.arn = arnFor(option(args, '--change-set-name'));
+        return createResponse ?? JSON.stringify({ Id: state.arn, StackId: STACK_ID });
       case 'describe-change-set':
         return JSON.stringify(
-          describeChangeSet ?? changeSet(state.freeze === 'true' ? 'false' : 'true'),
+          describeChangeSet ?? {
+            ...changeSet(state.freeze === 'true' ? 'false' : 'true'),
+            ChangeSetId: state.arn,
+          },
         );
       case 'execute-change-set':
         state.freeze = state.freeze === 'true' ? 'false' : 'true';
@@ -286,14 +326,24 @@ const assertMasked = (output) => {
   assert.ok(!output.includes('arn:'), output);
   assert.ok(!/\d{12}/.test(output), output);
 };
-/** The owned change set was deleted by name and stack, and nothing was executed. */
-const assertDeletedNotExecuted = (stub) => {
+/**
+ * The owned change set was deleted (`deletes` times) and nothing was executed: by its ARN once
+ * the create call returned it, otherwise by the generated name on the toolkit stack.
+ */
+const assertDeletedNotExecuted = (stub, { by = 'arn', deletes: count = 1 } = {}) => {
   const name = createdName(stub);
   assert.match(name, NAME_PATTERN);
   const deletes = stub.calls.filter((args) => args[1] === 'delete-change-set');
-  assert.equal(deletes.length, 1, 'exactly one delete');
-  assert.equal(option(deletes[0], '--change-set-name'), name);
-  assert.equal(option(deletes[0], '--stack-name'), 'PortfolioToolkit');
+  assert.equal(deletes.length, count, `exactly ${count} delete(s)`);
+  for (const args of deletes) {
+    if (by === 'arn') {
+      assert.equal(option(args, '--change-set-name'), arnFor(name));
+      assert.ok(!args.includes('--stack-name'));
+    } else {
+      assert.equal(option(args, '--change-set-name'), name);
+      assert.equal(option(args, '--stack-name'), 'PortfolioToolkit');
+    }
+  }
   assert.ok(!commands(stub.calls).includes('execute-change-set'));
 };
 
@@ -341,20 +391,25 @@ test('a confirmed freeze creates, gates and executes its own change set', async 
     'ParameterKey=PrepareOperatorArn,UsePreviousValue=true',
   ]);
   assert.ok(!parameters.join(' ').includes('portfolio'));
-  for (const command of [
+  // Every call after the create uses the ARN it returned, never the name again.
+  const after = stub.calls.slice(commands(stub.calls).indexOf('create-change-set') + 1);
+  const bound = after.filter((args) => args.includes('--change-set-name'));
+  assert.deepEqual(commands(bound), [
     'wait change-set-create-complete',
     'describe-change-set',
+    'get-template',
     'execute-change-set',
-  ]) {
-    const args = stub.calls[commands(stub.calls).indexOf(command)];
-    assert.equal(option(args, '--change-set-name'), name, command);
-    assert.equal(option(args, '--stack-name'), 'PortfolioToolkit', command);
+  ]);
+  for (const args of bound) {
+    assert.equal(option(args, '--change-set-name'), arnFor(name), args[1]);
+    assert.ok(!args.includes('--stack-name'), args[1]);
   }
   const [deployedRead, proposedRead] = stub.calls.filter((args) => args[1] === 'get-template');
   assert.equal(option(deployedRead, '--template-stage'), 'Original');
   assert.ok(!deployedRead.includes('--change-set-name'));
   assert.equal(option(proposedRead, '--template-stage'), 'Original');
-  assert.equal(option(proposedRead, '--change-set-name'), name);
+  assert.match(result.output, /change set id: same\nstack id: same\n/);
+  assert.ok(result.lines.includes(`Change set ${name}`));
   for (const args of stub.calls) {
     assert.deepEqual(args.slice(args.indexOf('--profile'), args.indexOf('--profile') + 4), [
       '--profile',
@@ -387,6 +442,35 @@ test('the preflight refuses an unsettled toolkit, the current value or a waiting
   }
 });
 
+test('the preflight refuses a toolkit change set that is pending or in use', async () => {
+  for (const [status, executionStatus, condition] of [
+    ['CREATE_IN_PROGRESS', 'UNAVAILABLE', 'CREATE_IN_PROGRESS'],
+    ['CREATE_PENDING', 'UNAVAILABLE', 'CREATE_PENDING'],
+    ['CREATE_COMPLETE', 'AVAILABLE', 'AVAILABLE'],
+    ['CREATE_COMPLETE', 'EXECUTE_IN_PROGRESS', 'EXECUTE_IN_PROGRESS'],
+  ]) {
+    const stub = stubAws({
+      summaries: [
+        { ChangeSetName: 'freeze-assets-old', Status: status, ExecutionStatus: executionStatus },
+      ],
+    });
+    const result = await run(['true'], stub);
+    assert.equal(result.code, 1, condition);
+    assert.ok(result.lines.includes(`STOP: a toolkit change set is ${condition}`), result.output);
+    assert.ok(!result.output.includes('freeze-assets-old'), 'names the condition, not the set');
+    assert.ok(!commands(stub.calls).includes('create-change-set'), condition);
+  }
+  // Finished or failed sets don't block.
+  const stub = stubAws({
+    summaries: [
+      { ChangeSetName: 'a', Status: 'FAILED', ExecutionStatus: 'UNAVAILABLE' },
+      { ChangeSetName: 'b', Status: 'CREATE_COMPLETE', ExecutionStatus: 'EXECUTE_COMPLETE' },
+      { ChangeSetName: 'c', Status: 'CREATE_COMPLETE', ExecutionStatus: 'OBSOLETE' },
+    ],
+  });
+  assert.equal((await run(['true'], stub)).code, 0);
+});
+
 test('a deployed template that is not the toolkit stops before any change set', async () => {
   const stub = stubAws({ deployedBody: JSON.stringify({ Resources: { Other: {} } }) });
   const result = await run(['true'], stub);
@@ -402,9 +486,29 @@ test('an error from create-change-set stops and deletes by the owned name', asyn
   const result = await run(['true'], stub);
   assert.equal(result.code, 1);
   assert.match(result.output, /STOP: aws create-change-set failed: .*Throttling/);
-  assertDeletedNotExecuted(stub);
+  assertDeletedNotExecuted(stub, { by: 'name' });
   assert.deepEqual(result.prompts, []);
   assertMasked(result.output);
+});
+
+test('a malformed or empty create response stops and deletes by the owned name', async () => {
+  for (const createResponse of [
+    '',
+    'not json',
+    '{}',
+    JSON.stringify({ StackId: STACK_ID }),
+    JSON.stringify({ Id: 'freeze-assets-x', StackId: STACK_ID }),
+    JSON.stringify({ Id: arnFor('someone-else'), StackId: STACK_ID }),
+    JSON.stringify({ Id: arnFor('x').replace('changeSet/x', 'changeSet/'), StackId: 7 }),
+  ]) {
+    const stub = stubAws({ createResponse });
+    const result = await run(['true'], stub);
+    assert.equal(result.code, 1, createResponse);
+    assert.match(result.output, /STOP: aws create-change-set returned/, createResponse);
+    assert.ok(!commands(stub.calls).includes('wait change-set-create-complete'), createResponse);
+    assertDeletedNotExecuted(stub, { by: 'name' });
+    assertMasked(result.output);
+  }
 });
 
 test('a change set that was never created is fine to fail deleting', async () => {
@@ -418,7 +522,7 @@ test('a change set that was never created is fine to fail deleting', async () =>
   assert.equal(result.code, 1);
   assert.match(result.output, /No change set to delete\.$/);
   assert.ok(!/could not delete/.test(result.output));
-  assertDeletedNotExecuted(stub);
+  assertDeletedNotExecuted(stub, { by: 'name' });
 });
 
 test('a name that already exists belongs to another run, so it is never deleted', async () => {
@@ -450,6 +554,102 @@ test('a failing create waiter stops and deletes the owned change set', async () 
   assertDeletedNotExecuted(stub);
   assert.ok(!commands(stub.calls).includes('describe-change-set'));
   assert.deepEqual(result.prompts, []);
+});
+
+const STILL_CREATING =
+  'An error occurred (InvalidChangeSetStatus) when calling the DeleteChangeSet operation: Cannot delete ChangeSet in status CREATE_IN_PROGRESS';
+
+test('a set still being created is waited for once, then deleted on one retry', async () => {
+  const stub = stubAws({
+    fail: {
+      'wait change-set-create-complete': ['Waiter ChangeSetCreateComplete failed: Max attempts'],
+      'delete-change-set': [STILL_CREATING],
+    },
+  });
+  const result = await run(['true'], stub);
+  assert.equal(result.code, 1);
+  assert.match(result.output, /STOP: aws wait change-set-create-complete failed/);
+  assert.match(result.output, /Change set deleted\.$/);
+  assert.ok(!/could not delete/.test(result.output));
+  assertDeletedNotExecuted(stub, { deletes: 2 });
+  // One wait in the run, one in the cleanup, both on the owned ARN.
+  const waits = stub.calls.filter((args) => args[2] === 'change-set-create-complete');
+  assert.equal(waits.length, 2);
+  for (const args of waits)
+    assert.equal(option(args, '--change-set-name'), arnFor(createdName(stub)));
+  assert.deepEqual(commands(stub.calls).slice(-3), [
+    'delete-change-set',
+    'wait change-set-create-complete',
+    'delete-change-set',
+  ]);
+  assertMasked(result.output);
+});
+
+test('the cleanup wait may fail; the retry result comes from the service', async () => {
+  // The cleanup wait fails (the set ended FAILED, say), and the retry finds it gone.
+  const gone = stubAws({
+    fail: {
+      'wait change-set-create-complete': ['Waiter failed', 'Waiter failed again'],
+      'delete-change-set': [
+        STILL_CREATING,
+        'An error occurred (ChangeSetNotFound): ChangeSet does not exist',
+      ],
+    },
+  });
+  const result = await run(['true'], gone);
+  assert.equal(result.code, 1);
+  assert.match(result.output, /No change set to delete\.$/);
+  assertDeletedNotExecuted(gone, { deletes: 2 });
+});
+
+test('a retry that also fails is reported after the original stop', async () => {
+  const stub = stubAws({
+    fail: {
+      'wait change-set-create-complete': ['Waiter ChangeSetCreateComplete failed'],
+      'delete-change-set': STILL_CREATING,
+    },
+  });
+  const result = await run(['true'], stub);
+  assert.equal(result.code, 1);
+  const stop = result.lines.findIndex((line) =>
+    line.startsWith('STOP: aws wait change-set-create-complete failed'),
+  );
+  const cleanup = result.lines.findIndex((line) =>
+    line.startsWith('STOP: could not delete the change set: '),
+  );
+  assert.ok(stop >= 0 && cleanup > stop, result.output);
+  assert.equal(result.lines.length - 1, cleanup, 'the cleanup line comes last');
+  assertDeletedNotExecuted(stub, { deletes: 2 });
+  assertMasked(result.output);
+});
+
+test('a described ChangeSetId other than the created one is refused and the owned ARN deleted', async () => {
+  const stub = stubAws({
+    describeChangeSet: changeSet('true', {
+      ChangeSetId: arnFor('freeze-assets-true-20261212-000000-ffffff'),
+    }),
+  });
+  const result = await run(['true'], stub);
+  assert.equal(result.code, 1);
+  assert.match(result.output, /change set id: DIFFERENT/);
+  assert.match(result.output, /GATE: UNEXPECTED/);
+  assertDeletedNotExecuted(stub);
+  assert.deepEqual(result.prompts, []);
+  assertMasked(result.output);
+});
+
+test('a create response for another stack is refused and the owned ARN deleted', async () => {
+  const stub = stubAws();
+  const aws = stub.aws;
+  stub.aws = (args) => {
+    const out = aws(args);
+    if (args[1] !== 'create-change-set') return out;
+    return JSON.stringify({ ...JSON.parse(out), StackId: STACK_ID.replace('aaaa', 'abcd') });
+  };
+  const result = await run(['true'], stub);
+  assert.equal(result.code, 1);
+  assert.match(result.output, /stack id: DIFFERENT/);
+  assertDeletedNotExecuted(stub);
 });
 
 test('a proposed template other than the deployed one is refused and deleted', async () => {
