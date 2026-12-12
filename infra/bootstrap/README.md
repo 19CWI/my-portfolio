@@ -277,14 +277,8 @@ The current roles are under [GitHub deployment roles](#github-deployment-roles).
   and works on the ARN that CloudFormation returns. It stops, and deletes that change set, unless
   the change set is the one it created, on the stack's ID, with a proposed template equal to the
   deployed one, `FreezeAssets` as the only change and one in-place `Modify` of
-  `StagingBucketPolicy`. It executes only after you type `execute`. After
-  `STOP: could not delete the change set` or a Ctrl-C, recover as admin before rerunning:
-  `aws cloudformation list-change-sets --stack-name PortfolioToolkit`. Wait until the printed set
-  has left `CREATE_IN_PROGRESS`
-  (`aws cloudformation wait change-set-create-complete --stack-name PortfolioToolkit --change-set-name <name>`,
-  which fails harmlessly for a `FAILED` set), then run
-  `aws cloudformation delete-change-set --stack-name PortfolioToolkit --change-set-name <name>`.
-  Wait for the toolkit update, then run
+  `StagingBucketPolicy`. It executes only after you type `execute`. Wait for the toolkit update,
+  then run
   `pnpm release:verify <release-directory> <commit> <run-id> <assembly-sha256> <change-set-arn>`
   in a read-only administrator session. [It](../../scripts/verify-release-assets.mjs) exits nonzero
   unless the bucket policy holds the unconditional deny for all principals on the resolved release
@@ -292,6 +286,14 @@ The current roles are under [GitHub deployment roles](#github-deployment-roles).
   BucketDeployment source it reads is in the release manifest, and every frozen object has the
   SHA-256 of its release file. The GitHub build zips directory assets into the fingerprinted
   release, so the publisher uploads those exact archives. Don't execute after a failure.
+- **If `freeze-assets` leaves a change set behind** (`STOP: could not delete the change set`,
+  or an interruption while AWS was still working), recover as admin before rerunning. Take
+  `<name>` from its `Change set freeze-assets-…` line, and add `--profile admin --region us-east-1`
+  to each command:
+  1. `aws cloudformation list-change-sets --stack-name PortfolioToolkit` shows the set.
+  2. `aws cloudformation wait change-set-create-complete --stack-name PortfolioToolkit --change-set-name <name>`
+     waits until it has left `CREATE_IN_PROGRESS` (it fails harmlessly for a `FAILED` set).
+  3. `aws cloudformation delete-change-set --stack-name PortfolioToolkit --change-set-name <name>`.
 - Review the entire change set from the execute session. Approve any managed SES identity removal
   or replacement explicitly. Apply only the reviewed ARN. Wait for the application stack and run
   the smoke checks before the toolkit administrator reopens publication. Fetch the currently

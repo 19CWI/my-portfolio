@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import {
+  ask,
   changeSetName,
   cliOptions,
   decodeTemplate,
@@ -797,4 +799,16 @@ test('after the execute call the change set is never deleted', async () => {
     assert.equal(result.code, 1, Object.keys(fail)[0]);
     assert.ok(!commands(stub.calls).includes('delete-change-set'), Object.keys(fail)[0]);
   }
+});
+
+test('the prompt answers, and rejects with a stop when its input closes', async () => {
+  const answered = new PassThrough();
+  const answer = ask('Type: ', { input: answered, output: new PassThrough() });
+  answered.write('execute\n');
+  assert.equal(await answer, 'execute');
+
+  const closed = new PassThrough();
+  const abandoned = ask('Type: ', { input: closed, output: new PassThrough() });
+  closed.end();
+  await assert.rejects(abandoned, /no answer at the prompt \(input closed\)/);
 });

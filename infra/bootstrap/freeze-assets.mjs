@@ -370,10 +370,19 @@ const runAws = (args) =>
     env: { ...process.env, AWS_PAGER: '' },
   });
 
-async function ask(question) {
-  const readline = createInterface({ input: process.stdin, output: process.stdout });
+/**
+ * Asks once on a terminal. Closed input (EOF) and Ctrl-C reject with a Stop, so `main` deletes
+ * the change set and exits 1: readline's own question() never settles when its input closes.
+ */
+export async function ask(question, { input = process.stdin, output = process.stdout } = {}) {
+  const readline = createInterface({ input, output });
+  const abandoned = new Promise((_, reject) => {
+    readline.once('close', () => reject(new Stop('no answer at the prompt (input closed)')));
+    readline.once('SIGINT', () => reject(new Stop('interrupted at the prompt')));
+  });
+  abandoned.catch(() => {});
   try {
-    return await readline.question(question);
+    return await Promise.race([readline.question(question), abandoned]);
   } finally {
     readline.close();
   }
