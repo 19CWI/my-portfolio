@@ -15,7 +15,7 @@
 // Exit codes: 0 reviewed (even if the guard trips), 1 wrong or unavailable change set, 2 usage.
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -179,7 +179,7 @@ function displayPath(path) {
 
 /**
  * Creates a fresh, private directory for one bundle: `<root>/<label>`, or `<label>-2`, `-3`, …
- * when that one is already in use. Never reuses a non-empty directory.
+ * when that one already exists. Never reuses an existing directory.
  */
 function freshDirectory(root, label) {
   mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -189,8 +189,8 @@ function freshDirectory(root, label) {
       mkdirSync(dir, { mode: 0o700 });
       return dir;
     } catch (error) {
+      // Taken, even if empty: another run may have just created it.
       if (error.code !== 'EEXIST') throw error;
-      if (readdirSync(dir).length === 0) return dir;
     }
   }
   throw new Error('No free bundle directory for ' + label);

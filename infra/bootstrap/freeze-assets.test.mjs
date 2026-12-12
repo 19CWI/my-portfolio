@@ -421,6 +421,21 @@ test('a change set that was never created is fine to fail deleting', async () =>
   assertDeletedNotExecuted(stub);
 });
 
+test('a name that already exists belongs to another run, so it is never deleted', async () => {
+  const stub = stubAws({
+    fail: {
+      'create-change-set':
+        'An error occurred (AlreadyExistsException) when calling the CreateChangeSet operation',
+    },
+  });
+  const result = await run(['true'], stub);
+  assert.equal(result.code, 1);
+  assert.match(result.output, /STOP: aws create-change-set failed: .*AlreadyExists/);
+  const ran = commands(stub.calls);
+  assert.ok(!ran.includes('delete-change-set'));
+  assert.ok(!ran.includes('execute-change-set'));
+});
+
 test('a failing create waiter stops and deletes the owned change set', async () => {
   const stub = stubAws({
     fail: {

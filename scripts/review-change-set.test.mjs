@@ -1,5 +1,13 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { describe, it } from 'node:test';
@@ -453,6 +461,23 @@ describe('evidence bundles (L-02)', () => {
       assert.ok(
         second.lines.some((line) => /^Saved: .*run-2$/.test(line)),
         second.output,
+      );
+    } finally {
+      rmSync(workRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('never reuses an existing directory, even an empty one', async () => {
+    const workRoot = mkdtempSync(join(tmpdir(), 'review-change-set-bundles-'));
+    try {
+      // Another run may have just created it and not yet written its files.
+      mkdirSync(join(workRoot, 'run'));
+      const result = await review([REF, '--label', 'run'], stubAws(), { workRoot });
+      assert.equal(result.code, 0, result.output);
+      assert.deepEqual(readdirSync(join(workRoot, 'run')), []);
+      assert.ok(
+        result.lines.some((line) => /^Saved: .*run-2$/.test(line)),
+        result.output,
       );
     } finally {
       rmSync(workRoot, { recursive: true, force: true });

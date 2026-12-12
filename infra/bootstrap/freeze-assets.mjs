@@ -236,7 +236,7 @@ export async function main(argv, { aws, prompt, log = console.log }) {
     // 2. The change set, on the previous template: only FreezeAssets carries a value.
     name = changeSetName(want);
     log(`Change set ${name}`);
-    call([
+    const create = [
       'cloudformation',
       'create-change-set',
       ...owned(),
@@ -254,7 +254,14 @@ export async function main(argv, { aws, prompt, log = console.log }) {
           ? `ParameterKey=FreezeAssets,ParameterValue=${want}`
           : `ParameterKey=${key},UsePreviousValue=true`,
       ),
-    ]);
+    ];
+    try {
+      call(create);
+    } catch (error) {
+      // A set that already had this name isn't this run's: never delete it.
+      if (/AlreadyExists/.test(error.detail ?? '')) name = undefined;
+      throw error;
+    }
     call(['cloudformation', 'wait', 'change-set-create-complete', ...owned()]);
 
     // 3. The gate.
