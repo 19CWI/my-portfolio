@@ -586,7 +586,8 @@ under `infra/` (not `infra/bootstrap/`) and on a manual dispatch.
 3. **Freeze, then approve.** `execute` waits for `prod`. Before approving, set
    `FreezeAssets=true` through the toolkit review flow and wait for `UPDATE_COMPLETE`:
    `node infra/bootstrap/freeze-assets.mjs true` (admin profile) runs it for this parameter-only
-   update ([freeze procedure](infra/bootstrap/README.md#prepare-freeze-and-execute)). The job refuses if
+   update on the previous template, and refuses any other change
+   ([freeze procedure](infra/bootstrap/README.md#prepare-freeze-and-execute)). The job refuses if
    a later commit touched the infra, frontend or backend inputs ("Superseded by …: re-plan from
    main"), verifies the frozen release and its parameters, then executes exactly that change set.
    Without the freeze it executes nothing.

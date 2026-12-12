@@ -3,29 +3,30 @@
 //
 //   node infra/bootstrap/freeze-assets.mjs true|false [--profile admin] [--region us-east-1]
 //
-// It reuses the live toolkit template, so only the parameter changes. It refuses unless the
-// toolkit is settled, the value differs and no toolkit change set is waiting; then it creates the
-// change set, gates it (FreezeAssets plus one in-place Modify of StagingBucketPolicy, nothing
-// else), and executes it only after the operator types `execute`. It never prints an ARN or an
-// account ID. Exit codes: 0 done, 1 refused or stopped, 2 usage.
+// It refuses unless the toolkit is settled, the value differs and no toolkit change set is
+// waiting. It then creates its own uniquely named change set on the stack's previous template,
+// with FreezeAssets as the only value and every other parameter's previous value. It gates the
+// change set: the same stack ID, a proposed template equal to the deployed one, FreezeAssets as
+// the only change and one in-place Modify of StagingBucketPolicy, nothing else. It executes only
+// after the operator types `execute`, and deletes the change set on every other stop. It never
+// prints an ARN or an account ID. Exit codes: 0 done, 1 refused or stopped, 2 usage.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 export const STACK = 'PortfolioToolkit';
-/** CloudFormation's limit for a template passed inline, which `deploy` does without a bucket. */
-export const MAX_TEMPLATE_BYTES = 51200;
 const EXPECTED_ROW = 'Modify StagingBucketPolicy AWS::S3::BucketPolicy Replacement=False';
+const PARAMETER_KEY = /^[A-Za-z0-9]{1,255}$/;
 const USAGE =
   'Usage: node infra/bootstrap/freeze-assets.mjs true|false [--profile admin] [--region us-east-1]';
 
 /** Masks ARNs and 12-digit numbers (account IDs) in text that may come from AWS. */
 export const redact = (text) =>
   String(text)
-    .replace(/arn:aws[a-z-]*:[^\s"',]*/g, '<arn>')
+    .replace(/arn:aws[a-z-]*:[^\s"',\]]*/g, '<arn>')
     .replace(/\d{12}/g, '<account>');
 
 /** Parses `true|false [--profile <p>] [--region <r>]`, or undefined. */
@@ -47,42 +48,36 @@ export function cliOptions(argv) {
 }
 
 /**
- * The live toolkit template, compacted: `get-template`'s TemplateBody is a JSON string or an
- * already-parsed object. Throws unless it is the toolkit template and fits inline.
+ * A unique change-set name this run owns: `freeze-assets-<want>-<UTC yyyymmdd-HHMMss>-<6 hex>`.
+ * CloudFormation names match `[a-zA-Z][-a-zA-Z0-9]*`, at most 128 characters. The hyphen in the
+ * stamp keeps it from reading as a 12-digit account ID, which output masking would hide.
  */
-export function decodeTemplate(body) {
-  let template = body;
-  if (typeof body === 'string') {
-    try {
-      template = JSON.parse(body);
-    } catch {
-      throw new Error('The live template is not JSON.');
-    }
-  }
-  if (!template?.Resources?.WorkloadBoundary) {
-    throw new Error('Expected the PortfolioToolkit template (no WorkloadBoundary).');
-  }
-  const compact = JSON.stringify(template);
-  if (Buffer.byteLength(compact) > MAX_TEMPLATE_BYTES) {
-    throw new Error('The live template exceeds 51,200 bytes.');
-  }
-  return compact;
+export function changeSetName(want, now = new Date(), hex = randomBytes(3).toString('hex')) {
+  const digits = now.toISOString().replace(/\D/g, '');
+  return `freeze-assets-${want}-${digits.slice(0, 8)}-${digits.slice(8, 14)}-${hex}`;
 }
 
-/** The distinct change-set ARNs in `aws cloudformation deploy` output. */
-export const changeSetArns = (output) => [
-  ...new Set(String(output).match(/arn:aws[a-z-]*:cloudformation:[^\s:]+:\d{12}:changeSet\/\S+/g)),
-];
+/** A template from `get-template`'s TemplateBody: a JSON string or an already-parsed object. */
+export function decodeTemplate(body) {
+  if (body === undefined || body === null) throw new Error('The response has no template.');
+  if (typeof body !== 'string') return body;
+  try {
+    return JSON.parse(body);
+  } catch {
+    throw new Error('The template is not JSON.');
+  }
+}
 
 /**
- * The gate: the change set is the toolkit's, ready to execute, changes exactly FreezeAssets to
+ * The gate: the change set is the toolkit's (same stack ID as the stack read), ready to execute,
+ * on a proposed template structurally equal to the deployed one, changes exactly FreezeAssets to
  * `want` and holds exactly one row, an in-place Modify of StagingBucketPolicy. Returns the lines
  * to print and whether it passed. Only FreezeAssets' value is printed; another changed parameter
  * shows as `<changed>`, since values may be ARNs or addresses.
  */
-export function freezeGate(changeSet, currentParameters, want) {
+export function freezeGate({ changeSet, stack, want, deployedTemplate, proposedTemplate }) {
   const now = Object.fromEntries(
-    (currentParameters ?? []).map((parameter) => [
+    (stack?.Parameters ?? []).map((parameter) => [
       parameter.ParameterKey,
       parameter.ParameterValue,
     ]),
@@ -100,13 +95,20 @@ export function freezeGate(changeSet, currentParameters, want) {
       'Replacement=' + (change.Replacement ?? ''),
     ].join(' '),
   );
+  const sameStack = Boolean(stack?.StackId) && changeSet.StackId === stack.StackId;
+  const sameTemplate =
+    deployedTemplate !== undefined && isDeepStrictEqual(deployedTemplate, proposedTemplate);
   const lines = [
     ['change set', changeSet.StackName, changeSet.Status, changeSet.ExecutionStatus].join(' '),
+    'stack id: ' + (sameStack ? 'same' : 'DIFFERENT'),
+    'template: ' + (sameTemplate ? 'unchanged' : 'CHANGED'),
     'params changed: ' + (changed.join(' ') || 'none'),
     ...rows.map((row) => 'row ' + row),
   ].map(redact);
   const ok =
     changeSet.StackName === STACK &&
+    sameStack &&
+    sameTemplate &&
     changeSet.Status === 'CREATE_COMPLETE' &&
     changeSet.ExecutionStatus === 'AVAILABLE' &&
     !changeSet.NextToken &&
@@ -126,15 +128,7 @@ const freezeValue = (parameters) =>
 const settled = (status) =>
   typeof status === 'string' && status.endsWith('_COMPLETE') && !status.includes('ROLLBACK');
 
-export async function main(
-  argv,
-  {
-    aws,
-    prompt,
-    log = console.log,
-    workDir = join(homedir(), 'portfolio-releases', 'toolkit-freeze'),
-  },
-) {
+export async function main(argv, { aws, prompt, log = console.log }) {
   const options = cliOptions(argv);
   if (!options) {
     log(USAGE);
@@ -142,15 +136,26 @@ export async function main(
   }
   const { want } = options;
   const scope = ['--profile', options.profile, '--region', options.region];
-  const call = (args, what = args[1]) => {
+  /** Any non-zero exit is a stop, never output to parse. */
+  const call = (args) => {
     try {
       return aws([...args, ...scope]);
     } catch (error) {
+      const what = args[1] === 'wait' ? `wait ${args[2]}` : args[1];
       const detail = awsOutput(error);
-      throw new Stop(`aws ${what} failed` + (detail ? `: ${detail}` : ''));
+      const stop = new Stop(`aws ${what} failed` + (detail ? `: ${detail}` : ''));
+      stop.detail = detail;
+      throw stop;
     }
   };
-  const json = (args) => JSON.parse(call([...args, '--output', 'json']));
+  const json = (args) => {
+    const text = call([...args, '--output', 'json']);
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Stop(`aws ${args[1]} returned invalid JSON`);
+    }
+  };
   const stack = () =>
     json([
       'cloudformation',
@@ -158,20 +163,45 @@ export async function main(
       '--stack-name',
       STACK,
       '--query',
-      'Stacks[0].{StackStatus:StackStatus,Parameters:Parameters}',
+      'Stacks[0].{StackId:StackId,StackStatus:StackStatus,Parameters:Parameters}',
     ]);
-
-  // Once the change set exists, every exit that doesn't execute it deletes it. After the execute
-  // call it is left alone: it may have started even if the call failed.
-  let arn;
-  let executeCalled = false;
-  const removeChangeSet = () => {
-    if (!arn || executeCalled) return;
+  const template = (extra = []) => {
     try {
-      call(['cloudformation', 'delete-change-set', '--change-set-name', arn]);
+      return decodeTemplate(
+        json([
+          'cloudformation',
+          'get-template',
+          '--stack-name',
+          STACK,
+          '--template-stage',
+          'Original',
+          ...extra,
+          '--query',
+          'TemplateBody',
+        ]),
+      );
+    } catch (error) {
+      throw error instanceof Stop ? error : new Stop(error.message);
+    }
+  };
+
+  // From the create call on, this run owns the change set by name. Every exit that doesn't
+  // execute it deletes it. After the execute call it is left alone: it may have started even if
+  // the call failed.
+  let name;
+  let executeCalled = false;
+  const owned = () => ['--change-set-name', name, '--stack-name', STACK];
+  const removeChangeSet = () => {
+    if (!name || executeCalled) return;
+    try {
+      call(['cloudformation', 'delete-change-set', ...owned()]);
       log('Change set deleted.');
     } catch (error) {
-      log('STOP: could not delete the change set: ' + redact(error.message));
+      if (/ChangeSetNotFound|does not exist/.test(error.detail ?? '')) {
+        log('No change set to delete.');
+      } else {
+        log('STOP: could not delete the change set: ' + redact(error.message));
+      }
     }
   };
   try {
@@ -194,71 +224,57 @@ export async function main(
     if (summaries.some((summary) => summary.ExecutionStatus === 'AVAILABLE')) {
       throw new Stop('a toolkit change set is already AVAILABLE');
     }
-
-    // 2. The live template, compacted, in the private work folder.
-    let compact;
-    try {
-      compact = decodeTemplate(
-        json([
-          'cloudformation',
-          'get-template',
-          '--stack-name',
-          STACK,
-          '--template-stage',
-          'Original',
-          '--query',
-          'TemplateBody',
-        ]),
-      );
-    } catch (error) {
-      throw error instanceof Stop ? error : new Stop(error.message);
+    const keys = (before.Parameters ?? []).map((parameter) => parameter.ParameterKey);
+    if (!keys.includes('FreezeAssets') || !keys.every((key) => PARAMETER_KEY.test(key))) {
+      throw new Stop('unexpected toolkit parameter keys');
     }
-    mkdirSync(workDir, { recursive: true, mode: 0o700 });
-    const templateFile = join(workDir, 'toolkit-freeze-live.json');
-    writeFileSync(templateFile, compact, { mode: 0o600 });
-
-    // 3. The change set, not executed.
-    let output;
-    try {
-      output = aws([
-        'cloudformation',
-        'deploy',
-        '--stack-name',
-        STACK,
-        '--template-file',
-        templateFile,
-        '--capabilities',
-        'CAPABILITY_NAMED_IAM',
-        '--no-execute-changeset',
-        '--parameter-overrides',
-        `FreezeAssets=${want}`,
-        ...scope,
-      ]);
-    } catch (error) {
-      output = `${error.stdout ?? ''}${error.stderr ?? ''}`;
+    const deployedTemplate = template();
+    if (!deployedTemplate?.Resources?.WorkloadBoundary) {
+      throw new Stop('Expected the PortfolioToolkit template (no WorkloadBoundary).');
     }
-    const arns = changeSetArns(output);
-    if (arns.length !== 1) {
-      log(redact(output).trim());
-      throw new Stop('no single new change-set ARN');
-    }
-    [arn] = arns;
 
-    // 4. The gate.
-    const changeSet = json(['cloudformation', 'describe-change-set', '--change-set-name', arn]);
-    writeFileSync(join(workDir, 'freeze-change-set.json'), JSON.stringify(changeSet, null, 2), {
-      mode: 0o600,
+    // 2. The change set, on the previous template: only FreezeAssets carries a value.
+    name = changeSetName(want);
+    log(`Change set ${name}`);
+    call([
+      'cloudformation',
+      'create-change-set',
+      ...owned(),
+      '--change-set-type',
+      'UPDATE',
+      '--use-previous-template',
+      '--capabilities',
+      'CAPABILITY_NAMED_IAM',
+      '--output',
+      'json',
+      // Shorthand, one list item per argument: no quoting, so nothing differs on Windows.
+      '--parameters',
+      ...keys.map((key) =>
+        key === 'FreezeAssets'
+          ? `ParameterKey=FreezeAssets,ParameterValue=${want}`
+          : `ParameterKey=${key},UsePreviousValue=true`,
+      ),
+    ]);
+    call(['cloudformation', 'wait', 'change-set-create-complete', ...owned()]);
+
+    // 3. The gate.
+    const changeSet = json(['cloudformation', 'describe-change-set', ...owned()]);
+    const gate = freezeGate({
+      changeSet,
+      stack: stack(),
+      want,
+      deployedTemplate,
+      proposedTemplate: template(['--change-set-name', name]),
     });
-    const gate = freezeGate(changeSet, stack().Parameters, want);
     for (const line of gate.lines) log(line);
     log(gate.ok ? 'GATE: ok' : 'GATE: UNEXPECTED');
     if (!gate.ok) throw new Stop('unexpected change set (not executed)');
 
-    // 5. Confirmation, then execution.
+    // 4. Confirmation, then execution.
     const answer = await prompt(`Type 'execute' to set FreezeAssets=${want}: `);
     if (String(answer ?? '').trim() !== 'execute') throw new Stop('not confirmed');
     executeCalled = true;
-    call(['cloudformation', 'execute-change-set', '--change-set-name', arn]);
+    call(['cloudformation', 'execute-change-set', ...owned()]);
     call(['cloudformation', 'wait', 'stack-update-complete', '--stack-name', STACK]);
     const after = stack();
     log(`${STACK}: ${after.StackStatus}, FreezeAssets=${freezeValue(after.Parameters)}`);

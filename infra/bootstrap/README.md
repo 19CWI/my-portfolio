@@ -270,9 +270,12 @@ The current roles are under [GitHub deployment roles](#github-deployment-roles).
   have the toolkit administrator fetch the current toolkit template with `fetch_toolkit_template`
   and set `FreezeAssets=true` as the sole parameter override, using the compact file and the
   [toolkit review steps](#update-the-toolkit). For this parameter-only freeze,
-  `node infra/bootstrap/freeze-assets.mjs true` runs those steps: it reuses the live template,
-  stops unless the change set is `FreezeAssets` plus one in-place `Modify` of
-  `StagingBucketPolicy`, and executes only after you type `execute`. Wait for the toolkit update, then run
+  `node infra/bootstrap/freeze-assets.mjs true` runs those steps. It creates its own uniquely
+  named change set with `--use-previous-template`, sending only `FreezeAssets` and
+  `UsePreviousValue` for every other parameter. It stops, and deletes that change set, unless the
+  change set has the stack's ID, a proposed template equal to the deployed one, `FreezeAssets` as
+  the only change and one in-place `Modify` of `StagingBucketPolicy`. It executes only after you
+  type `execute`. Wait for the toolkit update, then run
   `pnpm release:verify <release-directory> <commit> <run-id> <assembly-sha256> <change-set-arn>`
   in a read-only administrator session. [It](../../scripts/verify-release-assets.mjs) exits nonzero
   unless the bucket policy holds the unconditional deny for all principals on the resolved release
