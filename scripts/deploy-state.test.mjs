@@ -178,6 +178,12 @@ const brokenGit = (args) => {
   throw Object.assign(new Error('fatal'), { status: 128 });
 };
 
+/** A history stub whose `git fetch` fails, as with no network. */
+function failingFetchGit(args) {
+  if (args[0] === 'fetch') throw Object.assign(new Error('network'), { status: 128 });
+  return stubGit()(args);
+}
+
 describe('pendingDeploys', () => {
   it('refreshes origin/main once, before the first history comparison', async () => {
     const git = stubGit();
@@ -190,11 +196,7 @@ describe('pendingDeploys', () => {
   });
 
   it('fails closed when origin/main cannot be refreshed', async () => {
-    const git = (args) => {
-      if (args[0] === 'fetch') throw Object.assign(new Error('network'), { status: 128 });
-      return stubGit()(args);
-    };
-    const result = await state({ git });
+    const result = await state({ git: failingFetchGit });
     assert.equal(result.frontend, true);
     assert.equal(result.backend, true);
     assert.deepEqual(result.reasons.frontend, ['could not determine the main branch']);
