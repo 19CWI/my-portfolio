@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { describe, it } from 'node:test';
 import { guardCli, lambdaChanged, siteEdgeChanged } from './prepare-release.mjs';
 import {
@@ -110,7 +110,8 @@ describe('cliOptions', () => {
   it('takes the reference, a label and the session options', () => {
     assert.deepEqual(cliOptions([REF]), {
       ref: REF,
-      label: 'portfolio-release-1',
+      // One directory per change set: the name plus its uuid.
+      label: 'portfolio-release-1-0f4c1e2a-1111-2222-3333-444455556666',
       profile: 'portfolio-execute',
       region: 'us-east-1',
       stack: 'PortfolioStack',
@@ -159,8 +160,22 @@ function stubAws({ pages = [fixture()], deployedBody = deployed, proposedBody = 
   return { aws, calls };
 }
 
-async function review(argv, stub) {
-  const workRoot = mkdtempSync(join(tmpdir(), 'review-change-set-test-'));
+/** Every file under `root`, by its path relative to `root` with `/` separators. */
+function tree(root) {
+  if (!existsSync(root)) return {};
+  return Object.fromEntries(
+    readdirSync(root, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => {
+        const path = join(entry.parentPath, entry.name);
+        return [relative(root, path).replaceAll('\\', '/'), readFileSync(path, 'utf8')];
+      }),
+  );
+}
+
+/** Runs one review. With `workRoot`, the caller owns (and removes) the work folder. */
+async function review(argv, stub, { workRoot: shared } = {}) {
+  const workRoot = shared ?? mkdtempSync(join(tmpdir(), 'review-change-set-test-'));
   const lines = [];
   try {
     const code = await main(argv, { aws: stub.aws, log: (line) => lines.push(line), workRoot });
@@ -171,14 +186,21 @@ async function review(argv, stub) {
         return undefined;
       }
     };
+    const files = tree(workRoot);
+    const diagnostics = Object.entries(files)
+      .filter(([path]) => path.startsWith('_diagnostics/'))
+      .map(([, text]) => text)
+      .join('\n');
     return {
       code,
       lines,
       output: lines.join('\n'),
+      files,
+      diagnostics,
       saved: { changeSet: read('change-set.json'), proposed: read('proposed.json') },
     };
   } finally {
-    rmSync(workRoot, { recursive: true, force: true });
+    if (!shared) rmSync(workRoot, { recursive: true, force: true });
   }
 }
 
@@ -294,18 +316,165 @@ describe('main', () => {
     }
   });
 
-  it('stops with exit 1 and a masked message when AWS refuses', async () => {
+  it('refuses before writing anything', async () => {
+    const stub = stubAws({ pages: [{ ...fixture(), Status: 'FAILED' }] });
+    const result = await review([REF, '--label', 'run'], stub);
+    assert.equal(result.code, 1);
+    assert.deepEqual(result.files, {});
+  });
+});
+
+const SENTINEL = 'SENTINEL-private-value-7f3a';
+
+/** The stub, with `command` failing: a CLI error, or output that is not JSON. */
+function breaking(stub, command, how) {
+  const aws = stub.aws;
+  stub.aws = (args) => {
+    if (args[1] !== command) return aws(args);
+    stub.calls.push(args);
+    if (how === 'invalid JSON') return `{"Changes": [ ${SENTINEL}`;
+    const error = new Error(`Command failed: aws ${args.join(' ')} ${SENTINEL}`);
+    error.status = 255;
+    error.stdout = SENTINEL;
+    error.stderr = `An error occurred (ChangeSetNotFound): ChangeSet [${ARN}] does not exist ${SENTINEL}`;
+    throw error;
+  };
+  return stub;
+}
+
+describe('shareable output on failure (L-01)', () => {
+  for (const [command, how, message] of [
+    ['describe-change-set', 'aws error', 'STOP: describe-change-set failed (aws error)'],
+    ['describe-change-set', 'invalid JSON', 'STOP: describe-change-set failed (invalid JSON)'],
+    ['get-template', 'aws error', 'STOP: get-template failed (aws error)'],
+    ['get-template', 'invalid JSON', 'STOP: get-template failed (invalid JSON)'],
+    ['get-caller-identity', 'aws error', 'STOP: get-caller-identity failed (aws error)'],
+  ]) {
+    it(`${command} (${how}) prints a fixed message; the details go to the private log`, async () => {
+      const result = await review([REF, '--label', 'run'], breaking(stubAws(), command, how));
+      assert.equal(result.code, 1);
+      assert.ok(result.lines.includes(message), result.output);
+      assert.ok(!result.output.includes(SENTINEL), result.output);
+      assert.ok(!result.output.includes('ChangeSetNotFound'), result.output);
+      assertMasked(result.output);
+      // The details reach only the private log, whose path is printed without an ARN.
+      assert.ok(result.diagnostics.includes(SENTINEL), 'the private log has the details');
+      const pointer = result.lines.find((line) => line.startsWith('Details (private): '));
+      assert.ok(pointer, result.output);
+      assert.match(pointer, /_diagnostics[\\/]run-\d{8}-\d{6}-[0-9a-f]{6}\.log$/);
+      // A failed review leaves no evidence bundle.
+      assert.deepEqual(
+        Object.keys(result.files).filter((path) => !path.startsWith('_diagnostics/')),
+        [],
+      );
+    });
+  }
+
+  it('an unexpected error prints no exception text', async () => {
     const stub = stubAws();
     const aws = stub.aws;
     stub.aws = (args) => {
-      if (args[1] !== 'describe-change-set') return aws(args);
-      const error = new Error(`Command failed: aws ${args.join(' ')}`);
-      error.stderr = `An error occurred (ChangeSetNotFound): ChangeSet [${ARN}] does not exist`;
-      throw error;
+      if (args[1] === 'get-template') throw new TypeError(`boom ${SENTINEL}`);
+      return aws(args);
     };
-    const result = await review([REF], stub);
+    // A TypeError has no CLI exit status: it is not an AWS error, and is still contained.
+    const result = await review([REF, '--label', 'run'], stub);
     assert.equal(result.code, 1);
-    assert.match(result.output, /STOP: aws describe-change-set failed: .*ChangeSetNotFound/);
-    assertMasked(result.output);
+    assert.ok(result.lines.includes('STOP: review failed (unexpected error)'), result.output);
+    assert.ok(!result.output.includes(SENTINEL));
+    assert.ok(result.diagnostics.includes(SENTINEL));
+  });
+});
+
+/** The files of one bundle directory, by name. */
+const bundle = (files, dir) =>
+  Object.fromEntries(
+    Object.entries(files)
+      .filter(([path]) => path.startsWith(dir + '/'))
+      .map(([path, text]) => [path.slice(dir.length + 1), text]),
+  );
+
+describe('evidence bundles (L-02)', () => {
+  it('keeps each review in its own complete directory', async () => {
+    const workRoot = mkdtempSync(join(tmpdir(), 'review-change-set-bundles-'));
+    try {
+      const first = await review([REF, '--label', 'run'], stubAws(), { workRoot });
+      assert.equal(first.code, 0, first.output);
+      const saved = bundle(first.files, 'run');
+      assert.deepEqual(Object.keys(saved).toSorted(), [
+        'change-set.json',
+        'deployed.json',
+        'proposed.json',
+        'review.json',
+      ]);
+      assert.deepEqual(JSON.parse(saved['review.json']), {
+        changeSet: REF,
+        stack: 'PortfolioStack',
+        region: 'us-east-1',
+        reviewedAt: JSON.parse(saved['review.json']).reviewedAt,
+      });
+      assert.ok(!saved['review.json'].includes(ACCOUNT));
+
+      // A refused and a failing review under the same label leave the first bundle intact.
+      const refused = await review(
+        [REF, '--label', 'run'],
+        stubAws({ pages: [{ ...fixture(), ExecutionStatus: 'UNAVAILABLE' }] }),
+        { workRoot },
+      );
+      assert.equal(refused.code, 1);
+      const failing = await review(
+        [REF, '--label', 'run'],
+        breaking(
+          stubAws({ proposedBody: { Resources: { Other: {} } } }),
+          'get-template',
+          'aws error',
+        ),
+        { workRoot },
+      );
+      assert.equal(failing.code, 1);
+      assert.deepEqual(bundle(failing.files, 'run'), saved);
+      assert.deepEqual(
+        Object.keys(failing.files).filter(
+          (path) => !path.startsWith('run/') && !path.startsWith('_diagnostics/'),
+        ),
+        [],
+      );
+
+      // The next successful review gets its own sibling directory.
+      const second = await review(
+        [REF, '--label', 'run'],
+        stubAws({ proposedBody: { Resources: { Other: {} } } }),
+        { workRoot },
+      );
+      assert.equal(second.code, 0, second.output);
+      assert.deepEqual(bundle(second.files, 'run'), saved);
+      const next = bundle(second.files, 'run-2');
+      assert.deepEqual(JSON.parse(next['proposed.json']), { Resources: { Other: {} } });
+      assert.ok(
+        second.lines.some((line) => /^Saved: .*run-2$/.test(line)),
+        second.output,
+      );
+    } finally {
+      rmSync(workRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('runs the guard on the reviewed objects, not on re-read files', async () => {
+    const stub = stubAws();
+    const lines = [];
+    const workRoot = mkdtempSync(join(tmpdir(), 'review-change-set-guard-'));
+    try {
+      // Saving is stubbed out: the guard must still see the downloaded change set.
+      const code = await main([REF, '--label', 'run'], {
+        aws: stub.aws,
+        log: (line) => lines.push(line),
+        workRoot,
+        writeBundle: () => join(workRoot, 'nowhere'),
+      });
+      assert.equal(code, 0);
+      assert.ok(lines.includes('Guard: tripped'), lines.join('\n'));
+    } finally {
+      rmSync(workRoot, { recursive: true, force: true });
+    }
   });
 });

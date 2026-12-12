@@ -594,10 +594,12 @@ under `infra/` (not `infra/bootstrap/`) and on a manual dispatch.
 
    Before freezing, review the change set with
    `node scripts/review-change-set.mjs <name>/<uuid>` (the end of the plan job's
-   `Prepared change set: …` line; execute profile). It saves the plain change set and both
-   templates under `~/portfolio-releases/change-sets/`, and prints the template diff paths, every
-   row and detail, the replayed guard and the chain flags, with no values, ARNs or account ID.
-   Share only that output.
+   `Prepared change set: …` line; execute profile). Once the change set checks out, it saves the
+   plain change set, both templates and a provenance record together in a new directory under
+   `~/portfolio-releases/change-sets/` (one per review, never overwritten). It prints the template
+   diff paths, every row and detail, the replayed guard and the chain flags, with no values, ARNs
+   or account ID. A failure prints only the operation and a category, and the details go to a
+   private log under `_diagnostics/`. Share only the printed output.
 
 4. **Chained deploys.** `backend` and `frontend` call [backend CD](#backend-cd) and
    [frontend CD](#frontend-cd) when the change set touched the function or the site edge, or when
