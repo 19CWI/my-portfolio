@@ -479,7 +479,7 @@ On the SPF path, the record stays in the stack:
     - It had two `Modify` rows, both `Replacement=False`, with every detail `Never`.
     - After execution: `UPDATE_COMPLETE`, the tokens deployed, and the deployed statement IDs
       match.
-- [ ] **B2: The release = I4 case 2.** Run [the case 2 script](2026-12-02-publication-and-cicd.md#task-i4-reusable-release-build-and-cd-inframyml)
+- [x] **B2: The release = I4 case 2.** Run [the case 2 script](2026-12-02-publication-and-cicd.md#task-i4-reusable-release-build-and-cd-inframyml)
       exactly as written ("Merge change A" means merge PR 2), with these additions:
   - **Change-set inspection (operator, read-only), for A, A′ and R.** The pipeline summary has
     only the guard result and the `re-evaluated only` labels, so the operator collects the rest
@@ -596,16 +596,19 @@ On the SPF path, the record stays in the stack:
   - **Record** every run ID the script asks for, plus F-01's chained claims
     (`workflow_ref` = `cd-infra.yml@refs/heads/main`).
 
-#### B2 evidence so far (2026-12-11, interim)
+#### B2 evidence (2026-12-11 to 2026-12-12)
 
-| Step                      | Run                                                        | Result                                                                                                                                                                                                                                                               |
-| ------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A: merge #64 (`163c86b`)  | Infra CD #2 `48873120257`                                  | Plan as expected (see below). Execute approved without a freeze after B: "Superseded by `7eb6343…`", and the stack is unchanged (`LastUpdatedTime` still 2026-12-10).                                                                                                |
-| B: merge #65 (`7eb6343`)  | Backend CD #7 `48875434219`, Frontend CD #10 `48875434360` | Both **queued behind A's waiting `execute`** in `prod-write`. After A refused, backend promoted version 4 (previous 3), and frontend deployed.                                                                                                                       |
-| A′: dispatch at `7eb6343` | Infra CD #3 `48877156731`                                  | Without the freeze: "The asset freeze is not in effect". Frozen and re-run: `UPDATE_COMPLETE` and the SPF record created. The backend promoted version 5, whose `live` description ended in `; I4 case 2`. The frontend deployed and `complete` was green. Reopened. |
-| R: merge #66 (`824534f`)  | Infra CD #4 `48882215864`                                  | Frozen, then executed: `UPDATE_COMPLETE`. C merged about 40 s after `execute` finished. **Deviations** (below).                                                                                                                                                      |
-| C: merge #67 (`270b8b5`)  | Frontend CD #11 `48883393987`                              | Deployed C.                                                                                                                                                                                                                                                          |
-| R′: dispatch at `270b8b5` | Infra CD #5 `48884388943`                                  | `has-changes=false`. Execute, backend and frontend skipped, and `complete` green.                                                                                                                                                                                    |
+| Step                      | Run                                                        | Result                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------- | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A: merge #64 (`163c86b`)  | Infra CD #2 `48873120257`                                  | Plan as expected (see below). Execute approved without a freeze after B: "Superseded by `7eb6343…`", and the stack is unchanged (`LastUpdatedTime` still 2026-12-10).                                                                                                                                                                                      |
+| B: merge #65 (`7eb6343`)  | Backend CD #7 `48875434219`, Frontend CD #10 `48875434360` | Both **queued behind A's waiting `execute`** in `prod-write`. After A refused, backend promoted version 4 (previous 3), and frontend deployed.                                                                                                                                                                                                             |
+| A′: dispatch at `7eb6343` | Infra CD #3 `48877156731`                                  | Without the freeze: "The asset freeze is not in effect". Frozen and re-run: `UPDATE_COMPLETE` and the SPF record created. The backend promoted version 5, whose `live` description ended in `; I4 case 2`. The frontend deployed and `complete` was green. Reopened.                                                                                       |
+| R: merge #66 (`824534f`)  | Infra CD #4 `48882215864`                                  | Frozen, then executed: `UPDATE_COMPLETE`. C merged about 40 s after `execute` finished. **Deviations** (below).                                                                                                                                                                                                                                            |
+| C: merge #67 (`270b8b5`)  | Frontend CD #11 `48883393987`                              | Deployed C.                                                                                                                                                                                                                                                                                                                                                |
+| R′: dispatch at `270b8b5` | Infra CD #5 `48884388943`                                  | `has-changes=false`. Execute, backend and frontend skipped, and `complete` green.                                                                                                                                                                                                                                                                          |
+| D1: dispatch at `fcdf367` | Infra CD #6 `48893694864`                                  | Sub-case D, with `VITE_SITE_URL` set to `https://www.iwamototech.ca`. The plan reported "frontend: pending: the live frontend build differs from this run's build" and nothing to execute. After E merged, the chained frontend refused with "Superseded by `ad0cd98…`", so the wrong-URL build never shipped. `complete` failed with "Pending: frontend". |
+| E: merge #69 (`ad0cd98`)  | Frontend CD #12 `48894233551`                              | Built with `VITE_SITE_URL` restored to `https://iwamototech.ca` and deployed. The live `/about` canonical link and `og:url` are `https://iwamototech.ca/about`.                                                                                                                                                                                            |
+| D2: dispatch at `ad0cd98` | Infra CD #7 `48894882813`                                  | Nothing pending. Execute, backend and frontend skipped, and `complete` green.                                                                                                                                                                                                                                                                              |
 
 - **Change sets** were inspected for A, A′ and R with the property-values diff and summary, and
   with the change set as the guard reads it. Run each check from the repo root.
@@ -627,6 +630,9 @@ On the SPF path, the record stays in the stack:
   `cygpath -m` first.
 - **A′ DNS check:** two authoritative name servers answered `"v=spf1 -all"`. The A′ contact email
   had `SPF: PASS` (SES IP), `DKIM: 'PASS'` with domain `iwamototech.ca`, and `DMARC: 'PASS'`.
+- **Chained deploy claims (F-01):** A′'s chained backend and frontend both printed
+  `workflow_ref: 19CWI/my-portfolio/.github/workflows/cd-infra.yml@refs/heads/main`, with
+  `job_workflow_ref` naming the called `cd-backend.yml` or `cd-frontend.yml` `@refs/heads/main`.
 - **Deviations in R:**
   - **R's chained frontend was rejected at its approval gate,** and **R's chained backend was
     approved**. It's the opposite of the script: the review dialog lists both waiting
@@ -639,16 +645,27 @@ On the SPF path, the record stays in the stack:
       frontend in R′.
   - **R's `complete` reported "Pending: frontend: the recorded frontend commit is not on main",
     not "Pending: backend".**
-    - Cause: in a push-triggered run, `actions/checkout` fetches every branch, then force-moves
+    - Cause: in every run, pushed or dispatched (D1 showed the same), `actions/checkout` fetches every branch, then force-moves
       `refs/remotes/origin/main` to the run's own commit (`270b8b5...824534f (forced update)`).
     - `deploy-state.mjs` compares records against `origin/main`. A run that a later commit has
       overtaken therefore sees that commit as off `main`.
     - It fails closed (a red run and a re-plan, which R′ did), but the reason is wrong. The
-      plan's expectation that "the frontend isn't pending" can't hold in a push run.
-    - **Follow-up:** `deploy-state.mjs` fetches `main` explicitly before comparing, with a test
-      for an overtaken push run.
-- [ ] **W: withdraw the apex TXT grant** ([step W](#step-w-withdraw-the-apex-txt-grant-every-path))
+      plan's expectation that "the frontend isn't pending" couldn't hold in an overtaken run.
+    - **Fixed in #70 (`284f9a1`):** `deploy-state.mjs` fetches `main` explicitly before
+      comparing, and fails closed if the fetch fails. A real-git test covers an overtaken run.
+      Infra CD #8 `49047674679`, dispatched after the merge, was green with both components current.
+- [x] **W: withdraw the apex TXT grant** ([step W](#step-w-withdraw-the-apex-txt-grant-every-path))
       once the rollout settles, on every path, including a rollout stopped after B1.
+  - **Done 2026-12-12** after #70 (`284f9a1`). Its own deploys succeeded without changing anything that
+    serves: Backend CD #8 `49047370114` reused version 4, and Frontend CD #13 `49047370124`
+    republished the same build.
+  - The toolkit change set had exactly one row, a `Modify` of `MailDomainProvisioningPolicy`
+    (`Replacement=False`, one `PolicyDocument` detail), and no parameter, rule, condition or
+    output changes. The template diff removed only `ApexSpfRecord`.
+  - After `UPDATE_COMPLETE`, the mail-domain policy holds `ContactDomainIdentity`,
+    `MailDkimRecords`, `MailFromRecords`, `DmarcRecord` and `FindHostedZonesForRecordImport`.
+    The execution role is unchanged since B1, and `FreezeAssets` is `false`.
+  - Two authoritative name servers still answer `"v=spf1 -all"` for `iwamototech.ca`.
 
 ## Part C — Deferred to #24, after #22
 
@@ -677,7 +694,7 @@ On the SPF path, the record stays in the stack:
     production access is enabled and the IAM recipient condition is what keeps mail owner-only.
   - This plan: the 0.1 result.
   - Commit `docs: record SES production access`.
-- [ ] **D1 (agent, one docs PR after B2):**
+- [x] **D1 (agent, one docs PR after B2):**
   - ROADMAP: #24 left blocked on #22. On the marker-only path, E5 is deferred, and #22's
     inventory names the existing apex TXT set instead of `v=spf1 -all`.
   - Publication plan: the J2 table gains the case 2 run IDs, and "I4 case 2" moves to done.

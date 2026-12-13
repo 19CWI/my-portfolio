@@ -150,10 +150,10 @@ launch content and post-launch operations.
     becomes available once Cloudflare is the zone's DNS (#22), which also moves `_dmarc` into
     Terraform. Then add its `rua` to the record, and once 14 days of reports show only SES with
     aligned DKIM, move from `p=none` to `quarantine`, and after 14 more days to `reject`. The SES
-    follow-ups that don't wait for #22 (an apex `v=spf1 -all` record, a narrower
-    certificate-validation DNS grant in the toolkit, the production-access records) are in the
-    [SES and email follow-ups plan](docs/superpowers/plans/2026-12-11-ses-email-followups.md),
-    whose release is `cd-infra`'s verification case 2 (I4).
+    follow-ups that didn't wait for #22 are done (2026-12-12): the apex `v=spf1 -all` record is
+    live, the toolkit's certificate-validation grant names exact records, and its temporary apex
+    TXT grant is withdrawn. Their release was `cd-infra`'s verification case 2 (I4); see the
+    [SES and email follow-ups plan](docs/superpowers/plans/2026-12-11-ses-email-followups.md).
 
 Phase 3 ideas below stay unranked until they're needed.
 
