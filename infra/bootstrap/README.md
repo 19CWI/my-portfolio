@@ -55,10 +55,13 @@ filter and SES event destination. A second managed policy covers the imported SE
 (read and update only, never create or delete) and its DKIM, MAIL FROM and DMARC records, allowed by
 record name and type only, plus `route53:ListHostedZones`, which the record read handler needs to
 import them. The three DKIM names are pinned by the `DkimToken1`–`DkimToken3` parameters, so the
-role can't publish another DKIM selector for the domain. The policy also grants apex TXT access
-(`ApexSpfRecord`): TXT changes at the apex name with any value, since Route 53 conditions can't scope a
-record's value. The stack's `v=spf1 -all` record, which the stack creates rather than imports, is its
-only writer. A rule rejects the `unused` defaults once
+role can't publish another DKIM selector for the domain. The temporary apex TXT grant
+(`ApexSpfRecord`) was withdrawn once the stack had created its `v=spf1 -all` record (step W of the
+[follow-ups plan](../../docs/superpowers/plans/2026-12-11-ses-email-followups.md)). The stack
+retains that record (`RetainExceptOnCreate` / `Retain`), so later updates that leave it unchanged
+make no Route 53 call for it. Any change to the apex TXT record first needs the grant re-added
+through a reviewed toolkit update (or moves to Terraform with roadmap #22). A rule rejects the
+`unused` defaults once
 `DomainName` is set. Take the values from `cdk.json` with
 `node.exe infra/bootstrap/dkim-token-overrides.mjs`, which prints the `--parameter-overrides`
 arguments; later toolkit updates keep them. If the SES identity is ever recreated, its DKIM tokens
@@ -266,7 +269,16 @@ The current roles are under [GitHub deployment roles](#github-deployment-roles).
 - Record the prepared change-set ARN and verified artifact digest. Finish all preparation and
   have the toolkit administrator fetch the current toolkit template with `fetch_toolkit_template`
   and set `FreezeAssets=true` as the sole parameter override, using the compact file and the
-  [toolkit review steps](#update-the-toolkit). Wait for the toolkit update, then run
+  [toolkit review steps](#update-the-toolkit). For this parameter-only freeze,
+  `node infra/bootstrap/freeze-assets.mjs true` runs those steps. It refuses while any toolkit
+  change set is being created, available or executing. It creates its own change set with
+  `--use-previous-template`, sending only `FreezeAssets` and `UsePreviousValue` for every other
+  parameter. It prints the name as `Change set freeze-assets-<true|false>-<yyyymmdd-HHMMss>-<hex>`
+  and works on the ARN that CloudFormation returns. It stops, and deletes that change set, unless
+  the change set is the one it created, on the stack's ID, with a proposed template equal to the
+  deployed one, `FreezeAssets` as the only change and one in-place `Modify` of
+  `StagingBucketPolicy`. It executes only after you type `execute`. Wait for the toolkit update,
+  then run
   `pnpm release:verify <release-directory> <commit> <run-id> <assembly-sha256> <change-set-arn>`
   in a read-only administrator session. [It](../../scripts/verify-release-assets.mjs) exits nonzero
   unless the bucket policy holds the unconditional deny for all principals on the resolved release
@@ -274,11 +286,23 @@ The current roles are under [GitHub deployment roles](#github-deployment-roles).
   BucketDeployment source it reads is in the release manifest, and every frozen object has the
   SHA-256 of its release file. The GitHub build zips directory assets into the fingerprinted
   release, so the publisher uploads those exact archives. Don't execute after a failure.
+- **If `freeze-assets` leaves a change set behind** (`STOP: could not delete the change set`,
+  or an interruption while AWS was still working), recover as admin before rerunning. Take
+  `<name>` from its `Change set freeze-assets-…` line, and add `--profile admin --region us-east-1`
+  to each command:
+  1. `aws cloudformation list-change-sets --stack-name PortfolioToolkit` shows the set. If its
+     `ExecutionStatus` is `EXECUTE_IN_PROGRESS` or `EXECUTE_COMPLETE`, the execute was submitted:
+     don't delete anything. Run
+     `aws cloudformation wait stack-update-complete --stack-name PortfolioToolkit`, then read
+     `FreezeAssets` from `describe-stacks` and treat that as the current state.
+  2. `aws cloudformation wait change-set-create-complete --stack-name PortfolioToolkit --change-set-name <name>`
+     waits until it has left `CREATE_IN_PROGRESS` (it fails harmlessly for a `FAILED` set).
+  3. `aws cloudformation delete-change-set --stack-name PortfolioToolkit --change-set-name <name>`.
 - Review the entire change set from the execute session. Approve any managed SES identity removal
   or replacement explicitly. Apply only the reviewed ARN. Wait for the application stack and run
   the smoke checks before the toolkit administrator reopens publication. Fetch the currently
   deployed toolkit template, then repeat the toolkit review steps with `FreezeAssets=false` as
-  the sole parameter override.
+  the sole parameter override (`node infra/bootstrap/freeze-assets.mjs false`).
 - Handle `UPDATE_ROLLBACK_FAILED` with the separate AWS recovery operator. Review the failed
   rollback operation, repair the scoped permission if necessary, and continue the rollback.
   Restore the intended execution role after any use of a recovery execution role.

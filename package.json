@@ -15,7 +15,7 @@
     "synth": "turbo run synth",
     "synth:check": "turbo run synth:check",
     "check": "pnpm lint && pnpm format:check && pnpm test:tools && turbo run typecheck test build synth:check && pnpm test:csp",
-    "test:tools": "node --test scripts/*.test.mjs infra/bootstrap/policy.test.mjs",
+    "test:tools": "node --test scripts/*.test.mjs infra/bootstrap/policy.test.mjs infra/bootstrap/freeze-assets.test.mjs",
     "test:csp": "node scripts/csp-coverage.mjs frontend/dist infra/cdk.check.out",
     "lint": "oxlint --deny-warnings",
     "format": "prettier --write .",

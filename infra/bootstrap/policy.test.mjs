@@ -665,7 +665,6 @@ test('the mail-domain policy is a separate managed policy on the execution role'
       'MailDkimRecords',
       'MailFromRecords',
       'DmarcRecord',
-      'ApexSpfRecord',
       'FindHostedZonesForRecordImport',
     ],
   );
@@ -714,41 +713,55 @@ test('the stack execution role reads and updates only the domain SES identity', 
   );
 });
 
-const resolveMailName = (value) =>
+const resolveMailName = (value, values = mailValues) =>
   (typeof value === 'string' ? value : (value['Fn::Sub'] ?? `\${${value.Ref}}`)).replace(
     /\$\{(DomainName|DkimToken[1-3]|CertValidationToken[12])\}/g,
-    (_, name) => mailValues[name],
+    (_, name) => values[name],
   );
 
-test('Route 53 changes are limited to the site, certificate-validation and mail names and types', () => {
-  const recordStatements = [
-    ...statements('CloudFormationExecutionRole'),
-    ...alarmStatements,
-    ...mailStatements,
-  ].filter((statement) => [statement.Action].flat().includes('route53:ChangeResourceRecordSets'));
-  const allowed = (name, type) =>
+const recordChangeStatements = (list) =>
+  list.filter((statement) =>
+    [statement.Action].flat().includes('route53:ChangeResourceRecordSets'),
+  );
+
+/**
+ * Whether any of `recordStatements` allows changing the record `name` of `type`, with the
+ * parameters taken from `values`. Route 53's normalized names carry no trailing dot.
+ */
+const recordChangeAllowed =
+  (recordStatements, values = mailValues) =>
+  (name, type) =>
     recordStatements.some((statement) => {
-      const names =
-        statement.Condition['ForAllValues:StringLike'][
-          'route53:ChangeResourceRecordSetsNormalizedRecordNames'
-        ].map(resolveMailName);
+      const names = statement.Condition['ForAllValues:StringLike'][
+        'route53:ChangeResourceRecordSetsNormalizedRecordNames'
+      ].map((value) => resolveMailName(value, values));
       const types =
         statement.Condition['ForAllValues:StringEquals'][
           'route53:ChangeResourceRecordSetsRecordTypes'
         ];
       return (
         names.some((pattern) =>
-          new RegExp('^' + pattern.replaceAll('.', '\\.').replaceAll('*', '.*') + '$').test(name),
+          new RegExp('^' + pattern.replaceAll('.', '\\.').replaceAll('*', '.*') + '$').test(
+            name.replace(/\.$/, ''),
+          ),
         ) && types.includes(type)
       );
     });
+
+test('Route 53 changes are limited to the site, certificate-validation and mail names and types', () => {
+  const allowed = recordChangeAllowed(
+    recordChangeStatements([
+      ...statements('CloudFormationExecutionRole'),
+      ...alarmStatements,
+      ...mailStatements,
+    ]),
+  );
   for (const [name, type] of [
     ...dkimTokens.map((token) => [`${token}._domainkey.example.com`, 'CNAME']),
     ['mail.example.com', 'MX'],
     ['mail.example.com', 'TXT'],
     ['_dmarc.example.com', 'TXT'],
     ['example.com', 'A'],
-    ['example.com', 'TXT'],
     ['www.example.com', 'AAAA'],
     [`_${certTokens[0]}.example.com`, 'CNAME'],
     [`_${certTokens[1]}.www.example.com`, 'CNAME'],
@@ -761,6 +774,8 @@ test('Route 53 changes are limited to the site, certificate-validation and mail 
     [`_${certTokens[0]}._domainkey.example.com`, 'CNAME'],
     [`_${certTokens[1]}.example.com`, 'CNAME'],
     ['www.example.com', 'TXT'],
+    // Step W withdrew the apex TXT grant once the stack's `v=spf1 -all` record existed.
+    ['example.com', 'TXT'],
     ['example.com', 'MX'],
     ['example.com', 'CNAME'],
     ['www.example.com', 'CNAME'],
@@ -777,6 +792,18 @@ test('Route 53 changes are limited to the site, certificate-validation and mail 
   ]) {
     assert.ok(!allowed(name, type), `${name} ${type} must be denied`);
   }
+});
+
+test('the mail-domain policy alone grants no TXT change at the apex', () => {
+  // The stack retains its apex SPF record (RetainExceptOnCreate / Retain), so later updates make
+  // no Route 53 call for it. Changing it needs the grant re-added by a reviewed toolkit update.
+  const allowed = recordChangeAllowed(recordChangeStatements(mailStatements), {
+    ...mailValues,
+    DomainName: 'iwamototech.ca',
+  });
+  assert.ok(!allowed('iwamototech.ca.', 'TXT'), 'iwamototech.ca. TXT must be denied');
+  assert.ok(allowed('_dmarc.iwamototech.ca.', 'TXT'), '_dmarc.iwamototech.ca. TXT stays allowed');
+  assert.ok(!mailStatements.some((statement) => statement.Sid === 'ApexSpfRecord'));
 });
 
 test('the resolved mail-domain policy stays within the managed policy size limit', () => {

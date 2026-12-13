@@ -584,16 +584,29 @@ under `infra/` (not `infra/bootstrap/`) and on a manual dispatch.
    reviewing it, dispatch `gh workflow run cd-infra.yml --ref main -f allow-guarded-changes=true`.
    With nothing to change, `execute` is skipped and no approval is asked for.
 3. **Freeze, then approve.** `execute` waits for `prod`. Before approving, set
-   `FreezeAssets=true` through the toolkit review flow and wait for `UPDATE_COMPLETE`
+   `FreezeAssets=true` through the toolkit review flow and wait for `UPDATE_COMPLETE`:
+   `node infra/bootstrap/freeze-assets.mjs true` (admin profile) runs it for this parameter-only
+   update on the previous template, and refuses any other change
    ([freeze procedure](infra/bootstrap/README.md#prepare-freeze-and-execute)). The job refuses if
    a later commit touched the infra, frontend or backend inputs ("Superseded by …: re-plan from
    main"), verifies the frozen release and its parameters, then executes exactly that change set.
    Without the freeze it executes nothing.
+
+   Before freezing, review the change set with
+   `node scripts/review-change-set.mjs <name>/<uuid>` (the end of the plan job's
+   `Prepared change set: …` line; execute profile). Once the change set checks out, it saves the
+   plain change set, both templates and a provenance record together in a new directory under
+   `~/portfolio-releases/change-sets/` (one per review, never overwritten). It prints the template
+   diff paths, every row and detail, the replayed guard and the chain flags, with no values, ARNs
+   or account ID. A failure prints only the operation and a category, and the details go to a
+   private log under `_diagnostics/`. Share only the printed output.
+
 4. **Chained deploys.** `backend` and `frontend` call [backend CD](#backend-cd) and
    [frontend CD](#frontend-cd) when the change set touched the function or the site edge, or when
    the live state still lacks this commit's component. Each waits for its own `prod` approval.
-5. **Reopen** with `FreezeAssets=false` through the toolkit review flow once the chained deploys
-   finish. The run summary says so.
+5. **Reopen** with `FreezeAssets=false` through the toolkit review flow
+   (`node infra/bootstrap/freeze-assets.mjs false`) once the chained deploys finish. The run
+   summary says so.
 6. **`complete`** decides the release. It fails if the change set had changes and wasn't
    executed, or if [`deploy-state`](scripts/deploy-state.mjs) still finds a component pending
    ("Pending: …"). Then reopen if needed and dispatch `gh workflow run cd-infra.yml --ref main`:
