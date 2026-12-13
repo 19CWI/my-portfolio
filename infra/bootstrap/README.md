@@ -290,7 +290,11 @@ The current roles are under [GitHub deployment roles](#github-deployment-roles).
   or an interruption while AWS was still working), recover as admin before rerunning. Take
   `<name>` from its `Change set freeze-assets-…` line, and add `--profile admin --region us-east-1`
   to each command:
-  1. `aws cloudformation list-change-sets --stack-name PortfolioToolkit` shows the set.
+  1. `aws cloudformation list-change-sets --stack-name PortfolioToolkit` shows the set. If its
+     `ExecutionStatus` is `EXECUTE_IN_PROGRESS` or `EXECUTE_COMPLETE`, the execute was submitted:
+     don't delete anything. Run
+     `aws cloudformation wait stack-update-complete --stack-name PortfolioToolkit`, then read
+     `FreezeAssets` from `describe-stacks` and treat that as the current state.
   2. `aws cloudformation wait change-set-create-complete --stack-name PortfolioToolkit --change-set-name <name>`
      waits until it has left `CREATE_IN_PROGRESS` (it fails harmlessly for a `FAILED` set).
   3. `aws cloudformation delete-change-set --stack-name PortfolioToolkit --change-set-name <name>`.
