@@ -3238,8 +3238,16 @@ addressed. ICD-01 and ICD-03 are now fixed too.**
       - `complete` succeeded, with both components current.
       - The only 12-digit number in the run's logs is the `000000000000` placeholder in the
         build script's text, so the account ID count is 0.
-    - Next: a run with changes (case 2), where a chained deploy must print
-      `workflow_ref` = `cd-infra.yml@refs/heads/main` (F-01).
+    - **Verification case 2 (a run with changes) passed, 2026-12-11 to 2026-12-12.** It shipped
+      the apex SPF record with two reversible markers. The run IDs, change-set shapes and
+      deviations are in the [SES follow-ups plan](2026-12-11-ses-email-followups.md#b2-evidence-2026-12-11-to-2026-12-12).
+      - Supersession: A refused after B; A′ refused without the freeze, then executed frozen.
+        Sub-case D's chained frontend refused with "Superseded by `<E>`".
+      - A′'s chained deploys printed `workflow_ref` = `cd-infra.yml@refs/heads/main` (F-01).
+      - Not exercised, by owner decision: "Pending: backend" and its re-plan recovery. The
+        same recovery path cleared a pending frontend in R′.
+      - Found and fixed (#70): `actions/checkout` moves `origin/main` to the run's commit, so
+        `deploy-state` reported the wrong pending reason in overtaken runs.
   - Rollout check (operator, optional now that it fails closed): when a retention change is next
     prepared on the validation stack, save its `describe-change-set` and confirm the
     `LifecycleConfiguration` detail.
@@ -3821,11 +3829,12 @@ is public and holds no account ID.
 | First `cd-frontend` deploy          | `48456636829` (`b78bcdc`, 2026-12-10). `48177521406` was F4's probe                                                         | G3                  |
 | First `cd-backend` deploy           | `48597295312` (`7be0d8e`, #50): promoted new version 3                                                                      | H3                  |
 | First `cd-infra` run                | `48674665696` (`0cf1b8b`): a clean no-op                                                                                    | I4 case 1           |
+| First `cd-infra` stack change       | `48877156731` (`7eb6343`, A′ of I4 case 2): the apex SPF record and both chained deploys                                    | I4 case 2           |
 | First `terraform` apply (K6 import) | `48695579292` (`79ce34f`, #58)                                                                                              | K6                  |
 | G1 operator release                 | run `48394469326` (`d51d173`, #40), 15-row change set                                                                       | G1                  |
 | H4 operator release                 | run `48587323430` (`25d066d`, #48), 5-row change set                                                                        | H4                  |
 
 **Not recorded, by decision:** change-set ARNs embed the account ID (Decision 17), so the plan
 keeps their row shapes instead, with ARNs elided. **Still open:** the post-H1 contact-code shape
-waits for the first contact-code release after H1. H5's removal and I4 case 2 add their own run
-IDs when they happen.
+waits for the first contact-code release after H1. H5's removal adds its own run IDs when it
+happens. I4 case 2's are in the SES follow-ups plan.
