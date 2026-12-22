@@ -69,7 +69,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: arn:aws:iam::${{ secrets.PORTFOLIO_AWS_ACCOUNT }}:role/portfolio-portfolio-gh-infra-plan
           aws-region: us-east-1
@@ -114,7 +114,7 @@ jobs:
           cli=$(node scripts/fetch-cdk-cli.mjs "$RUNNER_TEMP/cdk-cli")
           echo "PORTFOLIO_CDK_CLI=$cli" >> "$GITHUB_ENV"
       # The prepare role only once the release and the CLI are checked (ICD-04).
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-chaining: true
           role-skip-session-tagging: true
@@ -197,12 +197,12 @@ jobs:
           age -d -i "$identity" -o "$RUNNER_TEMP/release.tar" "$RUNNER_TEMP/artifact/release.tar.age"
           echo "$RELEASE_TAR_SHA256  release.tar" > "$RUNNER_TEMP/RELEASE_SHA256SUMS"
           node scripts/artifact-archive.mjs --sha256sums "$RUNNER_TEMP/RELEASE_SHA256SUMS" "$RUNNER_TEMP/release.tar" "$RUNNER_TEMP/release"
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: arn:aws:iam::${{ secrets.PORTFOLIO_AWS_ACCOUNT }}:role/portfolio-portfolio-gh-infra-execute
           aws-region: us-east-1
           mask-aws-account-id: true
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-chaining: true
           role-skip-session-tagging: true
@@ -295,7 +295,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: arn:aws:iam::${{ secrets.PORTFOLIO_AWS_ACCOUNT }}:role/portfolio-portfolio-gh-infra-plan
           aws-region: us-east-1
