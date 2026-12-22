@@ -27,12 +27,12 @@
     "lighthouse": "lhci autorun --config=lighthouserc.json"
   },
   "devDependencies": {
-    "@lhci/cli": "^0.16.1",
+    "@lhci/cli": "^0.18.0",
     "@typescript/native": "npm:typescript@^7.0.2",
-    "oxlint": "^1.96.0",
-    "prettier": "^3.10.2",
+    "oxlint": "^1.98.0",
+    "prettier": "^3.10.3",
     "sharp": "^0.35.6",
-    "turbo": "^2.11.13",
+    "turbo": "^2.11.17",
     "typescript": "npm:@typescript/typescript6@^6.0.2"
   }
 }
